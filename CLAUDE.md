@@ -110,7 +110,7 @@ Already done; kept for a new repo or a lost key. The steps run in this order, be
 
 ## Git flow
 
-When a task's changes are done, follow the `ship` skill (branch, checks, PR, when to merge). Here the check is `pnpm check` and the merge is `pnpm merge <pr>`. Without that skill: open a PR from the task's own branch, then stop and merge only when the user says so.
+When a task's changes are done, call the Skill tool with `land` and follow it: branch, check, PR, merge, and the follow-through after the merge. Here the check is `pnpm check` and the merge is `pnpm merge <pr>`. If the Skill tool has no `land`: open a PR from the task's own branch, then stop and merge only when the user says so.
 
 ## Agent skills
 
