@@ -77,6 +77,9 @@ pub enum Decoded {
 pub struct Picture {
     /// When it is shown, from the start of the video.
     pub at: Duration,
+    /// When the video first shows it. Earlier than `at` only for the first
+    /// picture after a seek to a time part-way through its stay.
+    pub starts: Duration,
     pub width: u32,
     pub height: u32,
     /// `width * height` pixels, four bytes each: blue, green, red, alpha.
@@ -301,7 +304,7 @@ impl Decoder {
                 pictures.decoded += 1;
                 continue;
             }
-            let picture = pictures.convert(&decoded, at.max(self.from))?;
+            let picture = pictures.convert(&decoded, at.max(self.from), at)?;
             self.ready.push_back(Decoded::Picture(picture));
         }
     }
@@ -427,7 +430,12 @@ impl PictureDecoder {
 
     /// Brings a decoded picture into memory as BGRA at the size the window
     /// gets.
-    fn convert(&mut self, decoded: &frame::Video, at: Duration) -> Result<Picture, ffmpeg::Error> {
+    fn convert(
+        &mut self,
+        decoded: &frame::Video,
+        at: Duration,
+        starts: Duration,
+    ) -> Result<Picture, ffmpeg::Error> {
         // SAFETY: `decoded` holds a picture the decoder just returned.
         let raw_format = unsafe { (*decoded.as_ptr()).format };
         let mut downloaded = frame::Video::empty();
@@ -506,6 +514,7 @@ impl PictureDecoder {
         bgra.truncate(size);
         Ok(Picture {
             at,
+            starts,
             width: to.0,
             height: to.1,
             bgra,

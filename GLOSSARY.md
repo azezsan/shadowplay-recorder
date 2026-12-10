@@ -248,8 +248,24 @@ _Avoid_: Audio stream, channel
 The time of the sound being heard right now. It decides which picture is on screen: the picture follows the sound, never the other way round.
 _Avoid_: Audio clock, master clock
 
+**Player**:
+The view that plays one video over the whole window, opened from a card of the library and closed back to it.
+_Avoid_: Viewer, lightbox, player page
+
+**Floating bar**:
+The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+_Avoid_: Toolbar, control strip
+
+**Speed**:
+How many times as fast as it was recorded a video plays. 1 is as recorded.
+_Avoid_: Rate, tempo
+
+**Loudness**:
+The player's volume and mute together, remembered between videos and between runs.
+_Avoid_: Volume settings, audio level
+
 **Readout**:
-The player's own figures, off unless switched on: pictures shown, pictures dropped, processor and memory use.
+The player's own figures, off unless switched on with the I key: pictures shown, pictures dropped, processor and memory use.
 _Avoid_: Stats, debug overlay, HUD
 
 ### Posting

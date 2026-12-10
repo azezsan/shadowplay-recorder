@@ -37,6 +37,7 @@ mod engine;
 mod hotkeys;
 mod library;
 mod pages;
+mod player;
 mod settings;
 mod site_window;
 mod tray;
@@ -72,6 +73,8 @@ use crate::tray::TrayAction;
 /// The app's own folder name inside the OS data folders. The app's name is
 /// not chosen yet, so nothing else may depend on this.
 const DATA_FOLDER: &str = "recorder-app";
+/// How loud videos play, kept in the data folder between runs.
+const LOUDNESS_FILE: &str = "player.json";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
 /// The file in the data folder that remembers which other recorders the
@@ -187,6 +190,9 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
+            if let Some(folder) = dirs::data_local_dir() {
+                player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
+            }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
             );
