@@ -722,6 +722,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             play_sessions: true,
+            game_folders: true,
             ..Capabilities::default()
         }
     }

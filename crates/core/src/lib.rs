@@ -21,6 +21,7 @@ pub mod overlay_setup;
 pub mod platform;
 pub mod recognise;
 pub mod recorder;
+pub mod recording_name;
 pub mod recorder_process;
 pub mod report;
 pub mod retention;

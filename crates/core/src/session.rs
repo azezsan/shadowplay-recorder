@@ -16,20 +16,28 @@
 //!   match id and a new one is started, a few times a match at most.
 //! - The stop is delayed after the match ends to capture the post-match
 //!   screen.
-//! - The finished file is named after the match id, whatever the recorder.
+//! - The finished file is named whatever the recorder: with the game, the
+//!   start and the match id in the game's own folder (`recording_name`) or,
+//!   for a recorder that saves in one folder only, after the match id.
 //! - A play session is recorded from `start_play_session` until the game
 //!   closes or another game takes its place. Its start and a recording that
 //!   ends by itself are handled as a match's are, and its file is named
-//!   after the game.
+//!   with the game and the play session's start.
+//! - Every recording saved is handed over once, with what it is of
+//!   (`take_saved`).
 //!
 //! How a recording is started and confirmed is the recorder's business; see
 //! `recorder` for the interface.
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
+
+use jiff::tz::TimeZone;
 
 use crate::detector::GameEvent;
 use crate::game::GameIdentity;
 use crate::recorder::{Recorder, StartState, name_recording};
+use crate::recording_name;
 
 /// Consecutive missed process polls before the game counts as closed.
 const MISSES_BEFORE_EXIT: u32 = 2;
@@ -57,6 +65,8 @@ pub struct SessionConfig {
     /// The game being followed is recorded automatically. While false no
     /// match of it is recorded.
     pub automatic: bool,
+    /// The user's clock, which the start in a recording's name is read on.
+    pub zone: TimeZone,
 }
 
 impl Default for SessionConfig {
@@ -65,8 +75,23 @@ impl Default for SessionConfig {
             focus_on_match_start: true,
             stop_delay: Duration::from_secs(10),
             automatic: true,
+            zone: TimeZone::system(),
         }
     }
+}
+
+/// A recording the session saved and named, and what it is of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedRecording {
+    /// Where the file is now.
+    pub path: PathBuf,
+    /// The game's name as the app knows it, which its folder's name may
+    /// differ from.
+    pub game: String,
+    /// When the match or the play session started.
+    pub started: SystemTime,
+    /// `None` for a play session's recording.
+    pub match_id: Option<String>,
 }
 
 /// What the session is doing, for display.
@@ -132,6 +157,8 @@ pub struct Session<R: Recorder, W: GameWindow> {
     /// A recording was asked for and the recorder has not said how it went.
     starting: bool,
     stop: Option<PendingStop>,
+    /// The recordings saved since `take_saved` was last called.
+    saved: Vec<SavedRecording>,
 }
 
 impl<R: Recorder, W: GameWindow> Session<R, W> {
@@ -148,7 +175,13 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
             recording: false,
             starting: false,
             stop: None,
+            saved: Vec::new(),
         }
+    }
+
+    /// The recordings saved and named since the last call.
+    pub fn take_saved(&mut self) -> Vec<SavedRecording> {
+        std::mem::take(&mut self.saved)
     }
 
     pub fn recorder(&self) -> &R {
@@ -204,10 +237,9 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     /// Ends the play session while the game runs on, saving its recording.
     /// A new one may be started afterwards.
     pub fn end_play_session(&mut self) {
-        if self.play.take().is_some() {
+        if let Some(play) = self.play.take() {
             self.cancel_start();
-            let game = self.game.clone();
-            self.stop_and_name(&game);
+            self.stop_and_name(None, play.started);
         }
     }
 
@@ -350,26 +382,25 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         if self.stop.is_some() {
             return self.flush_stop();
         }
-        // The file's name, what it records in words, when that began, and
-        // how often its recording was started again.
-        let (name, of, since, restarts) = if let Some(current) = &mut self.current {
+        // The match it is of, what it records in words, when that began,
+        // and how often its recording was started again.
+        let (match_id, of, since, restarts) = if let Some(current) = &mut self.current {
             let of = format!("match {}", current.id);
             (
-                current.id.clone(),
+                Some(current.id.clone()),
                 of,
                 current.started,
                 &mut current.restarts,
             )
         } else if let Some(play) = &mut self.play {
-            let game = self.game.clone();
-            (game.clone(), game, play.started, &mut play.restarts)
+            (None, self.game.clone(), play.started, &mut play.restarts)
         } else {
             self.recording = false;
             return;
         };
         let again = *restarts < RESTARTS_A_MATCH;
         *restarts += 1;
-        self.stop_and_name(&name);
+        self.stop_and_name(match_id.as_deref(), since);
         if again {
             log::info!("starting a new recording of {of}");
             self.begin_start(since, now);
@@ -407,24 +438,49 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
 
     fn flush_stop(&mut self) {
         if let Some(stop) = self.stop.take() {
-            self.stop_and_name(&stop.match_id);
+            self.stop_and_name(Some(&stop.match_id), stop.since);
         }
     }
 
-    /// `name` is the match id or, for a play session, the game's name.
-    fn stop_and_name(&mut self, name: &str) {
+    /// Stops the recording and names its file. `match_id` is the match it
+    /// is of, `None` for a play session's; `started` is when that match or
+    /// play session started.
+    fn stop_and_name(&mut self, match_id: Option<&str>, started: SystemTime) {
         let stopped = self.recorder.stop();
         self.recording = false;
         // Nothing was recording, so there is no file to wait for.
         if !stopped {
             return;
         }
-        let named = self.recorder.finished_file();
-        if let Some(path) = named.and_then(|file| name_recording(&file, name)) {
-            log::info!(
-                "recording saved as {:?}",
-                path.file_name().unwrap_or_default()
-            );
+        let Some(file) = self.recorder.finished_file() else {
+            return;
+        };
+        let named = if self.recorder.capabilities().game_folders {
+            recording_name::file(&file, &self.game, started, &self.config.zone, match_id)
+                .inspect(|path| {
+                    // The game's folder is part of where it went.
+                    let folder = path.parent().and_then(|folder| folder.file_name());
+                    log::info!(
+                        "recording saved as {:?} in the folder {:?}",
+                        path.file_name().unwrap_or_default(),
+                        folder.unwrap_or_default()
+                    );
+                })
+        } else {
+            name_recording(&file, match_id.unwrap_or(&self.game)).inspect(|path| {
+                log::info!(
+                    "recording saved as {:?}",
+                    path.file_name().unwrap_or_default()
+                );
+            })
+        };
+        if let Some(path) = named {
+            self.saved.push(SavedRecording {
+                path,
+                game: self.game.clone(),
+                started,
+                match_id: match_id.map(str::to_string),
+            });
         }
     }
 
@@ -444,7 +500,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         } else if let Some(current) = self.current.take()
             && current.entered
         {
-            self.stop_and_name(&current.id);
+            self.stop_and_name(Some(&current.id), current.started);
         }
         self.current = None;
         self.end_play_session();
@@ -504,6 +560,7 @@ mod tests {
     use super::testing::FakeWindow;
     use super::*;
     use crate::game::DEADLOCK;
+    use crate::recording_name::testing::eighth_of_december;
     use crate::recorder::testing::{Call, FakeRecorder};
 
     type TestSession = Session<FakeRecorder, FakeWindow>;
@@ -513,7 +570,125 @@ mod tests {
             focus_on_match_start: true,
             stop_delay: Duration::ZERO,
             automatic: true,
+            zone: TimeZone::UTC,
         }
+    }
+
+    /// A session whose recorder saves each game's recordings in a folder of
+    /// the game's own, as the built-in recorder does.
+    fn session_with_game_folders(folder: &Path) -> TestSession {
+        let mut recorder = FakeRecorder::new();
+        recorder.capabilities.game_folders = true;
+        recorder.capabilities.play_sessions = true;
+        let mut s = session_with(folder, recorder, config(), FakeWindow::in_front());
+        s.on_game(&DEADLOCK);
+        s
+    }
+
+    /// Runs a match that started on 8 December 2026 at 19:03:00 UTC up to a
+    /// recording that has started.
+    fn record_on_the_eighth(s: &mut TestSession, id: &str) {
+        let wall = eighth_of_december();
+        s.on_running(true);
+        s.on_event(started(id), secs(100.0), wall);
+        s.on_event(map("start"), secs(100.0), wall);
+        s.tick(secs(100.0));
+        s.tick(secs(101.0));
+        assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn a_match_recording_goes_in_the_games_folder_named_with_game_start_and_match_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_with_game_folders(dir.path());
+        record_on_the_eighth(&mut s, "81038409");
+
+        // The name carries the match's start, not the time it was saved.
+        s.on_event(GameEvent::MatchEnded, secs(2000.0), SystemTime::now());
+
+        let saved = dir
+            .path()
+            .join("Deadlock")
+            .join("Deadlock 2026-12-08 19-03-00 match 81038409.mp4");
+        assert!(saved.exists());
+        assert!(!dir.path().join(FakeRecorder::IN_PROGRESS).exists());
+        assert_eq!(
+            s.take_saved(),
+            [SavedRecording {
+                path: saved,
+                game: "Deadlock".into(),
+                started: eighth_of_december(),
+                match_id: Some("81038409".into()),
+            }]
+        );
+        assert_eq!(s.take_saved(), [], "handed over once");
+    }
+
+    #[test]
+    fn a_play_sessions_recording_is_named_with_the_game_and_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_with_game_folders(dir.path());
+        s.on_game(&GameIdentity {
+            name: "Hollow: Mole".into(),
+            process: "mole.exe".into(),
+            steam_app_id: None,
+        });
+        s.on_running(true);
+        s.start_play_session(secs(100.0), eighth_of_december());
+        s.tick(secs(100.0));
+        s.tick(secs(101.0));
+
+        s.on_running(false);
+        s.on_running(false);
+
+        let saved = dir
+            .path()
+            .join("Hollow Mole")
+            .join("Hollow Mole 2026-12-08 19-03-00.mp4");
+        assert!(saved.exists());
+        let handed = s.take_saved();
+        assert_eq!(handed[0].path, saved);
+        assert_eq!(handed[0].game, "Hollow: Mole");
+        assert_eq!(handed[0].match_id, None);
+    }
+
+    #[test]
+    fn the_parts_of_one_match_are_numbered_under_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session_with_game_folders(dir.path());
+        record_on_the_eighth(&mut s, "44");
+
+        s.recorder_mut().end_recording();
+        s.tick(secs(200.0));
+        s.tick(secs(201.0));
+        s.tick(secs(202.0));
+        s.on_event(GameEvent::MatchEnded, secs(300.0), SystemTime::now());
+
+        let folder = dir.path().join("Deadlock");
+        assert!(
+            folder
+                .join("Deadlock 2026-12-08 19-03-00 match 44.mp4")
+                .exists()
+        );
+        assert!(
+            folder
+                .join("Deadlock 2026-12-08 19-03-00 match 44 (2).mp4")
+                .exists()
+        );
+        assert_eq!(s.take_saved().len(), 2);
+    }
+
+    #[test]
+    fn a_recording_in_shadowplays_folder_is_still_named_after_its_match_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path(), config());
+        record_on_the_eighth(&mut s, "81038409");
+
+        s.on_event(GameEvent::MatchEnded, secs(102.0), SystemTime::now());
+
+        let saved = dir.path().join("81038409.mp4");
+        assert!(saved.exists());
+        assert_eq!(s.take_saved()[0].path, saved);
     }
 
     fn session_with(
