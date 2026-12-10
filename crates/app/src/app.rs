@@ -15,8 +15,10 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
+use recorder_core::activity::{Entry, Recent};
 use recorder_core::engine::Status;
 
+use crate::pages::activity::Report;
 use crate::tray::Tray;
 use crate::window::{self, MainWindow};
 
@@ -25,6 +27,8 @@ use crate::window::{self, MainWindow};
 pub enum AppEvent {
     /// The engine's status changed.
     Status(Status),
+    /// The app did something worth an activity entry.
+    Activity(Entry),
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
@@ -34,6 +38,8 @@ pub enum AppEvent {
 
 struct Shell {
     status: Entity<Status>,
+    activity: Entity<Recent>,
+    report: Entity<Report>,
     window: WindowSlot,
     tray: Option<Tray>,
     recordings_folder: Option<PathBuf>,
@@ -55,12 +61,17 @@ pub fn start(
     events: Receiver<AppEvent>,
     tray: Option<Tray>,
     recordings_folder: Option<PathBuf>,
+    report: Report,
     hidden: bool,
     cx: &mut App,
 ) {
     let status = cx.new(|_| status);
+    let activity = cx.new(|_| Recent::default());
+    let report = cx.new(|_| report);
     cx.set_global(Shell {
         status,
+        activity,
+        report,
         window: WindowSlot::Closed,
         tray,
         recordings_folder,
@@ -97,6 +108,15 @@ fn handle(event: AppEvent, cx: &mut App) {
                     cx.notify();
                 });
         }
+        AppEvent::Activity(entry) => {
+            cx.global::<Shell>()
+                .activity
+                .clone()
+                .update(cx, |activity, cx| {
+                    activity.add(entry);
+                    cx.notify();
+                });
+        }
         AppEvent::ShowWindow => show_window(cx),
         AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
             Some(folder) => cx.open_with_system(&folder),
@@ -124,7 +144,12 @@ pub fn show_window(cx: &mut App) {
 }
 
 fn open_window(cx: &mut App) {
-    let status = cx.global::<Shell>().status.clone();
+    let shell = cx.global::<Shell>();
+    let (status, activity, report) = (
+        shell.status.clone(),
+        shell.activity.clone(),
+        shell.report.clone(),
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -138,7 +163,9 @@ fn open_window(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    let opening = gpui_kit::open_window(options, cx, |_, cx| MainWindow::new(status, cx));
+    let opening = gpui_kit::open_window(options, cx, |_, cx| {
+        MainWindow::new(status, activity, report, cx)
+    });
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -160,14 +187,26 @@ fn open_window(cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::SystemTime;
+
     use async_channel::Sender;
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, TestAppContext};
+    use recorder_core::activity::Level;
     use recorder_core::game::DEADLOCK;
+    use recorder_core::report::ReportSource;
     use recorder_core::session::Phase;
+    use tempfile::TempDir;
 
     use super::*;
+    use crate::pages::activity::{ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
+    use crate::window::PAGES;
+
+    /// The Activity page's place in the row of tabs.
+    const ACTIVITY_TAB: usize = 1;
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -176,13 +215,65 @@ mod tests {
     /// Starts the app as `main` does, without a tray or an engine thread.
     /// The returned sender stands in for both.
     fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
+        start_app_reporting_to(None, hidden, cx)
+    }
+
+    /// As [`start_app`], with a report that reads `folder`'s `logs` and
+    /// `settings.json` and is saved into `folder` itself.
+    fn start_app_reporting_to(
+        folder: Option<&Path>,
+        hidden: bool,
+        cx: &mut TestAppContext,
+    ) -> Sender<AppEvent> {
         let (events, received) = async_channel::unbounded();
+        let source = ReportSource {
+            log_folder: folder.map(|f| f.join("logs")).unwrap_or_default(),
+            settings_file: folder.map(|f| f.join("settings.json")).unwrap_or_default(),
+            app_version: "1.2.3".into(),
+            system_version: "a test".into(),
+            profile_folder: None,
+        };
+        let report = Report::new(source, folder.map(Path::to_path_buf));
         cx.update(|cx| {
             gpui_kit::init(cx);
-            start(Status::idle(), received, None, None, hidden, cx);
+            start(Status::idle(), received, None, None, report, hidden, cx);
         });
         cx.run_until_parked();
         events
+    }
+
+    fn did(level: Level, message: &str) -> AppEvent {
+        AppEvent::Activity(Entry {
+            time: SystemTime::now(),
+            level,
+            message: message.into(),
+        })
+    }
+
+    /// Clicks the element `id`, inside the element `within` if one is given.
+    fn click(within: Option<&'static str>, id: impl Into<ElementId>, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            match within {
+                Some(scope) => window.within(scope).click(id, cx),
+                None => window.click(id, cx),
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The message of the activity entry at `place`, the newest being 0.
+    fn entry_shown(place: usize, cx: &mut TestAppContext) -> String {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let entry = window.within(ENTRIES).find(place);
+            entry.value().map(str::to_string)
+        })
+        .unwrap()
+        .unwrap_or_else(|| panic!("entry {place} shows no text"))
     }
 
     fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
@@ -285,5 +376,79 @@ mod tests {
         send(&events, AppEvent::OpenRecordingsFolder, cx);
 
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_activity_page_lists_what_happened_newest_first(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        send(&events, did(Level::Info, "Deadlock started"), cx);
+        send(
+            &events,
+            did(Level::Warning, "match 42 was not recorded"),
+            cx,
+        );
+
+        click(Some(PAGES), ACTIVITY_TAB, cx);
+
+        assert_eq!(entry_shown(0, cx), "match 42 was not recorded");
+        assert_eq!(entry_shown(1, cx), "Deadlock started");
+    }
+
+    #[gpui_kit::test]
+    fn the_activity_page_follows_new_entries_while_it_is_open(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        click(Some(PAGES), ACTIVITY_TAB, cx);
+        assert_eq!(shown(NO_ACTIVITY, cx), "Nothing has happened yet.");
+
+        send(&events, did(Level::Info, "recording match 42"), cx);
+
+        assert_eq!(entry_shown(0, cx), "recording match 42");
+    }
+
+    #[gpui_kit::test]
+    fn activity_from_while_the_window_was_closed_is_listed(cx: &mut TestAppContext) {
+        let events = start_app(true, cx);
+        send(&events, did(Level::Info, "match 42 recorded"), cx);
+
+        send(&events, AppEvent::ShowWindow, cx);
+        click(Some(PAGES), ACTIVITY_TAB, cx);
+
+        assert_eq!(entry_shown(0, cx), "match 42 recorded");
+    }
+
+    #[gpui_kit::test]
+    fn save_a_report_writes_a_zip_and_says_where(cx: &mut TestAppContext) {
+        // The report is written on a real thread.
+        cx.executor().allow_parking();
+        let desktop = TempDir::new().unwrap();
+        start_app_reporting_to(Some(desktop.path()), false, cx);
+        click(Some(PAGES), ACTIVITY_TAB, cx);
+
+        click(None, SAVE_REPORT, cx);
+
+        let zips: Vec<String> = fs::read_dir(desktop.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(zips.len(), 1, "one report should be on the Desktop");
+        assert!(zips[0].starts_with("recorder-report-") && zips[0].ends_with(".zip"));
+        assert_eq!(
+            shown(REPORT_OUTCOME, cx),
+            format!("Saved {} to the Desktop.", zips[0])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn save_a_report_without_a_desktop_says_so(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        start_app(false, cx);
+        click(Some(PAGES), ACTIVITY_TAB, cx);
+
+        click(None, SAVE_REPORT, cx);
+
+        assert_eq!(
+            shown(REPORT_OUTCOME, cx),
+            "This computer has no Desktop folder."
+        );
     }
 }

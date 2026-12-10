@@ -153,3 +153,7 @@ The conditions that must hold before a match can be recorded: Deadlock writes it
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.
 _Avoid_: Logs, history
+
+**Report**:
+The zip a player saves to the Desktop to send when asking for help: the newest log files, the settings file, and the app's and Windows's version, with the profile folder's and the recordings folder's paths replaced. It never holds a video.
+_Avoid_: Diagnostics, bug report, dump

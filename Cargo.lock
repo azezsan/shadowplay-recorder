@@ -7283,11 +7283,13 @@ name = "recorder-app"
 version = "0.1.1"
 dependencies = [
  "async-channel",
+ "chrono",
  "dirs 6.0.0",
  "gpui-kit",
  "image",
  "log",
  "recorder-core",
+ "tempfile",
  "tray-icon",
 ]
 

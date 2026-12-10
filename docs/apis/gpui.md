@@ -32,6 +32,7 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **`gpui_kit::open_window` is asynchronous.** It returns a task, and the window exists on a later turn of the event loop. A second request made before then would open a second window unless the app remembers that one is on its way.
 - **The window's content is wrapped in the Kit's `Root`,** which `gpui_kit::open_window` does. Kit controls need it.
 - **`App::spawn`** runs a future on the main thread. That is how another thread's messages reach the window: the thread sends into an `async-channel`, and a spawned loop receives.
+- **`App::background_spawn`** runs a future on another thread and returns a task the main thread can await. Saving a report does its file work there.
 - **`App::open_with_system(path)`** opens a folder in the file manager.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
@@ -43,6 +44,8 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 
 - `#[gpui_kit::test]` with a `&mut TestAppContext` argument: an app with no graphics card and a fake platform. `cx.run_until_parked()` runs everything that is ready, including spawned loops and pending window opens.
 - `gpui_kit::test::TestWindowExt`: inside `cx.update_window`, `window.render_frame(cx)` draws a frame and `window.find("id")` returns a snapshot of the element with that id.
+- `window.click("id", cx)` clicks an element where it is drawn. A Kit `Button` takes its id from `Button::new`.
+- `window.within("id")` narrows `find` and `click` to one element's children. The tabs of a Kit `TabBar` are its children by place, `0usize` onwards, and so are `Label`s given a number as their id.
 - A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
 
 Not covered by these tests: pixels, the real platform window, the tray.
