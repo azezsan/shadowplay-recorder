@@ -108,7 +108,9 @@ pub struct Attempt {
     /// and never goes above the screen's own height.
     pub height: u32,
     pub frames_per_second: u32,
-    /// The quality the encoder aims for. Lower is sharper and bigger.
+    /// The quality the encoder aims for, on AV1's scale of 0 to 63. Lower
+    /// is sharper and bigger. The engine brings it onto the encoder's own
+    /// scale.
     pub quality: u8,
     /// The bitrate the encoder never goes over, in kilobits a second.
     pub top_kbps: u32,

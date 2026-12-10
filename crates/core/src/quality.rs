@@ -3,7 +3,9 @@
 //!
 //! Rules it enforces:
 //! - A level is a quality value and a top bitrate. The encoder aims for the
-//!   quality and never goes over the bitrate.
+//!   quality and never goes over the bitrate. Quality values are on AV1's
+//!   scale, 0 to 63; the recorder process brings one onto the scale of the
+//!   encoder that gets it.
 //! - The top bitrates are for AV1 at 2560×1440 and 60 frames a second. Any
 //!   other picture scales them by (pixels × frames a second ÷ that)^0.75,
 //!   then ×1.15 for HEVC or ×1.5 for H.264, held between 4 and 300 Mbps.
@@ -233,7 +235,7 @@ impl Default for Quality {
 /// `top_kbps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rate {
-    /// Lower is sharper and bigger.
+    /// On AV1's scale, 0 to 63. Lower is sharper and bigger.
     pub quality: u8,
     /// In kilobits a second.
     pub top_kbps: u32,

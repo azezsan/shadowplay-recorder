@@ -4,12 +4,13 @@
 //! plan (`recorder_core::encoders`).
 //!
 //! Every encoder is asked to aim for a quality and stay under a top
-//! bitrate, in whatever way its maker offers that. The names and values
+//! bitrate, in whatever way its maker offers that. The quality value
+//! arrives on AV1's scale (0 to 63) and is brought onto the encoder's own. The names and values
 //! are OBS 32.1.0's, read from its source; `docs/apis/libobs.md` records
 //! them and what has not met a real card.
 
-use recorder_core::encoders::{Card, card};
-use recorder_core::quality::{Quality, Screen};
+use recorder_core::encoders::{Card, card, codec};
+use recorder_core::quality::{Codec, Quality, Screen};
 use recorder_core::recorder_process::protocol::Attempt;
 
 /// NVIDIA's preset for the encoder, from P1 (fastest) to P7 (best picture).
@@ -17,6 +18,11 @@ use recorder_core::recorder_process::protocol::Attempt;
 /// never used: they turn look-ahead on whatever the look-ahead setting
 /// says, and look-ahead made RTX 30 cards skip most frames.
 pub const NVIDIA_PRESET: &str = "p5";
+/// The ends of the two scales encoders count quality on. The levels'
+/// quality values are on the first, AV1's; H.264, HEVC, Intel's quality
+/// mode and x264 use the second.
+const AV1_SCALE: u32 = 63;
+const H264_SCALE: u32 = 51;
 /// Intel's encoder takes its bitrates as 16-bit numbers of kilobits.
 const INTEL_MOST_KBPS: u32 = 65_000;
 
@@ -31,10 +37,19 @@ pub enum Value {
 /// The settings to give the attempt's encoder, by OBS's names for them. An
 /// encoder ignores the names it does not have.
 pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
-    let quality = Value::Number(i64::from(attempt.quality));
+    let on = card(&attempt.encoder);
+    // NVIDIA's and AMD's AV1 encoders count quality as the levels do.
+    let counts_as_av1 = codec(&attempt.encoder) == Codec::Av1
+        && matches!(on, Some(Card::Nvidia | Card::Amd));
+    let quality = match counts_as_av1 {
+        true => u32::from(attempt.quality),
+        // Rounded to the nearest, and never 0, which means "automatic".
+        false => ((u32::from(attempt.quality) * H264_SCALE + AV1_SCALE / 2) / AV1_SCALE).max(1),
+    };
+    let quality = Value::Number(i64::from(quality));
     let top = Value::Number(i64::from(attempt.top_kbps));
     let b_frames = Value::Number(i64::from(attempt.b_frames));
-    match card(&attempt.encoder) {
+    match on {
         // Constant quality under a top bitrate. A single pass and no
         // look-ahead, as in the comparison.
         Some(Card::Nvidia) => vec![
@@ -153,7 +168,7 @@ mod tests {
             settings(&attempt(NVIDIA[0], 2)),
             [
                 ("rate_control", Value::Text("CQVBR")),
-                ("target_quality", Value::Number(30)),
+                ("target_quality", Value::Number(24)),
                 ("max_bitrate", Value::Number(24_357)),
                 ("bitrate", Value::Number(24_357)),
                 ("preset", Value::Text("p5")),
@@ -205,9 +220,8 @@ mod tests {
                 Some(Value::Text(rate_control)),
                 "{encoder}"
             );
-            assert_eq!(
-                setting(&settings, quality),
-                Some(Value::Number(30)),
+            assert!(
+                matches!(setting(&settings, quality), Some(Value::Number(24 | 30))),
                 "{encoder}"
             );
             assert_eq!(
@@ -221,6 +235,59 @@ mod tests {
                 "{encoder}"
             );
         }
+    }
+
+    #[test]
+    fn the_quality_value_is_brought_onto_each_encoder_s_own_scale() {
+        // The levels' values are on AV1's scale, 0 to 63. H.264, HEVC,
+        // Intel's quality mode and x264 count to 51: × 51 ÷ 63, rounded.
+        let table = [
+            // (encoder, the quality's name, [Ultra, High, Balanced, Light])
+            ("obs_nvenc_av1_tex", "target_quality", [22, 26, 30, 34]),
+            ("av1_texture_amf", "cqp", [22, 26, 30, 34]),
+            ("obs_nvenc_h264_tex", "target_quality", [18, 21, 24, 28]),
+            ("obs_nvenc_hevc_tex", "target_quality", [18, 21, 24, 28]),
+            ("h264_texture_amf", "cqp", [18, 21, 24, 28]),
+            ("h265_texture_amf", "cqp", [18, 21, 24, 28]),
+            ("obs_qsv11_v2", "icq_quality", [18, 21, 24, 28]),
+            ("obs_qsv11_av1", "icq_quality", [18, 21, 24, 28]),
+            ("obs_x264", "crf", [18, 21, 24, 28]),
+        ];
+        for (encoder, name, expected) in table {
+            let sent: Vec<Option<Value>> = [22, 26, 30, 34]
+                .into_iter()
+                .map(|quality| {
+                    let settings = settings(&Attempt {
+                        quality,
+                        ..attempt(encoder, 2)
+                    });
+                    setting(&settings, name)
+                })
+                .collect();
+            let expected: Vec<Option<Value>> = expected
+                .into_iter()
+                .map(|quality| Some(Value::Number(quality)))
+                .collect();
+            assert_eq!(sent, expected, "{encoder}");
+        }
+        // Custom's ends, 12 and 45, stay inside every encoder's range.
+        let ends = |encoder: &str, name: &str| {
+            [12, 45].map(|quality| {
+                let settings = settings(&Attempt {
+                    quality,
+                    ..attempt(encoder, 2)
+                });
+                setting(&settings, name)
+            })
+        };
+        assert_eq!(
+            ends("obs_x264", "crf"),
+            [Some(Value::Number(10)), Some(Value::Number(36))]
+        );
+        assert_eq!(
+            ends("obs_nvenc_av1_tex", "target_quality"),
+            [Some(Value::Number(12)), Some(Value::Number(45))]
+        );
     }
 
     #[test]
