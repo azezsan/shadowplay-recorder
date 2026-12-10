@@ -77,7 +77,7 @@ One line per area. Details live in each module's own doc comment.
 
 - `crates/app/` is `recorder-app`, the new app: the engine thread, the activity's logger, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
 - `crates/media/` is `recorder-media`: a video file's facts, decoding, the player and its sound clock, sound output, and small test videos. Start at `crates/media/src/lib.rs`.
-- `crates/recorder/` is `recorder-process`, the recorder process: the child exe that hosts OBS's engine, its stand-in, and the build script that places the OBS runtime. Start at `crates/recorder/src/lib.rs`, and read `docs/apis/libobs.md` first.
+- `crates/recorder/` is `recorder-process`, the recorder process: the child exe that hosts OBS's engine, its stand-in, the rules for which capture gives the picture (game capture or screen), and the build script that places the OBS runtime. Start at `crates/recorder/src/lib.rs`, and read `docs/apis/libobs.md` first.
 - `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface with the built-in recorder (the new app's) and the ShadowPlay recorder (today's app's) behind it, the overlay client, the app's side of the recorder process, recordings, setup checks, the activity's log file, the report, notices, and the site browser (step lists and the driver that runs them). Start at `crates/core/src/lib.rs`.
 - `crates/site-window/` is `recorder-site-window`: the web page in a site window, its lockdown, and how a driver on another thread reaches it. No GPUI. Start at `crates/site-window/src/lib.rs` and `docs/apis/webview2.md`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.

@@ -1,6 +1,6 @@
 # libobs and its Rust bindings
 
-What the built-in recorder relies on from OBS Studio's engine (libobs) and from the Rust crates that bind it. Checked against crates.io, the crates' published source and OBS's GitHub releases on 2026-12-10. Only `crates/recorder/src/capture.rs` uses the bindings; everything else talks to the recorder process in the project's own messages.
+What the built-in recorder relies on from OBS Studio's engine (libobs) and from the Rust crates that bind it. Checked against crates.io, the crates' published source and OBS's GitHub releases on 2026-12-10. Only `crates/recorder/src/capture.rs` uses the bindings, the raw ones (`libobs_wrapper::sys`) only for a source's width, the video's size and taking a frame to look at. Everything else talks to the recorder process in the project's own messages.
 
 None of this has run on Windows yet. Each claim below is marked **read** (taken from the crates' or OBS's source) or **checked** (done on the development Mac). The first run of CI's `recorder` job, and then the owner's PC (#77), are what prove the rest.
 
@@ -55,6 +55,30 @@ All **read**, unless marked.
 - **A lost graphics device is read from OBS's log.** OBS's Direct3D 11 code rebuilds its device itself when Windows reports it removed or reset, and logs `Device Remove/Reset!  Rebuilding all assets...` at warning level first (`gs_device::RebuildDevice` in `libobs-d3d11/d3d11-rebuild.cpp`, read at tag 32.1.0). The recorder's logger looks for `Device Remove/Reset` and the recorder process then says `device_lost`. The bindings have no call for it: `gs_register_loss_callbacks` is in the raw bindings only and must run inside OBS's graphics thread.
 - **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
 
+## Game capture and anti-cheat
+
+- **Deadlock accepted OBS's game capture** in the owner's test on 2026-12-10: OBS Studio recorded Deadlock with its game capture, beside ShadowPlay, for about an hour (spec #21, "Why ShadowPlay was dropped"). That was OBS Studio itself, not the recorder process. The recorder process ships the same files and asks for the same capture, and #77 is where it meets Deadlock.
+- **What OBS says about other anti-cheats**, as the spec's stack findings of 2026-12-10 record OBS's own compatibility table: Vanguard and FACEIT work with OBS 31.1 and later, BattlEye works, Easy Anti-Cheat works in part, and some games refuse the hook outright. The table was not found again on obsproject.com when this was written, so re-read it before telling a player a game is safe.
+- **Acceptance rests on the signature.** The hook (`graphics-hook64.dll`) and its helpers are signed by OBS Project, and signed twice since OBS 31.1. That is why the OBS runtime ships unmodified, and why the pin must stay at 31.1 or later.
+- **The anti-cheat-compatible mode** is the game capture's `anti_cheat_hook` setting, which the recorder always sets. With it OBS's helper gets the hook into the game through the window's own thread (`SetWindowsHookEx`) and does not write into the game's memory.
+- **A game the recorder may not open is never tried.** OBS has to open the game's process (`PROCESS_QUERY_INFORMATION | SYNCHRONIZE`) before it attaches. A game run as administrator, or one whose anti-cheat hides it, refuses that. `recorder_core::platform::process_can_be_opened` asks the same question first, and such a game is recorded from the screen.
+
+## Choosing the capture
+
+The rules are in `crates/recorder/src/choice.rs` and tested there against a made-up PC. This is what they rely on from OBS, all **read** from OBS 32.1.0's `plugins/win-capture/game-capture.c`, `duplicator-monitor-capture.c` and `libobs/util/windows/window-helpers.c`.
+
+- **One scene holds both captures**: the screen (`monitor_capture`) and, drawn over it, the game capture (`game_capture`). Which one shows is the scene item's visibility (`SceneItemTrait::set_visible`), and nothing is ever removed.
+- **A hidden capture does not run.** Both sources stop capturing on the first frame they are not showing: the game capture lets go of the game (`stop_capture`), the screen capture frees its duplication. So hiding one is how the two never run at once.
+- **Letting go does not unload the hook.** The hook stays in the game. When the game capture shows again it finds the hook (`attempt_existing_hook`) and takes the game without starting a helper. That is the return from Alt+Tab.
+- **The game capture is aimed at one window**: `capture_mode` = `window`, never `any_fullscreen`, with `window` set to OBS's name for it: title, class and exe joined by colons, `#` written `#22` and `:` written `#3A`. An empty class reads as no window at all. With `priority` set to the exe, OBS takes the window of that exe whose title is nearest.
+- **Left alone, OBS tries to attach for ever.** While the game capture shows and has no game it tries at once, then every `2 s × rate`, or `4 s × rate` after a helper that ran and did not attach. Each try that can open the game starts `inject-helper64.exe`. The recorder sets `hook_rate` to slow (`rate` = 2) and shows the game capture for 7 s a try, so a try is one helper; hiding it is what ends the try.
+- **A helper that fails stops OBS trying** (`error_acquiring`) until the source's settings are set again. The recorder sets the `window` again each time it shows the game capture.
+- **Whether the game capture has the game** is its width: OBS reports the game's size while the hook gives frames and zero otherwise (`game_capture_width`). The recorder asks through `libobs_wrapper::sys::obs_source_get_width`, on OBS's thread. The `hooked` and `unhooked` signals say the same but come on two channels, so their order within a moment is lost.
+- **The screen is captured by desktop duplication first** (OBS's "DXGI"), which draws no border on any Windows. Windows Graphics Capture draws a yellow one on Windows 10, so it is only the method tried when duplication gives a black picture. `libobs-simple` makes the source with Windows Graphics Capture and the recorder changes it at once, because of a black-screen bug the crate works round that way.
+- **Asking for duplication makes the recorder process DPI aware** (`SetProcessDpiAwarenessContext`, per monitor, by `libobs-simple`), which duplication needs. OBS's own "auto" method would also pick duplication, but without that.
+- **A frame to look at** comes from `obs_add_raw_video_callback` with no conversion: OBS's video thread hands over the next frame as it would go to an encoder (NV12, so the first plane is brightness). The recorder adds the callback, takes one frame's 64×36 sample and removes it, so frames are only copied off the graphics card for that moment. `obs_remove_raw_video_callback` does not return while the callback runs.
+- **A game smaller than the screen** is scaled to fit, keeping its shape (`fit_source_to_screen`).
+
 ## What a first run must show
 
 CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
@@ -62,6 +86,8 @@ CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner a
 1. **OBS's engine comes up**: the process answers `ready`. If it does not, the reason is in the `engine_failed` event the test prints. A runner has no graphics card, so Direct3D 11 may refuse.
 2. **Three seconds become a normal MP4**: one video track, a picture size, a stated length of 2 to 6 s, and no fragments at the top level. On a runner the encoder should be `obs_x264`, and the log should say recording goes on without the PC's sound and the microphone.
 3. **A recorder process killed while recording** leaves a file whose header and tracks can still be read.
+
+4. **A followed game that is not in front is recorded from the screen**: the process answers a `follow` with a `capture` event. This proves OBS made the game capture and that the engine gets its ticks. It does not attach to anything.
 
 If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `recorder_core::mp4` expects, and that module's test files need correcting from a real file.
 
@@ -72,6 +98,10 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
 - Whether the NVIDIA setting names are right, and what AMD's and Intel's encoders need for a single pass with no look-ahead. They get the bitrate alone.
 - How long OBS takes to come up on a real PC. The app waits 30 s.
+- Whether the game capture attaches to a real game from the recorder process, and how long that takes. A try is 7 s.
+- Whether a look gets a frame. If three in a row get none the recorder stops looking and says so in its log; a black picture then goes unnoticed.
+- Whether duplication gives a picture once the process is made DPI aware after OBS's video is set up. If it is black the rules change to Windows Graphics Capture after about 8 s.
+- Whether the picture is the right size when a game runs at another size than the screen.
 - Whether a rebuild as described above gives a working encoder after a stall, and whether `reset_video` is refused for any reason other than an active output.
 - Whether the device-loss line appears when a driver is restarted (Win+Ctrl+Shift+B) or updated while OBS's engine runs, and whether an encoder survives it. The app replaces the recorder process 15 s later either way.
 - Real capture, on any card: #77.

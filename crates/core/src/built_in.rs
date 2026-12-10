@@ -45,7 +45,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::game::GameIdentity;
 use crate::platform::{self, DiskSpace};
 use crate::recorder::{Capabilities, Recorder, RecorderCheck, StartState};
-use crate::recorder_process::protocol::{Command, EngineKind, Event, VideoSettings};
+use crate::recorder_process::protocol::{
+    Capture, Command, EngineKind, Event, FollowedGame, VideoSettings,
+};
 use crate::recorder_process::{Notice, RecorderProcess, ShortRecording};
 use crate::retention::GIB;
 use crate::test_recording::TestRecordingError;
@@ -262,6 +264,9 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     folder: PathBuf,
     /// The game being recorded, for the log.
     game: String,
+    /// The game the recorder process is to capture. Each process is told
+    /// when it is ready, because a new one knows nothing of it.
+    follows: Option<FollowedGame>,
     video: VideoSettings,
     process: Process,
     /// How many times in a row the recorder process ended early.
@@ -321,6 +326,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             pc,
             folder: PathBuf::new(),
             game: "the game".to_string(),
+            follows: None,
             video: VideoSettings::default(),
             process: Process::Down {
                 start_at: Duration::ZERO,
@@ -629,6 +635,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     stand_in: engine == EngineKind::StandIn,
                     encoders,
                 };
+                self.tell_the_game();
             }
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
@@ -681,6 +688,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 }
             }
             Notice::Event(Event::Progress { frames }) => self.hear_progress(frames),
+            Notice::Event(Event::Capture { capture, reason }) => {
+                let from = match capture {
+                    Capture::Game => "the game itself",
+                    Capture::Screen => "the screen",
+                };
+                log::info!("the picture comes from {from}: {reason}");
+            }
             Notice::Event(Event::Stopped { .. } | Event::StopFailed { .. }) => {
                 if let Recording::Ended { stopping, .. } = &mut self.recording {
                     *stopping = false;
@@ -709,6 +723,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 );
                 self.recording_lost_its_process();
             }
+        }
+    }
+
+    /// Tells a recorder process that is ready which game to capture. It
+    /// watches for the game's window by itself from then on.
+    fn tell_the_game(&mut self) {
+        if let (Process::Ready { .. }, Some(game)) = (&self.process, &self.follows) {
+            // A process that is gone says so itself.
+            let _ = self.link.send(&Command::Follow {
+                game: Some(game.clone()),
+            });
         }
     }
 
@@ -996,7 +1021,10 @@ fn working_name(folder: &Path) -> PathBuf {
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     /// Pause, instant replay and screenshots come with later work.
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        Capabilities {
+            play_sessions: true,
+            ..Capabilities::default()
+        }
     }
 
     fn setup_checks(&self) -> &'static [RecorderCheck] {
@@ -1005,6 +1033,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
 
     fn follow(&mut self, game: &GameIdentity) {
         self.game = game.name.to_string();
+        self.follows = Some(FollowedGame::of(game));
+        self.tell_the_game();
     }
 
     fn set_recordings_folder(&mut self, folder: &Path) {
@@ -1239,7 +1269,7 @@ mod tests {
                         reason: "nothing is recording".into(),
                     },
                 }),
-                Command::Shutdown => None,
+                Command::Follow { .. } | Command::Shutdown => None,
                 Command::Rebuild if !wire.answers_rebuild => None,
                 Command::Rebuild => {
                     // As the recorder process does: the file is finished
@@ -1605,6 +1635,34 @@ mod tests {
         assert!(!f.recorder.stop());
         assert_eq!(f.recorder.finished_file(), None);
         assert_eq!(f.sent(&Command::Stop), 0);
+    }
+
+    #[test]
+    fn each_recorder_process_is_told_which_game_to_capture() {
+        let mut f = Fixture::new();
+        let follow = |process: &str| Command::Follow {
+            game: Some(FollowedGame {
+                process: process.into(),
+                sure: true,
+            }),
+        };
+
+        // The game was followed before a recorder process was up.
+        f.run(1);
+        assert_eq!(f.sent(&follow("deadlock.exe")), 1);
+
+        // A new one knows nothing of the game.
+        f.process_dies();
+        f.run(10);
+        assert_eq!(f.sent(&follow("deadlock.exe")), 2);
+
+        // Another game, with the process up: told at once.
+        f.recorder.follow(&GameIdentity {
+            name: "Elden Ring".into(),
+            process: "eldenring.exe".into(),
+            steam_app_id: None,
+        });
+        assert_eq!(f.sent(&follow("eldenring.exe")), 1);
     }
 
     #[test]

@@ -34,7 +34,7 @@ The piece that turns one game's own signals into match events. Deadlock's is the
 _Avoid_: Profile, plugin
 
 **Play session**:
-One run of a game, from the game starting to the game closing. A game without a detector gets one recording per play session.
+One run of a game without a detector, from the game being in front to the game closing or a second game taking its place. Alt+Tab away and back does not end it. It gets one recording.
 _Avoid_: Game session, run
 
 **Phase**:
@@ -65,6 +65,18 @@ _Avoid_: OBS binaries, OBS install
 **Stand-in recorder**:
 The recorder process's engine that answers every command and records nothing. It is what runs on macOS and in tests.
 _Avoid_: Mock, dummy, stub
+
+**Game capture**:
+The picture taken from inside the game by OBS's hook, in every display mode. The built-in recorder uses it for the followed game while that game's window is in front.
+_Avoid_: Hook capture, injection
+
+**Screen capture**:
+The picture of the main screen. The built-in recorder uses it whenever the game capture does not have the game.
+_Avoid_: Desktop capture, display capture, monitor capture
+
+**Attach**:
+What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
+_Avoid_: Hook (as a verb), inject
 
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
