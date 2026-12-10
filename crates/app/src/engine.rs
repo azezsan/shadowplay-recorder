@@ -7,10 +7,11 @@ use std::time::{Instant, SystemTime};
 
 use async_channel::Sender;
 use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::KNOWN_GAMES;
 use recorder_core::overlay::Overlay;
 use recorder_core::platform::ProcessWindow;
 use recorder_core::settings::Settings;
+use recorder_core::shadowplay::ShadowPlayRecorder;
 
 use crate::app::AppEvent;
 
@@ -32,13 +33,12 @@ pub fn spawn(settings: Settings, events: Sender<AppEvent>) -> mpsc::Sender<Engin
 }
 
 fn run(settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<EngineRequest>) {
-    let window = ProcessWindow {
-        process: DEADLOCK.process,
-    };
-    let mut engine = Engine::new(&DEADLOCK, Overlay::default(), window, SystemHost);
+    // The one place that decides which recorder this app records with.
+    let recorder = ShadowPlayRecorder::new(Overlay::default(), ProcessWindow::default());
+    let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings);
     let started = Instant::now();
-    let mut sent = Status::idle(&DEADLOCK);
+    let mut sent = Status::idle();
     loop {
         let status = engine.step(started.elapsed(), SystemTime::now());
         if status != sent {

@@ -170,7 +170,7 @@ mod tests {
     use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
-        Status::new(&DEADLOCK, phase, match_id.map(str::to_string), false)
+        Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
     }
 
     /// Starts the app as `main` does, without a tray or an engine thread.
@@ -179,7 +179,7 @@ mod tests {
         let (events, received) = async_channel::unbounded();
         cx.update(|cx| {
             gpui_kit::init(cx);
-            start(Status::idle(&DEADLOCK), received, None, None, hidden, cx);
+            start(Status::idle(), received, None, None, hidden, cx);
         });
         cx.run_until_parked();
         events
@@ -213,7 +213,7 @@ mod tests {
     fn the_window_shows_the_phase_in_words_and_no_match_while_idle(cx: &mut TestAppContext) {
         start_app(false, cx);
 
-        assert_eq!(shown(PHASE, cx), "Waiting for Deadlock");
+        assert_eq!(shown(PHASE, cx), "Waiting for a game");
         assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
     }
 

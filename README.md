@@ -27,3 +27,7 @@ pnpm check   # every formatter, linter and test
 ```
 
 The app runs on macOS for UI work, where it stays idle because there is no game to detect. See `CLAUDE.md` for the layout and rules.
+
+## Licence
+
+ShadowPlay Recorder is free software under the [GNU General Public License, version 3 or later](LICENSE). Where its ideas and its third-party parts come from is recorded in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

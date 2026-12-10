@@ -2,6 +2,26 @@
 
 A Windows tray app that records each Deadlock match with NVIDIA ShadowPlay, names the recording after the match id, and keeps the recordings folder under a size cap. It replaces a Python script that needed a terminal and hand-edited config files to set up.
 
+## Rewrite in progress
+
+Spec #21 (`gh issue view 21`) rewrites the app: it will record any game by itself, on any graphics card, and keep, cut and share the video. Until the rewrite replaces today's app, both live in this repo. The rest of this file describes today's app, which stays releasable and whose rules still hold for its code. Where a section below and this one disagree about new code, this one wins.
+
+What changes, and when:
+
+- **Window**: a Rust-drawn GPUI window replaces the Tauri shell and the Svelte UI (`docs/adr/0001-gpui-window.md`). `src-tauri/`, `src/` and `src/lib/bindings.ts` are removed once the new window does everything they do. Build no new feature in them; fix them only to keep today's app working.
+- **Recorder**: a built-in recorder replaces ShadowPlay, behind an interface and in a child process (`docs/adr/0004-built-in-recorder-only.md`). The overlay client, the overlay repair and `docs/apis/nvidia-overlay.md` stay until the rewrite replaces today's app, then go.
+- **Scope**: the Brief's "Deadlock only", "NVIDIA only" and "no database" stop being true for new code. A game without a detector is recorded per play session, and the library keeps a SQLite index beside the files (`docs/adr/0005-file-system-is-the-librarys-truth.md`).
+- **Licence**: the repo is GPL-3.0-or-later (`docs/adr/0002-gpl-licence.md`). A part that ships with the app gets a notice in `THIRD-PARTY-NOTICES.md`.
+
+Rules for rewrite code:
+
+- Logic still goes in a core with no window, media or graphics dependency, and behaviour is still tested through the engine step with fakes. A fake recorder takes the place of the fake overlay.
+- Windows-only code may live in the core's `platform` module and in the capture code of the built-in recorder, and nowhere else. Everything except real capture must build, run and be tested on macOS.
+- "The shell crate has no tests" and "commit the regenerated bindings" are rules for the Tauri shell. They do not carry over to the new window.
+- New crates, their names and their commands are decided by the tickets that add them. Read the workspace `Cargo.toml` and each crate's own doc comment for the layout as it is now; the Layout section below lists only today's app until those tickets update it.
+- `pnpm check` stays the one check, and the tickets extend it as crates arrive.
+- Read the ADRs in `docs/adr/` before working in an area they cover, and use the new words in `GLOSSARY.md`.
+
 ## Brief
 
 - **Problem**: the script needed `uv`, an admin hand-edit of the NVIDIA overlay config, a hand-edited `config.toml` and a startup shortcut. A friend could not install it.
@@ -21,6 +41,7 @@ A Windows tray app that records each Deadlock match with NVIDIA ShadowPlay, name
 - **Boundary**: tauri-specta generates `src/lib/bindings.ts` from the Rust commands and events. The UI imports from it and never calls `invoke` by name.
 - **Storage**: one JSON settings file. No database.
 - **New app**: `crates/app` is the app that replaces the Tauri one (spec #21): a GPUI window with GPUI Kit controls and a `tray-icon` tray, around the same `recorder-core`. Versions and what is relied on are in `docs/apis/gpui.md`. Both apps are built until the new one does everything the Tauri one does.
+- **Licence**: GPL-3.0-or-later (`LICENSE`), set once under `[workspace.package]` in the root `Cargo.toml` and inherited by every crate.
 - **Quality**: rustfmt, Clippy with warnings as errors, cargo-deny, Rust tests, Prettier, ESLint, svelte-check, `pnpm audit`, gitleaks.
 - **CI**: GitHub Actions runs `pnpm check` on a Windows runner for every PR and for `main`.
 
@@ -50,12 +71,13 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 One line per area. Details live in each module's own doc comment.
 
-- `crates/core/` is `recorder-core`: match detection, the match session, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
 - `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.
 - `docs/apis/` records what the project relies on from outside systems.
+- `docs/adr/` records decisions that are hard to reverse, one per file.
 
 ## Releasing
 

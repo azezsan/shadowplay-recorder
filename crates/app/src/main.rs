@@ -31,7 +31,6 @@ use async_channel::Sender;
 use gpui_kit::QuitMode;
 use recorder_core::activity::log_line;
 use recorder_core::engine::Status;
-use recorder_core::game::DEADLOCK;
 use recorder_core::settings::Settings;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::tray::starts_hidden;
@@ -92,7 +91,7 @@ fn main() -> ExitCode {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let status = Status::idle(&DEADLOCK);
+            let status = Status::idle();
             let engine = engine::spawn(settings, events.clone());
             let tray = tray::install(&status, move |action| {
                 let event = match action {

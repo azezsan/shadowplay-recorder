@@ -1,12 +1,16 @@
-//! The setup checklist: the three things that must be true before a match
-//! can be recorded, each with a state the UI can explain and fix.
+//! The setup checklist: the things that must be true before a match can be
+//! recorded, each with a state the UI can explain and fix. The console log
+//! and the recordings folder are always checked; the recorder in use says
+//! which other checks it needs (`Recorder::setup_checks`).
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::game::GameProfile;
+use crate::detector::deadlock::{self, CONSOLE_LOG};
+use crate::game::GameIdentity;
 use crate::overlay::{Overlay, Probe};
+use crate::recorder::RecorderCheck;
 use crate::settings::Settings;
 use crate::{overlay_setup, platform, steam};
 
@@ -48,22 +52,32 @@ pub enum FolderState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupReport {
-    pub overlay: OverlayState,
+    /// Null when the recorder in use does not need the overlay.
+    pub overlay: Option<OverlayState>,
     pub console_log: ConsoleLogState,
     pub recordings_folder: FolderState,
 }
 
 impl SetupReport {
     pub fn is_ready(&self) -> bool {
-        self.overlay == OverlayState::Ready
+        self.overlay
+            .is_none_or(|overlay| overlay == OverlayState::Ready)
             && self.console_log == ConsoleLogState::Ready
             && self.recordings_folder == FolderState::Ready
     }
 }
 
-pub fn check(settings: &Settings, game: &GameProfile) -> SetupReport {
+/// Checks the setup now. `recorder_checks` are the checks the recorder in
+/// use needs.
+pub fn check(
+    settings: &Settings,
+    game: &GameIdentity,
+    recorder_checks: &[RecorderCheck],
+) -> SetupReport {
     SetupReport {
-        overlay: overlay_state(),
+        overlay: recorder_checks
+            .contains(&RecorderCheck::Overlay)
+            .then(overlay_state),
         console_log: console_log_state(settings, game, platform::steam_root().as_deref()),
         recordings_folder: folder_state(settings),
     }
@@ -103,29 +117,16 @@ fn overlay_state_from(probe: Probe, config: Option<&str>) -> OverlayState {
     }
 }
 
-/// The console log to follow: the manual override, else the Steam install.
-pub fn console_log_path(
-    settings: &Settings,
-    game: &GameProfile,
-    steam_root: Option<&Path>,
-) -> Option<PathBuf> {
-    settings
-        .console_log
-        .as_ref()
-        .map(PathBuf::from)
-        .or_else(|| steam::console_log_path(steam_root?, game))
-}
-
 fn console_log_state(
     settings: &Settings,
-    game: &GameProfile,
+    game: &GameIdentity,
     steam_root: Option<&Path>,
 ) -> ConsoleLogState {
-    let Some(log) = console_log_path(settings, game, steam_root) else {
+    let Some(log) = deadlock::console_log_path(settings, game, steam_root) else {
         return ConsoleLogState::GameNotFound;
     };
     let has_option = steam_root
-        .and_then(|root| steam::has_console_log_option(root, game))
+        .and_then(|root| steam::has_console_log_option(root, game, &CONSOLE_LOG))
         // Steam's config was unreadable: an existing log is the next best sign.
         .unwrap_or_else(|| log.is_file());
     if has_option {
@@ -144,17 +145,17 @@ fn folder_state(settings: &Settings) -> FolderState {
 }
 
 /// ShadowPlay's usual folder for the game, if it exists.
-pub fn default_recordings_folder(game: &GameProfile) -> Option<PathBuf> {
+pub fn default_recordings_folder(game: &GameIdentity) -> Option<PathBuf> {
     let videos = Path::new(&std::env::var_os("USERPROFILE")?).join("Videos");
     usual_recordings_folder(&videos, game)
 }
 
 /// The first of ShadowPlay's usual folders for the game under `videos` that
 /// exists.
-fn usual_recordings_folder(videos: &Path, game: &GameProfile) -> Option<PathBuf> {
+fn usual_recordings_folder(videos: &Path, game: &GameIdentity) -> Option<PathBuf> {
     [
-        videos.join("NVIDIA").join(game.name),
-        videos.join(game.name),
+        videos.join("NVIDIA").join(&*game.name),
+        videos.join(&*game.name),
     ]
     .into_iter()
     .find(|folder| folder.is_dir())
@@ -166,12 +167,39 @@ mod tests {
 
     use super::*;
     use crate::game::DEADLOCK;
+    use crate::recorder::RecorderCheck;
 
     const UNPATCHED: &str = r#"{"switches":["nv-osc=true"]}"#;
     const PATCHED: &str = r#"{"switches":["nv-remote-debugging-port=49222"]}"#;
 
     fn unreachable() -> Probe {
         Probe::Unreachable("connection refused".into())
+    }
+
+    #[test]
+    fn runs_only_the_checks_the_recorder_needs() {
+        let settings = Settings::default();
+        let without = check(&settings, &DEADLOCK, &[]);
+        assert_eq!(without.overlay, None, "no overlay check asked for");
+        assert_eq!(without.recordings_folder, FolderState::NotSet);
+
+        let with = check(&settings, &DEADLOCK, &[RecorderCheck::Overlay]);
+        assert!(with.overlay.is_some());
+    }
+
+    #[test]
+    fn a_check_the_recorder_does_not_need_never_holds_up_the_setup() {
+        let report = SetupReport {
+            overlay: None,
+            console_log: ConsoleLogState::Ready,
+            recordings_folder: FolderState::Ready,
+        };
+        assert!(report.is_ready());
+        let report = SetupReport {
+            overlay: Some(OverlayState::NotReachable),
+            ..report
+        };
+        assert!(!report.is_ready());
     }
 
     #[test]

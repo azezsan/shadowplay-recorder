@@ -3,36 +3,59 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
+    RegOpenKeyExW,
+};
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, WaitForSingleObject,
+    AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SetForegroundWindow,
     ShowWindow,
 };
-use windows::core::{BOOL, PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
 use super::{DiskSpace, ElevationError};
+use crate::recognise::{AppFiles, FrontApp};
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(Some(0)).collect()
 }
 
+/// The text in `buffer` up to its first NUL.
+fn text(buffer: &[u16]) -> String {
+    let len = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
 /// Ids of every process with this executable name.
 fn process_ids(name: &str) -> Vec<u32> {
-    let mut ids = Vec::new();
+    processes()
+        .into_iter()
+        .filter(|(_, exe)| exe.eq_ignore_ascii_case(name))
+        .map(|(id, _)| id)
+        .collect()
+}
+
+/// Every process: its id and executable name.
+fn processes() -> Vec<(u32, String)> {
+    let mut found = Vec::new();
     // SAFETY: the snapshot handle is valid until closed, and `entry` has its
     // size set as the API requires.
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return ids;
+            return found;
         };
         let mut entry = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
@@ -40,20 +63,193 @@ fn process_ids(name: &str) -> Vec<u32> {
         };
         let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
         while more {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(entry.szExeFile.len());
-            let exe = String::from_utf16_lossy(&entry.szExeFile[..len]);
-            if exe.eq_ignore_ascii_case(name) {
-                ids.push(entry.th32ProcessID);
-            }
+            found.push((entry.th32ProcessID, text(&entry.szExeFile)));
             more = Process32NextW(snapshot, &mut entry).is_ok();
         }
         let _ = CloseHandle(snapshot);
     }
-    ids
+    found
+}
+
+/// The full path of a process's exe. `None` for a process this one may not
+/// open, which is usual for a game under anti-cheat.
+fn process_path(id: u32) -> Option<String> {
+    let mut buffer = [0u16; 1024];
+    let mut len = buffer.len() as u32;
+    // SAFETY: `buffer` is writable for `len` characters, and the handle is
+    // closed before returning.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
+        let result = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut len,
+        );
+        let _ = CloseHandle(process);
+        result.ok()?;
+    }
+    Some(String::from_utf16_lossy(buffer.get(..len as usize)?))
+}
+
+pub fn front_app() -> Option<FrontApp> {
+    let mut pid = 0u32;
+    let mut title = [0u16; 512];
+    // SAFETY: plain queries on the foreground window; `pid` and `title` are
+    // writable, and a window that has gone yields zeroes.
+    let title_len = unsafe {
+        let window = GetForegroundWindow();
+        if window.is_invalid() || GetWindowThreadProcessId(window, Some(&mut pid)) == 0 {
+            return None;
+        }
+        GetWindowTextW(window, &mut title)
+    };
+    if pid == 0 {
+        return None;
+    }
+    let path = process_path(pid);
+    let exe = match &path {
+        Some(path) => path.rsplit('\\').next()?.to_string(),
+        None => processes().into_iter().find(|(id, _)| *id == pid)?.1,
+    };
+    let title = String::from_utf16_lossy(title.get(..usize::try_from(title_len).ok()?)?);
+    Some(FrontApp {
+        pid,
+        exe,
+        path,
+        window_title: (!title.trim().is_empty()).then_some(title),
+    })
+}
+
+pub fn app_files(path: &str) -> AppFiles {
+    let beside = Path::new(path)
+        .parent()
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    AppFiles {
+        product_name: product_name(path),
+        beside,
+        windows_lists_it: windows_lists_game(path),
+    }
+}
+
+/// One value from an exe's version details, as a pointer into `data` and a
+/// length in the value's own units.
+fn version_value(data: &[u8], key: PCWSTR) -> Option<(*const u16, usize)> {
+    let mut value: *mut c_void = std::ptr::null_mut();
+    let mut len = 0u32;
+    // SAFETY: `data` is a version block filled by `GetFileVersionInfoW`,
+    // `key` is NUL-terminated, and both outputs are writable.
+    let found = unsafe { VerQueryValueW(data.as_ptr().cast(), key, &mut value, &mut len) };
+    (found.as_bool() && !value.is_null() && len > 0).then_some((value.cast::<u16>(), len as usize))
+}
+
+/// The product name in the exe's version details, in the first language
+/// the exe lists.
+fn product_name(path: &str) -> Option<String> {
+    let file = wide(path);
+    let file = PCWSTR(file.as_ptr());
+    // SAFETY: `file` is NUL-terminated and outlives the calls, and `data`
+    // is as long as the size asked for.
+    let data = unsafe {
+        let size = GetFileVersionInfoSizeW(file, None);
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        GetFileVersionInfoW(file, None, size, data.as_mut_ptr().cast()).ok()?;
+        data
+    };
+    // The list of languages is pairs of 16-bit numbers: language, code page.
+    let (languages, bytes) = version_value(&data, w!("\\VarFileInfo\\Translation"))?;
+    if bytes < 4 {
+        return None;
+    }
+    // SAFETY: the value is at least four bytes long, inside `data`, which a
+    // byte buffer does not promise to align for u16.
+    let (language, code_page) = unsafe {
+        (
+            languages.read_unaligned(),
+            languages.add(1).read_unaligned(),
+        )
+    };
+    let key = wide(format!(
+        "\\StringFileInfo\\{language:04x}{code_page:04x}\\ProductName"
+    ));
+    let (name, chars) = version_value(&data, PCWSTR(key.as_ptr()))?;
+    // SAFETY: a string value is `chars` 16-bit characters inside `data`.
+    let name: Vec<u16> = unsafe { (0..chars).map(|i| name.add(i).read_unaligned()).collect() };
+    let name = text(&name);
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// True if Windows's own list of games has the exe at `path`: a key under
+/// `GameConfigStore\Children` whose `MatchedExeFullPath` is it.
+fn windows_lists_game(path: &str) -> bool {
+    let mut children = HKEY::default();
+    // SAFETY: `children` is writable, and is closed below once opened.
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            w!("System\\GameConfigStore\\Children"),
+            None,
+            KEY_READ,
+            &mut children,
+        )
+    };
+    if opened.is_err() {
+        return false;
+    }
+    let mut listed = false;
+    for index in 0.. {
+        let mut child = [0u16; 256];
+        let mut child_len = child.len() as u32;
+        let mut exe = [0u16; 1024];
+        let mut exe_bytes = size_of_val(&exe) as u32;
+        // SAFETY: `child` is writable for `child_len` characters and comes
+        // back NUL-terminated; `exe` is writable for `exe_bytes` bytes.
+        let read = unsafe {
+            let next = RegEnumKeyExW(
+                children,
+                index,
+                Some(PWSTR(child.as_mut_ptr())),
+                &mut child_len,
+                None,
+                None,
+                None,
+                None,
+            );
+            if next.is_err() {
+                break;
+            }
+            RegGetValueW(
+                children,
+                PCWSTR(child.as_ptr()),
+                w!("MatchedExeFullPath"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(exe.as_mut_ptr().cast::<c_void>()),
+                Some(&mut exe_bytes),
+            )
+        };
+        if read.is_ok() && text(&exe).eq_ignore_ascii_case(path) {
+            listed = true;
+            break;
+        }
+    }
+    // SAFETY: `children` was opened above.
+    let _ = unsafe { RegCloseKey(children) };
+    listed
+}
+
+pub fn windows_folder() -> Option<String> {
+    std::env::var("SystemRoot").ok().filter(|f| !f.is_empty())
 }
 
 pub fn is_process_running(name: &str) -> bool {

@@ -1,8 +1,9 @@
 [package]
 name = "recorder-core"
-description = "Match detection and ShadowPlay control, independent of the desktop shell"
+description = "Match detection, the recorder interface and ShadowPlay control, independent of the desktop shell"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]

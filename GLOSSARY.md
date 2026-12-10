@@ -2,6 +2,8 @@
 
 A Windows tray app that records each Deadlock match with NVIDIA ShadowPlay and names the video after the match.
 
+The app is being rewritten (spec #21) into one that records any game by itself and keeps, cuts and shares the video. Words for the rewrite are defined here before code uses them. Record command, confirmed recording and the NVIDIA words go when the rewrite replaces today's app.
+
 ## Language
 
 ### Matches
@@ -17,18 +19,56 @@ The number Deadlock gives a match. A recording is named after it.
 The text file Deadlock writes when launched with `-condebug`. It is the only source of match events.
 _Avoid_: Game log, debug log
 
+**Known game**:
+A game the app looks for by its process. It has a name, a process and a Steam app id, and may have a detector.
+
+**Recognised game**:
+A game the app found by itself, because the app in front showed a sign of being one: a game library's folder, a game engine's files, or Windows's own list of games. It has a name and a process, and no detector.
+_Avoid_: Detected game, unknown game
+
 **Recordable map**:
 A map that means a real match. Bot, sandbox and custom maps are not recordable, and a match on one is never recorded.
 
+**Detector**:
+The piece that turns one game's own signals into match events. Deadlock's is the first. A game without a detector is recorded per play session.
+_Avoid_: Profile, plugin
+
+**Play session**:
+One run of a game, from the game starting to the game closing. A game without a detector gets one recording per play session.
+_Avoid_: Game session, run
+
 **Phase**:
-What the recorder is doing right now: idle, game running, in match, starting, recording, or finishing.
+What the app is doing right now: idle, game running, in match, starting, recording, or finishing.
 _Avoid_: State, mode
 
 ### Recording
 
 **Recording**:
-The video file ShadowPlay writes for one match.
-_Avoid_: Clip, capture, video
+The video file the recorder writes for one match or one play session.
+_Avoid_: Capture, video
+
+**Recorder**:
+What captures the game and writes the recording. Today it is ShadowPlay, driven through the overlay. The rewrite replaces it with the built-in recorder.
+_Avoid_: Capturer, encoder
+
+**Built-in recorder**:
+The recorder the rewrite ships inside the app, so that no other recording program is needed.
+
+**Instant replay**:
+The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
+_Avoid_: Replay buffer, buffer
+
+**Clip**:
+A short video saved from instant replay or cut from a recording. A clip is not a recording.
+_Avoid_: Highlight, replay
+
+**Screenshot**:
+A still picture of the game, taken with a hotkey or saved from one frame of a video.
+_Avoid_: Capture, snapshot
+
+**Look-back**:
+Watching the recording in progress in a small window over the game, without stopping the recording.
+_Avoid_: Rewind, review
 
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
@@ -61,6 +101,38 @@ The retention rule that lets recordings use the whole disk holding the recording
 The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
 _Avoid_: Headroom, buffer
 
+### Library
+
+**Library**:
+Every recording, clip, screenshot and export under the recordings folder, as the app lists them.
+_Avoid_: Gallery, collection
+
+**Kept**:
+The mark on a library item that stops every retention rule from deleting or counting it.
+_Avoid_: Pinned, favourite, protected
+
+**Shared copy**:
+A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
+_Avoid_: Upload, export
+
+### Editing
+
+**Edit**:
+The description of how a video is cut and dressed: its source, its parts in order, and what is laid over them. An edit is data, not a video file.
+_Avoid_: Project, timeline
+
+**Part**:
+One unbroken stretch of the source video that an edit uses. Splitting a part makes two.
+_Avoid_: Segment, clip
+
+**Draft**:
+An edit the app saved by itself for one video, offered again when that video is reopened.
+_Avoid_: Autosave, project
+
+**Export**:
+The video file written from an edit.
+_Avoid_: Render, output
+
 ### NVIDIA
 
 **Overlay**:
@@ -76,8 +148,8 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 ### App
 
 **Setup checklist**:
-The three conditions that must hold before a match can be recorded: the overlay is reachable, Deadlock writes its console log, and a recordings folder is set.
+The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
 
 **Activity**:
-The running list of what the recorder did, shown in the window and written to a log file.
+The running list of what the app did, shown in the window and written to a log file.
 _Avoid_: Logs, history

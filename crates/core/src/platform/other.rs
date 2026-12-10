@@ -1,9 +1,22 @@
 use std::path::{Path, PathBuf};
 
 use super::{DiskSpace, ElevationError};
+use crate::recognise::{AppFiles, FrontApp};
 
 pub fn is_process_running(_name: &str) -> bool {
     false
+}
+
+pub fn front_app() -> Option<FrontApp> {
+    None
+}
+
+pub fn app_files(_path: &str) -> AppFiles {
+    AppFiles::default()
+}
+
+pub fn windows_folder() -> Option<String> {
+    None
 }
 
 pub fn steam_root() -> Option<PathBuf> {
