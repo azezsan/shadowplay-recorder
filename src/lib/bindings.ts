@@ -190,7 +190,7 @@ export type Settings = {
 };
 
 export type SetupReport = {
-	/**  `None` when the recorder does not need the overlay. */
+	/**  Null when the recorder in use does not need the overlay. */
 	overlay: OverlayState | null,
 	consoleLog: ConsoleLogState,
 	recordingsFolder: FolderState,
