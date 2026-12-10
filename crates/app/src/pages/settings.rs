@@ -129,6 +129,9 @@ impl SettingsPage {
             stop_delay_seconds: typed(&self.stop_delay_seconds),
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+
+            // The sound section saves its own changes at once.
+            sound: self.store.read(cx).saved.sound.clone(),
         }
     }
 

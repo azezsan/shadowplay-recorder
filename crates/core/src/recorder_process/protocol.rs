@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::sound::SoundSettings;
+
 /// What the app asks of the recorder process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -25,6 +27,15 @@ pub enum Command {
     Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+
+    /// The sound rows to record from now on, and the game whose sound the
+    /// Game row records, by its executable name. Not answered. Levels and
+    /// mutes take effect at once, in a recording that is running too; the
+    /// number of sound tracks and their names are set when one starts.
+    Sound {
+        sound: SoundSettings,
+        game: Option<String>,
+    },
 }
 
 /// What the recorder process tells the app.
@@ -180,5 +191,19 @@ mod tests {
 
         assert_eq!(video.frames_per_second, 60);
         assert_eq!(video.bitrate_kbps, 16_000);
+    }
+
+    #[test]
+    fn the_sound_rows_travel_with_the_game_they_are_for() {
+        let sound = Command::Sound {
+            sound: SoundSettings::default(),
+            game: Some("deadlock.exe".into()),
+        };
+
+        let line = encode(&sound);
+
+        assert!(line.starts_with("{\"command\":\"sound\",\"sound\":{\"rows\":["));
+        assert!(line.ends_with(",\"game\":\"deadlock.exe\"}\n"));
+        assert_eq!(decode::<Command>(&line), Some(sound));
     }
 }
