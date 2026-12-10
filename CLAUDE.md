@@ -20,6 +20,7 @@ A Windows tray app that records each Deadlock match with NVIDIA ShadowPlay, name
 - **UI**: Svelte 5 in runes mode, Vite, Tailwind 4, shadcn-svelte.
 - **Boundary**: tauri-specta generates `src/lib/bindings.ts` from the Rust commands and events. The UI imports from it and never calls `invoke` by name.
 - **Storage**: one JSON settings file. No database.
+- **New app**: `crates/app` is the app that replaces the Tauri one (spec #21): a GPUI window with GPUI Kit controls and a `tray-icon` tray, around the same `recorder-core`. Versions and what is relied on are in `docs/apis/gpui.md`. Both apps are built until the new one does everything the Tauri one does.
 - **Quality**: rustfmt, Clippy with warnings as errors, cargo-deny, Rust tests, Prettier, ESLint, svelte-check, `pnpm audit`, gitleaks.
 - **CI**: GitHub Actions runs `pnpm check` on a Windows runner for every PR and for `main`.
 
@@ -29,6 +30,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 - `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
 - `pnpm dev` runs the app with live reload.
+- `pnpm app:dev` runs the new app. Its activity is printed to the terminal.
 - `pnpm format` formats everything.
 - `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
@@ -36,8 +38,9 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 ## Rules that hold everywhere
 
 - The app only works on Windows with an NVIDIA GPU, and agents work on macOS. Code that calls Windows goes in `recorder-core`'s `platform` module and nowhere else. Everything else must build and be tested on macOS.
-- On macOS `pnpm check` also lints `recorder-core` for the Windows target. The shell crate cannot be cross-checked, so keep Windows-only code out of it.
-- The shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
+- On macOS `pnpm check` also lints `recorder-core` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
+- The Tauri shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
+- The new app's tests drive it through its event channel with GPUI's test context and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
 - After changing a command, an event or a type that crosses to the UI, run `pnpm check` and commit the regenerated `src/lib/bindings.ts`.
 - Timings, NVIDIA command names and the recordable-map list are constants, not settings.
@@ -48,6 +51,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 One line per area. Details live in each module's own doc comment.
 
 - `crates/core/` is `recorder-core`: match detection, the match session, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
+- `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.

@@ -20,7 +20,8 @@ const steps: [name: string, command: string][] = [
   ["rustfmt", "cargo fmt --all --check"],
   ["Clippy", "cargo clippy --workspace --all-targets -- -D warnings"],
   // Off Windows, also lint the core for Windows, where its platform layer is
-  // the real one. The shell crate cannot be cross-checked this way.
+  // the real one. Neither shell crate can be cross-checked this way; for
+  // the new app, GPUI's build script needs a Windows resource compiler.
   ...(onWindows
     ? []
     : ([

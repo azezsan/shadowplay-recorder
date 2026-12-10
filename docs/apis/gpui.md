@@ -1,0 +1,56 @@
+# GPUI, GPUI Kit and the tray
+
+What the new app (`crates/app`) relies on to draw its window and sit in the tray. Checked against crates.io and each project's source on 2026-12-10.
+
+## Versions
+
+| Crate       | Version   | Licence           | From                                                        |
+| ----------- | --------- | ----------------- | ----------------------------------------------------------- |
+| `gpui-kit`  | `=0.13.0` | Apache-2.0        | `longbridge/gpui-kit`, released weekly                      |
+| `gpui-pre`  | `=0.3.16` | Apache-2.0        | a snapshot of Zed's GPUI (`zed@344bcda`), pinned by the Kit |
+| `tray-icon` | `0.25`    | MIT OR Apache-2.0 | `tauri-apps/tray-icon`                                      |
+
+GPUI needs Rust 1.100 or later. `rust-toolchain.toml` sets it for the whole workspace.
+
+## Which GPUI this is
+
+The spec asks for the `gpui` crate from crates.io with GPUI Kit. On 2026-12-10 those two cannot be combined:
+
+- `gpui 0.3.0` was published on 2026-12-09 by Zed from `zed-industries/gpui`.
+- GPUI Kit 0.13.0, published on 2026-12-07, is built on `gpui-pre =0.3.16` instead: weekly snapshots of the GPUI inside Zed's repository, published by GPUI Kit's maintainer. A view built with one crate's types cannot be used with the other's.
+- GPUI Kit's `main` branch already depends on `gpui = "=0.3.0"`. No release carries it yet.
+
+So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an exact version, so pinning the Kit pins GPUI. The app imports GPUI through the Kit (`use gpui_kit::...`), as the Kit's documentation asks, so moving to the Kit release built on `gpui 0.3.0` should be a version change in `crates/app/Cargo.toml` and no change to imports.
+
+**To raise the version:** change both `gpui-kit` lines in `crates/app/Cargo.toml`, run `pnpm check`, and try the Windows build from CI. Before 1.0, any release may change the API.
+
+## What the project relies on
+
+- **`gpui_kit::application()`** picks the platform. `.with_assets(gpui_kit::assets::Assets)` supplies the icons controls draw. `gpui_kit::init(cx)` must run before a window opens.
+- **`QuitMode::Explicit`** keeps the app running with no window. Without it, closing the last window quits on Windows.
+- **Closing a window removes it.** Nothing is drawn while no window exists. `App::on_window_closed` reports it.
+- **`gpui_kit::open_window` is asynchronous.** It returns a task, and the window exists on a later turn of the event loop. A second request made before then would open a second window unless the app remembers that one is on its way.
+- **The window's content is wrapped in the Kit's `Root`,** which `gpui_kit::open_window` does. Kit controls need it.
+- **`App::spawn`** runs a future on the main thread. That is how another thread's messages reach the window: the thread sends into an `async-channel`, and a spawned loop receives.
+- **`App::open_with_system(path)`** opens a folder in the file manager.
+- **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
+- **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
+- **A release build for Windows compiles shaders with `fxc.exe`,** from the Windows SDK. GitHub's Windows runners have it.
+
+## Testing
+
+`gpui-kit`'s `test-support` feature, enabled for tests only, gives:
+
+- `#[gpui_kit::test]` with a `&mut TestAppContext` argument: an app with no graphics card and a fake platform. `cx.run_until_parked()` runs everything that is ready, including spawned loops and pending window opens.
+- `gpui_kit::test::TestWindowExt`: inside `cx.update_window`, `window.render_frame(cx)` draws a frame and `window.find("id")` returns a snapshot of the element with that id.
+- A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
+
+Not covered by these tests: pixels, the real platform window, the tray.
+
+## Tray
+
+GPUI has no tray. `tray-icon` adds one:
+
+- The icon must be created on the main thread after the event loop starts, which is inside `Application::run`'s callback.
+- Clicks and menu choices arrive through process-wide handlers (`TrayIconEvent::set_event_handler`, `MenuEvent::set_event_handler`), called on the main thread from inside the OS's event handling. The app only forwards them into its channel there.
+- `tray-icon` is held at the version Tauri locks (0.25). A newer one needs a newer GTK binding on Linux, only one of which may be linked, so Cargo would raise Tauri's whole stack to match. Raise it once the Tauri app is removed.
