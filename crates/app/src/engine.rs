@@ -70,31 +70,23 @@ fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<En
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
-        // Wait for the next step, serving requests as they come.
-        let next_step = Instant::now() + STEP_INTERVAL;
-        loop {
-            let wait = next_step.saturating_duration_since(Instant::now());
-            match requests.recv_timeout(wait) {
-                Ok(EngineRequest::ApplySettings(saved)) => {
-                    engine.apply_settings(saved.clone());
-                    settings = saved;
-                    // Step and check the setup checklist again now, so the
-                    // window shows the change's effect without a wait.
-                    setup_checked = None;
-                    break;
-                }
-                Ok(EngineRequest::Quit) => {
-                    engine.quit();
-                    let _ = events.send_blocking(AppEvent::Quit);
-                    return;
-                }
-                Err(RecvTimeoutError::Timeout) => break,
-                // Nobody is left to ask for anything; keep stepping.
-                Err(RecvTimeoutError::Disconnected) => {
-                    thread::sleep(wait);
-                    break;
-                }
+        // Wait for the next step, or for a request, whichever is first.
+        match requests.recv_timeout(STEP_INTERVAL) {
+            Ok(EngineRequest::ApplySettings(saved)) => {
+                engine.apply_settings(saved.clone());
+                settings = saved;
+                // Step and check the setup checklist again now, so the
+                // window shows the change's effect without a wait.
+                setup_checked = None;
             }
+            Ok(EngineRequest::Quit) => {
+                engine.quit();
+                let _ = events.send_blocking(AppEvent::Quit);
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            // Nobody is left to ask for anything; keep stepping.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
         }
     }
 }
