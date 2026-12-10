@@ -108,6 +108,7 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::pages::activity::Report;
+    use crate::settings::SettingsStore;
     use crate::update::LiveStatus;
     use crate::update::testing::{FakeRelease, updates};
 
@@ -150,7 +151,8 @@ mod tests {
                         counted.fetch_add(1, Ordering::SeqCst);
                     },
                 ));
-                app::start(Status::idle(), received, None, None, report, false, cx);
+                let settings = SettingsStore::detached(Default::default());
+                app::start(Status::idle(), received, None, settings, report, false, cx);
             });
             cx.run_until_parked();
             Self { events, quits }
