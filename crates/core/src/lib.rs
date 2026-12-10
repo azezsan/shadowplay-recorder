@@ -33,6 +33,7 @@ pub mod session;
 pub mod settings;
 pub mod setup;
 pub mod shadowplay;
+pub mod share;
 pub mod single_instance;
 pub mod site_browser;
 pub mod sound;
