@@ -25,3 +25,4 @@ tray-icon = "0.25"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+tempfile = "3"

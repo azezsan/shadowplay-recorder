@@ -24,7 +24,8 @@ pub trait StartWithWindows {
 /// The app's own entry in the list of programs Windows starts at login.
 pub struct LoginEntry {
     name: String,
-    exe: PathBuf,
+    /// `None` when the running app could not tell where it is.
+    exe: Option<PathBuf>,
 }
 
 impl LoginEntry {
@@ -33,7 +34,17 @@ impl LoginEntry {
     pub fn new(name: impl Into<String>, exe: impl Into<PathBuf>) -> Self {
         Self {
             name: name.into(),
-            exe: exe.into(),
+            exe: Some(exe.into()),
+        }
+    }
+
+    /// The entry that launches the app that is running now.
+    pub fn for_running_app(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            exe: std::env::current_exe()
+                .inspect_err(|e| log::warn!("could not find the app's own exe: {e}"))
+                .ok(),
         }
     }
 }
@@ -46,7 +57,8 @@ impl StartWithWindows for LoginEntry {
     }
 
     fn set_enabled(&self, enabled: bool) -> Result<bool, String> {
-        let command = enabled.then(|| login_command(&self.exe));
+        let exe = self.exe.as_deref().ok_or("Could not find the app.")?;
+        let command = enabled.then(|| login_command(exe));
         platform::set_login_command(&self.name, command.as_deref())
             .map_err(|e| format!("Could not change the startup entry: {e}"))?;
         log::info!(

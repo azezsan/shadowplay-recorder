@@ -61,7 +61,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 - The app only works on Windows with an NVIDIA GPU, and agents work on macOS. Code that calls Windows goes in `recorder-core`'s `platform` module and nowhere else. Everything else must build and be tested on macOS.
 - On macOS `pnpm check` also lints `recorder-core` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
 - The Tauri shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
-- The new app's tests drive it through its event channel with GPUI's test context and read what the window shows. They cover what the window does, not the tray or the real platform window.
+- The new app's tests drive it through its event channel and, as a person would, through clicks and typing in GPUI's test context, and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
 - After changing a command, an event or a type that crosses to the UI, run `pnpm check` and commit the regenerated `src/lib/bindings.ts`.
 - Timings, NVIDIA command names and the recordable-map list are constants, not settings.

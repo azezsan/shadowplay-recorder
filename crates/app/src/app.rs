@@ -8,8 +8,6 @@
 //! Pages observe it. Closing the window removes it, so nothing is drawn
 //! until it is shown again; the app keeps running.
 
-use std::path::PathBuf;
-
 use async_channel::Receiver;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds,
@@ -17,6 +15,7 @@ use gpui_kit::{
 };
 use recorder_core::engine::Status;
 
+use crate::settings::SettingsStore;
 use crate::tray::Tray;
 use crate::window::{self, MainWindow};
 
@@ -36,7 +35,7 @@ struct Shell {
     status: Entity<Status>,
     window: WindowSlot,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: Entity<SettingsStore>,
 }
 
 impl Global for Shell {}
@@ -54,16 +53,17 @@ pub fn start(
     status: Status,
     events: Receiver<AppEvent>,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: SettingsStore,
     hidden: bool,
     cx: &mut App,
 ) {
     let status = cx.new(|_| status);
+    let settings = cx.new(|_| settings);
     cx.set_global(Shell {
         status,
         window: WindowSlot::Closed,
         tray,
-        recordings_folder,
+        settings,
     });
     cx.on_window_closed(|cx, closed| {
         let shell = cx.global_mut::<Shell>();
@@ -98,7 +98,7 @@ fn handle(event: AppEvent, cx: &mut App) {
                 });
         }
         AppEvent::ShowWindow => show_window(cx),
-        AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
+        AppEvent::OpenRecordingsFolder => match recordings_folder(cx) {
             Some(folder) => cx.open_with_system(&folder),
             None => {
                 log::warn!("no recordings folder is set");
@@ -107,6 +107,11 @@ fn handle(event: AppEvent, cx: &mut App) {
         },
         AppEvent::Quit => cx.quit(),
     }
+}
+
+/// The recordings folder in the saved settings.
+fn recordings_folder(cx: &App) -> Option<std::path::PathBuf> {
+    cx.global::<Shell>().settings.read(cx).recordings_folder()
 }
 
 /// Brings the window to the front, opening it if it is closed.
@@ -124,7 +129,8 @@ pub fn show_window(cx: &mut App) {
 }
 
 fn open_window(cx: &mut App) {
-    let status = cx.global::<Shell>().status.clone();
+    let shell = cx.global::<Shell>();
+    let (status, settings) = (shell.status.clone(), shell.settings.clone());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -138,7 +144,9 @@ fn open_window(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    let opening = gpui_kit::open_window(options, cx, |_, cx| MainWindow::new(status, cx));
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+        MainWindow::new(status, settings, window, cx)
+    });
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -179,7 +187,8 @@ mod tests {
         let (events, received) = async_channel::unbounded();
         cx.update(|cx| {
             gpui_kit::init(cx);
-            start(Status::idle(), received, None, None, hidden, cx);
+            let settings = SettingsStore::detached(Default::default());
+            start(Status::idle(), received, None, settings, hidden, cx);
         });
         cx.run_until_parked();
         events

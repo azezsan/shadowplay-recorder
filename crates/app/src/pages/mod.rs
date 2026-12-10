@@ -1,4 +1,5 @@
 //! The pages of the window, one module each. A page is a GPUI view that
 //! observes the app state it shows; `window::MainWindow` holds the pages.
 
+pub mod settings;
 pub mod status;

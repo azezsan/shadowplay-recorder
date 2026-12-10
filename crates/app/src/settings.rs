@@ -1,0 +1,113 @@
+//! The settings in use, and the one way to change them.
+//!
+//! [`SettingsStore`] lives in an entity for the life of the app. Saving
+//! checks the window's draft with the core, writes the app's settings file
+//! and hands the new settings to the engine thread, which takes them into
+//! use before its next step. Anything that shows a setting observes the
+//! entity.
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::Sender;
+
+use gpui_kit::Context;
+use recorder_core::game::DEADLOCK;
+use recorder_core::settings::{Draft, Refusal, Settings};
+use recorder_core::start_with_windows::StartWithWindows;
+
+use crate::engine::EngineRequest;
+
+pub struct SettingsStore {
+    /// The settings as last loaded or saved: what the engine runs with.
+    pub saved: Settings,
+    /// The app's settings file. `None` when the OS gave the app no config
+    /// folder; nothing can be saved then.
+    pub path: Option<PathBuf>,
+    /// Where saved settings go to reach the running engine.
+    pub engine: Option<Sender<EngineRequest>>,
+    /// The size in bytes of the disk holding a folder.
+    pub disk_total: fn(&Path) -> Option<u64>,
+    /// Held by Windows, not by the settings file.
+    pub start_with_windows: Rc<dyn StartWithWindows>,
+}
+
+/// Why a draft was not saved.
+#[derive(Debug, PartialEq)]
+pub enum SaveError {
+    /// The core refused values; each refusal names its field.
+    Refused(Vec<Refusal>),
+    /// The values were fine and could not be stored. A sentence for the
+    /// user.
+    Failed(String),
+}
+
+impl SettingsStore {
+    pub fn recordings_folder(&self) -> Option<PathBuf> {
+        self.saved.recordings_folder.clone().map(PathBuf::from)
+    }
+
+    /// Saves what the window holds. On a refusal or a failed write nothing
+    /// changes: not the file, not the engine, not `saved`.
+    pub fn save(&mut self, draft: &Draft, cx: &mut Context<Self>) -> Result<(), SaveError> {
+        let mut settings = draft
+            .check(&self.saved, self.disk_total)
+            .map_err(SaveError::Refused)?;
+        // ShadowPlay saves each game's recordings in a folder of its own.
+        settings.use_game_subfolder(&DEADLOCK);
+        let path = self.path.as_deref().ok_or_else(|| {
+            SaveError::Failed("The app has no folder to keep its settings in.".into())
+        })?;
+        settings
+            .save(path)
+            .map_err(|e| SaveError::Failed(format!("Could not save the settings: {e}")))?;
+        log::info!("settings saved");
+        if let Some(engine) = &self.engine {
+            let _ = engine.send(EngineRequest::ApplySettings(settings.clone()));
+        }
+        self.saved = settings;
+        cx.notify();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub mod testing {
+    use std::cell::RefCell;
+
+    use super::*;
+
+    /// A "Start with Windows" held in memory. `fails` makes every change
+    /// fail with that message, leaving the state as it was.
+    #[derive(Default)]
+    pub struct FakeStartWithWindows {
+        pub enabled: RefCell<bool>,
+        pub fails: RefCell<Option<String>>,
+    }
+
+    impl StartWithWindows for FakeStartWithWindows {
+        fn is_enabled(&self) -> Result<bool, String> {
+            Ok(*self.enabled.borrow())
+        }
+
+        fn set_enabled(&self, enabled: bool) -> Result<bool, String> {
+            if let Some(message) = self.fails.borrow().clone() {
+                return Err(message);
+            }
+            *self.enabled.borrow_mut() = enabled;
+            Ok(enabled)
+        }
+    }
+
+    impl SettingsStore {
+        /// A store with no file and no engine, for tests of other pages.
+        pub fn detached(saved: Settings) -> Self {
+            Self {
+                saved,
+                path: None,
+                engine: None,
+                disk_total: |_| None,
+                start_with_windows: Rc::new(FakeStartWithWindows::default()),
+            }
+        }
+    }
+}
