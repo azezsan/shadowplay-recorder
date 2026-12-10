@@ -19,6 +19,9 @@ The number Deadlock gives a match. A recording is named after it.
 The text file Deadlock writes when launched with `-condebug`. It is the only source of match events.
 _Avoid_: Game log, debug log
 
+**Known game**:
+A game the app looks for by its process. It has a name, a process and a Steam app id, and may have a detector.
+
 **Recordable map**:
 A map that means a real match. Bot, sandbox and custom maps are not recordable, and a match on one is never recorded.
 

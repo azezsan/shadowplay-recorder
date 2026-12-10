@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::GameProfile;
+use crate::game::GameIdentity;
 use crate::retention::{GIB, gib_to_bytes};
 
 /// How the app decides when to delete the oldest recordings.
@@ -85,7 +85,7 @@ impl Settings {
     /// `Videos\NVIDIA` instead of `Videos\NVIDIA\Deadlock`) is moved down
     /// into it. The app only looks at the folder itself, so the parent would
     /// never show a recording. Returns whether the folder changed.
-    pub fn use_game_subfolder(&mut self, game: &GameProfile) -> bool {
+    pub fn use_game_subfolder(&mut self, game: &GameIdentity) -> bool {
         let Some(folder) = &self.recordings_folder else {
             return false;
         };
