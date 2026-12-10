@@ -18,6 +18,18 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: GPUI from <https://github.com/zed-industries/zed>, as the `gpui-pre` crates at 0.3.16; GPUI Kit from <https://github.com/longbridge/gpui-kit> at 0.13.0.
 - **Licence**: Apache License 2.0.
 
+## zip
+
+- **What**: writes the zip that "Save a report" saves.
+- **Source**: <https://github.com/zip-rs/zip2> at 9.7, with `flate2` and `zlib-rs` for its compression.
+- **Licence**: MIT (zip); MIT or Apache License 2.0 (flate2); Zlib (zlib-rs).
+
+## jiff
+
+- **What**: the local time of day shown in the new app's activity list.
+- **Source**: <https://github.com/BurntSushi/jiff> at 1.1.
+- **Licence**: MIT or Unlicense.
+
 ## tray-icon
 
 - **What**: the new app's tray icon and its menu.
@@ -35,3 +47,9 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the Rust bindings to OBS's engine: the `libobs`, `libobs-wrapper`, `libobs-simple` and `libobs-simple-macro` crates.
 - **Source**: <https://github.com/libobs-rs/libobs-rs>, at the versions in `docs/apis/libobs.md`.
 - **Licence**: GNU General Public License, version 3.
+
+## Velopack
+
+- **What**: the new app's Setup and the updater installed beside it (`Update.exe`), and the library the app checks for updates with.
+- **Source**: <https://github.com/velopack/velopack> at 1.2.161.
+- **Licence**: MIT.

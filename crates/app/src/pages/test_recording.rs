@@ -18,6 +18,8 @@ use gpui_kit::{App, Context, Global, SharedString, Window};
 use recorder_core::recorder_process::protocol::VideoSettings;
 use recorder_core::recorder_process::{RecorderProcess, ShortRecording};
 
+/// The page's name, shown on its tab.
+pub const PAGE: &str = "Recorder";
 /// The element id of the button.
 pub const RECORD: &str = "record-ten-seconds";
 /// The element id of the line that says how it went.
@@ -166,23 +168,24 @@ impl Render for TestRecordingPage {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
-    use recorder_core::engine::Status;
+    use gpui_kit::{TestAppContext, WindowOptions};
     use recorder_core::mp4::Mp4Facts;
 
     use super::*;
-    use crate::app;
 
-    /// Starts the app with its window open and `recorder` as what records.
-    fn start_app(recorder: Option<TestRecorder>, cx: &mut TestAppContext) {
-        let (_events, received) = async_channel::unbounded();
+    /// Opens a window showing the page alone, with `recorder` as what
+    /// records.
+    fn open_page(recorder: Option<TestRecorder>, cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             if let Some(recorder) = recorder {
                 cx.set_global(recorder);
             }
-            app::start(Status::idle(), received, None, None, false, cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| TestRecordingPage::new())
+            })
+            .detach();
         });
         cx.run_until_parked();
     }
@@ -228,7 +231,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn the_button_records_and_then_shows_the_file_s_facts(cx: &mut TestAppContext) {
-        start_app(Some(TestRecorder::new(|| Ok(ten_seconds()))), cx);
+        open_page(Some(TestRecorder::new(|| Ok(ten_seconds()))), cx);
         assert_eq!(shown(RESULT, cx), None);
 
         let meanwhile = click_record(cx);
@@ -245,7 +248,7 @@ mod tests {
     #[gpui_kit::test]
     fn a_recording_that_fails_shows_why(cx: &mut TestAppContext) {
         let reason = "The recording did not start: no encoder started";
-        start_app(Some(TestRecorder::new(move || Err(reason.into()))), cx);
+        open_page(Some(TestRecorder::new(move || Err(reason.into()))), cx);
 
         click_record(cx);
         cx.run_until_parked();
@@ -262,7 +265,7 @@ mod tests {
             *runs += 1;
             Err(format!("run {runs}"))
         });
-        start_app(Some(recorder), cx);
+        open_page(Some(recorder), cx);
 
         click_record(cx);
         cx.run_until_parked();
@@ -280,7 +283,7 @@ mod tests {
             *counted.lock().unwrap() += 1;
             Ok(ten_seconds())
         });
-        start_app(Some(recorder), cx);
+        open_page(Some(recorder), cx);
 
         click_record(cx);
         click_record(cx);
@@ -291,7 +294,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn with_nothing_to_record_with_there_is_no_button(cx: &mut TestAppContext) {
-        start_app(None, cx);
+        open_page(None, cx);
 
         let window = cx.windows()[0];
         let button = cx

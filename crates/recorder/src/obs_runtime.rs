@@ -17,6 +17,11 @@ pub const URL: &str = "https://github.com/obsproject/obs-studio/releases/downloa
 /// The SHA-256 of the file at [`URL`], as published with the release.
 pub const SHA256: &str = "7c742f250dc1355ca4a7ccfbcd07a1b63f53ea46f4e052bce2426d8d324ee90d";
 
+/// The file the build script writes beside the exe, listing every file of
+/// the OBS runtime it placed there, one path a line. The packaging script
+/// (`scripts/app-package.ts`) ships exactly those.
+pub const PLACED_LIST: &str = "obs-runtime.txt";
+
 /// The OBS modules the recorder needs: capture of the screen and of games,
 /// the PC's sound and the microphone, the three cards' encoders with the
 /// processor's, and the MP4 writer.

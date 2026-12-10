@@ -10,6 +10,8 @@
 //! - the app state and its window (`app`), which receive the events on the
 //!   main thread. The window is built from pages (`pages`).
 //!
+//! The activity's logger (`activity`) sends into the same channel.
+//!
 //! Nothing here may call Windows directly: that belongs in the core's
 //! `platform` module. This crate must build and run on macOS, where the
 //! engine stays idle.
@@ -17,10 +19,12 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
 mod engine;
 mod pages;
 mod tray;
+mod update;
 mod window;
 
 use std::path::PathBuf;
@@ -29,48 +33,38 @@ use std::time::SystemTime;
 
 use async_channel::Sender;
 use gpui_kit::QuitMode;
-use recorder_core::activity::log_line;
 use recorder_core::engine::Status;
+use recorder_core::platform;
+use recorder_core::report::ReportSource;
 use recorder_core::settings::Settings;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::tray::starts_hidden;
+use recorder_core::update::take_relaunch_mark;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
+use crate::pages::activity::Report;
 use crate::tray::TrayAction;
 
 /// The app's own folder name inside the OS data folders. The app's name is
 /// not chosen yet, so nothing else may depend on this.
 const DATA_FOLDER: &str = "recorder-app";
+/// The folder inside the app's own that holds the activity's log files.
+const LOG_FOLDER: &str = "logs";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
 /// read, never written, until this app has settings of its own.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
 
-/// Writes the activity to the terminal the app was started from. The
-/// window's activity list and the log file come with their own page.
-struct TerminalLog;
-
-impl log::Log for TerminalLog {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info && metadata.target().starts_with("recorder_")
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            let level = record.level().as_str().to_lowercase();
-            let line = log_line(SystemTime::now(), &level, &record.args().to_string());
-            eprintln!("{line}");
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 fn main() -> ExitCode {
-    if log::set_logger(&TerminalLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
+    // First: the Setup and the updater start the app only to have it exit.
+    update::startup();
     let (events, received) = async_channel::unbounded();
+    let activity = activity::install(events.clone());
+    let data_folder = dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER));
+    let log_folder = data_folder.map(|folder| folder.join(LOG_FOLDER));
+    if let Some(folder) = &log_folder {
+        activity.write_to(folder);
+    }
 
     // Before anything else starts, so a second launch only hands over.
     let _first_copy = match claim_single_instance(&events) {
@@ -79,11 +73,27 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    let settings = dirs::config_dir()
-        .map(|folder| Settings::load(&folder.join(TAURI_APP_FOLDER).join("settings.json")))
+    let settings_file = dirs::config_dir()
+        .map(|folder| folder.join(TAURI_APP_FOLDER).join("settings.json"))
         .unwrap_or_default();
+    let settings = Settings::load(&settings_file);
+    let report = Report::new(
+        ReportSource {
+            log_folder: log_folder.unwrap_or_default(),
+            settings_file,
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            system_version: platform::system_version(),
+            profile_folder: dirs::home_dir(),
+        },
+        dirs::desktop_dir(),
+    );
     let recordings_folder = settings.recordings_folder.clone().map(PathBuf::from);
-    let hidden = starts_hidden(std::env::args(), false, false);
+    let relaunch_marker =
+        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(update::RELAUNCH_MARKER));
+    let after_update = relaunch_marker
+        .as_deref()
+        .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
+    let hidden = starts_hidden(std::env::args(), false, after_update);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -94,6 +104,7 @@ fn main() -> ExitCode {
             pages::test_recording::install(cx);
             let status = Status::idle();
             let engine = engine::spawn(settings, events.clone());
+            update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let tray = tray::install(&status, move |action| {
                 let event = match action {
                     TrayAction::OpenWindow => AppEvent::ShowWindow,
@@ -110,7 +121,15 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            app::start(status, received, tray, recordings_folder, hidden, cx);
+            app::start(
+                status,
+                received,
+                tray,
+                recordings_folder,
+                report,
+                hidden,
+                cx,
+            );
         });
     ExitCode::SUCCESS
 }

@@ -40,7 +40,7 @@ Rules for rewrite code:
 - **UI**: Svelte 5 in runes mode, Vite, Tailwind 4, shadcn-svelte.
 - **Boundary**: tauri-specta generates `src/lib/bindings.ts` from the Rust commands and events. The UI imports from it and never calls `invoke` by name.
 - **Storage**: one JSON settings file. No database.
-- **New app**: `crates/app` is the app that replaces the Tauri one (spec #21): a GPUI window with GPUI Kit controls and a `tray-icon` tray, around the same `recorder-core`. Versions and what is relied on are in `docs/apis/gpui.md`. Both apps are built until the new one does everything the Tauri one does.
+- **New app**: `crates/app` is the app that replaces the Tauri one (spec #21): a GPUI window with GPUI Kit controls and a `tray-icon` tray, around the same `recorder-core`. Versions and what is relied on are in `docs/apis/gpui.md`. Velopack installs and updates it (`docs/apis/velopack.md`). Both apps are built until the new one does everything the Tauri one does.
 - **Licence**: GPL-3.0-or-later (`LICENSE`), set once under `[workspace.package]` in the root `Cargo.toml` and inherited by every crate.
 - **Quality**: rustfmt, Clippy with warnings as errors, cargo-deny, Rust tests, Prettier, ESLint, svelte-check, `pnpm audit`, gitleaks.
 - **CI**: GitHub Actions runs `pnpm check` on a Windows runner for every PR and for `main`.
@@ -51,10 +51,11 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 - `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
 - `pnpm dev` runs the app with live reload.
-- `pnpm app:dev` runs the new app, building the recorder process first. Its activity is printed to the terminal.
+- `pnpm app:dev` runs the new app, building the recorder process first. Its activity is also printed to the terminal.
 - `pnpm format` formats everything.
 - `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
+- `pnpm app:release` does the same for the new app, with a tag of its own.
 
 ## Rules that hold everywhere
 
@@ -71,9 +72,9 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 One line per area. Details live in each module's own doc comment.
 
-- `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
+- `crates/app/` is `recorder-app`, the new app: the engine thread, the activity's logger, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
 - `crates/recorder/` is `recorder-process`, the recorder process: the child exe that hosts OBS's engine, its stand-in, and the build script that places the OBS runtime. Start at `crates/recorder/src/lib.rs`, and read `docs/apis/libobs.md` first.
-- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, the app's side of the recorder process, recordings, setup checks. Start at `crates/core/src/lib.rs`.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, the app's side of the recorder process, recordings, setup checks, the activity's log file, the report. Start at `crates/core/src/lib.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.
@@ -81,6 +82,19 @@ One line per area. Details live in each module's own doc comment.
 - `docs/adr/` records decisions that are hard to reverse, one per file.
 
 ## Releasing
+
+Until the switch-over there are two apps, released separately from the same repository. They share the version in the root `Cargo.toml` and differ in everything else:
+
+|                  | Tauri app (today's)                      | New app (`crates/app`)                              |
+| ---------------- | ---------------------------------------- | --------------------------------------------------- |
+| Command          | `pnpm release`                           | `pnpm app:release`                                  |
+| Tag              | `vX.Y.Z`                                 | `app-vX.Y.Z`                                        |
+| Workflow         | `.github/workflows/release.yml`          | `.github/workflows/release-app.yml`                 |
+| Installer        | NSIS, `*-setup.exe`                      | Velopack, `*-Setup.exe`                             |
+| GitHub Release   | a full release, the latest               | a pre-release, never the latest                     |
+| Installed copies | read `latest.json` of the latest release | read `releases.win.json` of the recent pre-releases |
+
+The Tauri app's updater only ever reads the repository's latest release, and GitHub never makes a pre-release the latest. That is what keeps each app's copies on their own releases, so **a release of the new app must stay a pre-release**. The sections below are the Tauri app's; the new app's follow under "Releasing the new app".
 
 Pushing a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it checks the tag against the app version, builds the NSIS installer, signs the update, and publishes a GitHub Release with the installer, its `.sig` and `latest.json`. Installed copies read `latest.json` from the latest release (`plugins.updater` in `src-tauri/tauri.conf.json`).
 
@@ -134,6 +148,25 @@ Already done; kept for a new repo or a lost key. The steps run in this order, be
    rm -rf "$dir"; unset pass
    ```
    This was done on 2026-11-18. To read the key and password back: `security find-generic-password -a azezsan -s shadowplay-recorder-updater-private-key -w` and `... -s shadowplay-recorder-updater-key-password -w`.
+
+### Releasing the new app
+
+Pushing a tag `app-vX.Y.Z` runs `.github/workflows/release-app.yml`: it checks the tag against the app version, builds `recorder-app.exe`, stages it with FFmpeg's libraries, `LICENSE` and `THIRD-PARTY-NOTICES.md`, packs that with Velopack into a per-user Setup and update packages (`scripts/app-package.ts`), and publishes them as a pre-release. What Velopack does and what the project relies on is in `docs/apis/velopack.md`.
+
+To cut one, when the owner asks:
+
+1. Bump the version as for the Tauri app, unless `app-v<version>` has never been tagged. One bump can serve both apps: each refuses only its own tag.
+2. Run `pnpm app:release`. It tags the tip of `origin/main` as `app-v<version>`, pushes the tag, watches the workflow, and fails unless the release has the Setup, the update package for that version and `releases.win.json`, is a pre-release, is not the repository's latest release, and carries no `latest.json`.
+
+If that last check fails, the Tauri app's copies may be offered the release. Run `gh release edit app-v<version> --prerelease` at once, then find out why.
+
+If the build fails before anything is published, fix it in a PR, move the tag as for the Tauri app (`app-v<version>` in place of `v<version>`) and run `pnpm app:release` again.
+
+To undo a bad release, fix forward with a higher version: installed copies only move up. To stop it spreading meanwhile, delete the release's assets (`gh release delete-asset app-v<version> <name>`); copies that have not updated no longer find it. Do not mark it a full release, and do not move a published tag.
+
+The pack id in `scripts/app-package.ts` names the installed app to Windows and must never change after the first release.
+
+There is nothing to set up once and no secret: the packages are not signed, and an update is checked against the checksums in the release feed.
 
 ## Git flow
 

@@ -64,6 +64,7 @@ fn stage() -> Result<(), String> {
     );
     let unpacked = unpacked(&cache)?;
     let mut placed = 0;
+    let mut ships = Vec::new();
     for file in files_under(&unpacked).map_err(|e| format!("could not list the OBS build: {e}"))? {
         let inside = file
             .strip_prefix(&unpacked)
@@ -73,7 +74,8 @@ fn stage() -> Result<(), String> {
         let Some(place) = obs_runtime::placement(&inside) else {
             continue;
         };
-        let target = profile.join(place);
+        let target = profile.join(&place);
+        ships.push(place);
         let same =
             |a: &Path, b: &Path| Some(fs::metadata(a).ok()?.len() == fs::metadata(b).ok()?.len());
         if same(&file, &target) == Some(true) {
@@ -86,6 +88,11 @@ fn stage() -> Result<(), String> {
         copy().map_err(|e| format!("could not place {}: {e}", target.display()))?;
         placed += 1;
     }
+    // What was placed, for whoever packs the app: one path a line.
+    ships.sort();
+    let list = profile.join(obs_runtime::PLACED_LIST);
+    fs::write(&list, ships.join("\n") + "\n")
+        .map_err(|e| format!("could not write {}: {e}", list.display()))?;
     if placed > 0 {
         println!(
             "cargo:warning=placed {placed} files of OBS {} in {}",

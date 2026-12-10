@@ -11,6 +11,8 @@ workspace = true
 
 [dependencies]
 async-channel = "2"
+# The local time of day in the activity list.
+jiff = "1"
 dirs = "6"
 # GPUI Kit pins the GPUI it is built on to an exact version, so pinning the
 # Kit pins GPUI. See docs/apis/gpui.md before raising it.
@@ -22,6 +24,10 @@ recorder-core = { path = "../core" }
 # only one GTK may be linked, Cargo would raise Tauri to match. Raise this
 # when the Tauri app is gone.
 tray-icon = "0.25"
+# The installer and the update of the app itself. The packer (`vpk`) in
+# scripts/app-package.ts must be the same version. See docs/apis/velopack.md.
+velopack = "=1.2.161"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+tempfile = "3"
