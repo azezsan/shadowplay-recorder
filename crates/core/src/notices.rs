@@ -36,7 +36,8 @@ pub enum Notice {
     /// The PC cannot keep up: pictures are being skipped.
     FallingBehind,
     /// The game could not be captured directly, so the screen is recorded.
-    CaptureFallback,
+    /// `why` is the recorder process's reason, without a full stop.
+    CaptureFallback { why: String },
     /// No picture comes out of the encoder, or no encoder would start.
     /// `why` is a sentence.
     EncoderFailed { why: String },
@@ -68,8 +69,8 @@ impl Notice {
             Self::FallingBehind => {
                 "The PC is not keeping up with the recording, so pictures are being skipped.".into()
             }
-            Self::CaptureFallback => {
-                "The game could not be captured directly, so the screen is recorded instead.".into()
+            Self::CaptureFallback { why } => {
+                format!("The screen is recorded instead of the game itself: {why}.")
             }
             Self::EncoderFailed { why } => format!("Recording is not working. {why}"),
             Self::EncoderFallback => {
@@ -261,7 +262,9 @@ mod tests {
             Notice::DriverTooOld,
             Notice::SoundDeviceRefused,
             Notice::FallingBehind,
-            Notice::CaptureFallback,
+            Notice::CaptureFallback {
+                why: "the game cannot be opened".into(),
+            },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
             Notice::NoHdr,
@@ -287,7 +290,9 @@ mod tests {
             Notice::DriverTooOld,
             Notice::SoundDeviceRefused,
             Notice::FallingBehind,
-            Notice::CaptureFallback,
+            Notice::CaptureFallback {
+                why: "the game cannot be opened".into(),
+            },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
             Notice::NoHdr,

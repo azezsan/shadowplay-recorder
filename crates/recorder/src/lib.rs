@@ -615,6 +615,7 @@ mod tests {
         let capture = |reason: &str| Event::Capture {
             capture: protocol::Capture::Screen,
             reason: reason.into(),
+            gave_up: false,
         };
         let engine = FakeEngine {
             tells: [

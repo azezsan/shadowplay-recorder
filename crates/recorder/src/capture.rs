@@ -431,6 +431,7 @@ impl Picture {
             Event::Capture {
                 capture: news.capture,
                 reason: news.why.to_string(),
+                gave_up: matches!(news.why, crate::choice::Why::GaveUp(_)),
             }
         })
     }

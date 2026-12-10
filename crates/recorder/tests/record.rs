@@ -127,6 +127,7 @@ fn a_followed_game_that_is_not_in_front_is_recorded_from_the_screen() {
         Some(Notice::Event(Event::Capture {
             capture: Capture::Screen,
             reason: "the game is not in front".into(),
+            gave_up: false,
         }))
     );
 }

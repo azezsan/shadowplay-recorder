@@ -305,6 +305,9 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     start_trouble: Option<String>,
     /// The engine's last start had the processor encode.
     on_processor: bool,
+    /// Why the recorder process gave the game capture up for the game in
+    /// front, while it records the screen for that reason.
+    capture_trouble: Option<String>,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -349,6 +352,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             last_failure: None,
             start_trouble: None,
             on_processor: false,
+            capture_trouble: None,
         }
     }
 
@@ -378,6 +382,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         }
         if self.on_processor {
             holding.push(Notice::EncoderFallback);
+        }
+        if let Some(why) = &self.capture_trouble {
+            holding.push(Notice::CaptureFallback { why: why.clone() });
         }
         holding
     }
@@ -601,6 +608,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     fn process_ended_for(&mut self, why: String, wait: Duration) {
         self.rebuilding = None;
         self.rebuild_at = None;
+        // A new process tries the game capture afresh.
+        self.capture_trouble = None;
         self.remove_scrap();
         self.process = Process::Down {
             start_at: self.now + wait,
@@ -688,12 +697,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 }
             }
             Notice::Event(Event::Progress { frames }) => self.hear_progress(frames),
-            Notice::Event(Event::Capture { capture, reason }) => {
+            Notice::Event(Event::Capture {
+                capture,
+                reason,
+                gave_up,
+            }) => {
                 let from = match capture {
                     Capture::Game => "the game itself",
                     Capture::Screen => "the screen",
                 };
                 log::info!("the picture comes from {from}: {reason}");
+                self.capture_trouble = gave_up.then(|| reason.trim_end_matches('.').to_string());
             }
             Notice::Event(Event::Stopped { .. } | Event::StopFailed { .. }) => {
                 if let Recording::Ended { stopping, .. } = &mut self.recording {
@@ -2083,6 +2097,42 @@ mod tests {
         f.wire.borrow_mut().frames = Some(Some(2));
         f.start();
         assert_eq!(f.run(3), StartState::Started);
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn a_game_recorded_from_the_screen_because_its_capture_was_given_up_is_a_notice() {
+        let mut f = Fixture::new();
+        f.run(1);
+        let capture = |reason: &str, gave_up| {
+            Notice::Event(Event::Capture {
+                capture: Capture::Screen,
+                reason: reason.into(),
+                gave_up,
+            })
+        };
+
+        // Alt+Tab is no trouble.
+        let away = capture("the game is not in front", false);
+        f.wire.borrow_mut().notices.push_back(away);
+        f.run(1);
+        assert!(notices(&f).is_empty());
+
+        let gave_up = capture("the game capture did not attach to the game", true);
+        f.wire.borrow_mut().notices.push_back(gave_up);
+        f.run(1);
+        assert_eq!(
+            notices(&f),
+            [
+                "The screen is recorded instead of the game itself: the game capture did not \
+              attach to the game."
+            ]
+        );
+
+        // Another game, or this one closed.
+        let away = capture("no game is followed", false);
+        f.wire.borrow_mut().notices.push_back(away);
+        f.run(1);
         assert!(notices(&f).is_empty());
     }
 

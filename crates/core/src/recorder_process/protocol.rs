@@ -111,6 +111,11 @@ pub enum Event {
         capture: Capture,
         /// A sentence for the activity, such as "the game cannot be opened".
         reason: String,
+        /// The screen is recorded because the game capture was given up
+        /// for this game, which is worth a notice (#84). Left out of the
+        /// message when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gave_up: bool,
     },
 
     // Recovery (#84).
@@ -221,7 +226,18 @@ mod tests {
         let event = Event::Capture {
             capture: Capture::Screen,
             reason: "the game cannot be opened".into(),
+            gave_up: false,
         };
+        let gave_up =
+            "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"black\",\"gave_up\":true}";
+        assert_eq!(
+            decode::<Event>(gave_up),
+            Some(Event::Capture {
+                capture: Capture::Screen,
+                reason: "black".into(),
+                gave_up: true,
+            })
+        );
 
         assert_eq!(
             encode(&event),

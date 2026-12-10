@@ -261,7 +261,9 @@ impl RecorderProcess {
         let deadline = Instant::now() + timeout;
         loop {
             match self.next(deadline.saturating_duration_since(Instant::now())) {
-                Some(Notice::Event(Event::Capture { capture, reason })) => {
+                Some(Notice::Event(Event::Capture {
+                    capture, reason, ..
+                })) => {
                     log::info!("the recorder process captures the {capture:?}: {reason}");
                 }
                 // An answer to a question asked before this exchange began.
