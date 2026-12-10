@@ -12,6 +12,14 @@ pub fn front_app() -> Option<FrontApp> {
     None
 }
 
+pub fn front_window_class() -> Option<(u32, String)> {
+    None
+}
+
+pub fn process_can_be_opened(_pid: u32) -> bool {
+    false
+}
+
 pub fn app_files(_path: &str) -> AppFiles {
     AppFiles::default()
 }
@@ -49,6 +57,8 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
 pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
     false
 }
+
+pub fn keep_awake(_awake: bool) {}
 
 pub fn hide_console(_process: &mut std::process::Command) {}
 

@@ -315,7 +315,7 @@ mod tests {
     /// A listing that has taken in `items`, sorted newest first as the
     /// index returns them.
     fn listing(mut items: Vec<Item>) -> Listing {
-        items.sort_by(|a, b| b.modified.cmp(&a.modified));
+        items.sort_by_key(|item| std::cmp::Reverse(item.modified));
         let mut listing = Listing::default();
         listing.scanned(items);
         listing

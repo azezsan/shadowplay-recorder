@@ -26,9 +26,11 @@ jobs:
       # The FFmpeg bindings are generated with libclang, which the runner
       # has as part of LLVM.
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
-      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -72,9 +74,11 @@ jobs:
         shell: bash
     env:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
-      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v5
         with:
           node-version-file: package.json
@@ -141,10 +145,12 @@ jobs:
       run:
         shell: bash
     env:
-      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
       RECORD: cargo test --locked -p recorder-process --test record
     steps:
       - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
@@ -168,6 +174,10 @@ jobs:
         id: crash
         continue-on-error: true
         run: $RECORD -- --ignored --nocapture killed_while_recording
+      - name: A followed game that is not in front is recorded from the screen
+        id: follow
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture a_followed_game
       - name: Summary
         run: |
           {
@@ -176,4 +186,5 @@ jobs:
             echo "| OBS's engine comes up | ${{ steps.engine.outcome }} |"
             echo "| Three seconds become a normal MP4 | ${{ steps.record.outcome }} |"
             echo "| A recording cut short is readable | ${{ steps.crash.outcome }} |"
+            echo "| A followed game not in front gets the screen | ${{ steps.follow.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"

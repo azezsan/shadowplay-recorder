@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::game::GameIdentity;
+
 /// What the app asks of the recorder process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "command", rename_all = "snake_case")]
@@ -20,8 +22,37 @@ pub enum Command {
     /// Stop the recording and finish its file. Answered by
     /// [`Event::Stopped`] or [`Event::StopFailed`].
     Stop,
+    /// The game to capture from now on, or none. While its window is in
+    /// front the recorder process captures the game itself; otherwise, and
+    /// whenever that cannot work, it captures the screen. It watches the
+    /// window in front by itself. Not answered; each change of capture is
+    /// told with [`Event::Capture`].
+    Follow { game: Option<FollowedGame> },
+    /// Say how far the recording has got. Answered by [`Event::Progress`],
+    /// recording or not, so it also shows the process still answers.
+    Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+}
+
+/// The game the recorder process is to capture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedGame {
+    /// Executable name, compared case-insensitively.
+    pub process: String,
+    /// False for an app that only might be a game. It gets one attempt at
+    /// the game capture instead of three.
+    pub sure: bool,
+}
+
+impl FollowedGame {
+    /// A known or recognised game: both are surely games.
+    pub fn of(game: &GameIdentity) -> Self {
+        Self {
+            process: game.process.to_string(),
+            sure: true,
+        }
+    }
 }
 
 /// What the recorder process tells the app.
@@ -32,6 +63,11 @@ pub enum Event {
     Ready {
         engine: EngineKind,
         version: String,
+        /// The engine's names for the video encoders it found on this PC,
+        /// in the order a recording tries them. Empty when it found none,
+        /// and then nothing can be recorded.
+        #[serde(default)]
+        encoders: Vec<String>,
     },
     /// The engine could not start. The process exits after sending this.
     EngineFailed {
@@ -55,6 +91,29 @@ pub enum Event {
     StopFailed {
         reason: String,
     },
+    /// How far the recording has got. `frames` is how many encoded pictures
+    /// went into the file so far: `Some(0)` while nothing records, `None`
+    /// when the engine cannot tell.
+    Progress {
+        frames: Option<u64>,
+    },
+    /// What gives the picture changed, or why it did not. Sent whenever
+    /// either changes, recording or not.
+    Capture {
+        capture: Capture,
+        /// A sentence for the activity, such as "the game cannot be opened".
+        reason: String,
+    },
+}
+
+/// What gives the recording its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Capture {
+    /// OBS's game capture, from inside the game.
+    Game,
+    /// The main screen.
+    Screen,
 }
 
 /// Which engine a recorder process runs.
@@ -120,6 +179,36 @@ mod tests {
     }
 
     #[test]
+    fn following_a_game_names_its_process() {
+        let follow = Command::Follow {
+            game: Some(FollowedGame::of(&crate::game::DEADLOCK)),
+        };
+
+        assert_eq!(
+            encode(&follow),
+            "{\"command\":\"follow\",\"game\":{\"process\":\"deadlock.exe\",\"sure\":true}}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&follow)), Some(follow));
+        assert_eq!(
+            decode::<Command>("{\"command\":\"follow\",\"game\":null}"),
+            Some(Command::Follow { game: None })
+        );
+    }
+
+    #[test]
+    fn a_change_of_capture_is_an_event() {
+        let event = Event::Capture {
+            capture: Capture::Screen,
+            reason: "the game cannot be opened".into(),
+        };
+
+        assert_eq!(
+            encode(&event),
+            "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"the game cannot be opened\"}\n"
+        );
+    }
+
+    #[test]
     fn an_event_survives_the_trip() {
         let started = Event::Started {
             file: PathBuf::from("a b/é.mp4"),
@@ -128,6 +217,30 @@ mod tests {
         };
 
         assert_eq!(decode::<Event>(&encode(&started)), Some(started));
+    }
+
+    #[test]
+    fn a_ready_from_before_encoders_were_listed_names_none() {
+        let ready =
+            decode::<Event>("{\"event\":\"ready\",\"engine\":\"obs\",\"version\":\"32.1.0\"}");
+
+        assert_eq!(
+            ready,
+            Some(Event::Ready {
+                engine: EngineKind::Obs,
+                version: "32.1.0".into(),
+                encoders: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn progress_is_asked_for_and_answered_in_frames() {
+        assert_eq!(encode(&Command::Progress), "{\"command\":\"progress\"}\n");
+        assert_eq!(
+            encode(&Event::Progress { frames: Some(120) }),
+            "{\"event\":\"progress\",\"frames\":120}\n"
+        );
     }
 
     #[test]

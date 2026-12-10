@@ -2,9 +2,14 @@
 //! its stand-in engine: the pipe, the messages, and noticing its death.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use recorder_core::recorder_process::protocol::{Command, EngineKind, Event, VideoSettings};
+use recorder_core::built_in::{BuiltInRecorder, Readiness, ThisPc};
+use recorder_core::recorder::Recorder;
+
+use recorder_core::recorder_process::protocol::{
+    Command, EngineKind, Event, FollowedGame, VideoSettings,
+};
 use recorder_core::recorder_process::{Notice, RecorderProcess, STAND_IN};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -60,6 +65,31 @@ fn the_stand_in_answers_a_start_and_a_stop_and_records_nothing() {
         Event::Stopped { file: file.clone() }
     );
     assert!(!file.exists());
+}
+
+#[test]
+fn following_a_game_is_taken_and_not_answered() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("test.mp4");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Follow {
+            game: Some(FollowedGame {
+                process: "deadlock.exe".into(),
+                sure: true,
+            }),
+        })
+        .unwrap();
+    process
+        .send(&Command::Start {
+            file: file.clone(),
+            video: VideoSettings::default(),
+        })
+        .unwrap();
+
+    // The stand-in captures nothing, so it has nothing to say about it.
+    assert!(matches!(next_event(&mut process), Event::Started { .. }));
 }
 
 #[test]
@@ -155,6 +185,33 @@ fn a_short_recording_with_no_recorder_process_says_so() {
         error.starts_with("The recorder process could not be started"),
         "{error}"
     );
+}
+
+#[test]
+fn progress_is_answered_with_no_frames_while_nothing_records() {
+    let mut process = started_and_ready();
+
+    process.send(&Command::Progress).unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+}
+
+#[test]
+fn the_built_in_recorder_starts_the_process_and_knows_a_stand_in() {
+    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc);
+    assert_eq!(recorder.readiness(), Readiness::Starting);
+
+    let begun = Instant::now();
+    while recorder.readiness() != Readiness::StandIn {
+        assert!(begun.elapsed() < WAIT, "{:?}", recorder.readiness());
+        recorder.tick(begun.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert!(recorder.test_recording().is_err(), "it records nothing");
 }
 
 fn kill(id: u32) {

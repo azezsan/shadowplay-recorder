@@ -1,8 +1,8 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, a file's hidden mark, running a command with administrator rights, and the command
-//! Windows runs at login.
+//! free space, a file's hidden mark, keeping the PC awake, running a command
+//! with administrator rights, and the command Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -31,6 +31,19 @@ pub fn is_process_running(name: &str) -> bool {
 /// process cannot be told.
 pub fn front_app() -> Option<FrontApp> {
     imp::front_app()
+}
+
+/// The process id and the window class of the window in front. OBS names
+/// a window by its class, among other things.
+pub fn front_window_class() -> Option<(u32, String)> {
+    imp::front_window_class()
+}
+
+/// True if this process may open the process `pid` the way OBS's game
+/// capture has to before it can attach. False for a game run as
+/// administrator or guarded by anti-cheat, and for a process that is gone.
+pub fn process_can_be_opened(pid: u32) -> bool {
+    imp::process_can_be_opened(pid)
 }
 
 /// What the files of the exe at `path` say about it: its product name, the
@@ -79,6 +92,13 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
 /// dot is hidden everywhere and is not this function's business.
 pub fn is_hidden(file: &std::fs::Metadata) -> bool {
     imp::is_hidden(file)
+}
+
+/// Keeps the PC from going to sleep or turning its screen off, or lets it
+/// again. Windows holds this for the calling thread, so both calls must
+/// come from the same one.
+pub fn keep_awake(awake: bool) {
+    imp::keep_awake(awake);
 }
 
 /// The command Windows runs under `name` when this user logs in. `None` when

@@ -20,6 +20,10 @@ SQLite itself is in the public domain.
 - **`INSERT … ON CONFLICT (path) DO UPDATE`** (SQLite 3.24 or later; the bundled one is newer) writes a row whether or not it exists.
 - **A transaction per refresh.** Reconciling a folder of thousands of files is one transaction, so it costs one write to disk.
 
+## Linting for Windows on macOS
+
+`pnpm check` lints the core for the Windows target on macOS. SQLite's C code cannot be compiled for Windows there, because the Windows headers are missing. A lint links nothing, so that one step sets `LIBSQLITE3_SYS_USE_PKG_CONFIG=1` and `SQLITE3_LIB_DIR`, which makes `libsqlite3-sys` expect a ready-made library and compile none. The Rust code is linted in full. A real Windows build, on the runner, compiles SQLite with MSVC.
+
 ## Not relied on
 
 Write-ahead logging, full-text search, and reading the file from two processes. The index is a cache: if it is lost or damaged the app makes a new one (`docs/adr/0005-file-system-is-the-librarys-truth.md`).

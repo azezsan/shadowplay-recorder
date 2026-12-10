@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command as Process, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use protocol::{Command, EngineKind, Event, VideoSettings};
 
@@ -204,7 +204,9 @@ impl RecorderProcess {
             self.start()
                 .map_err(|e| format!("The recorder process could not be started: {e}"))?;
             match self.wait_for(READY_WITHIN, "to be ready")? {
-                Event::Ready { engine, version } => {
+                Event::Ready {
+                    engine, version, ..
+                } => {
                     log::info!("the recorder process is ready ({engine:?} {version})");
                     if engine == EngineKind::StandIn {
                         self.stand_in = true;
@@ -252,18 +254,28 @@ impl RecorderProcess {
             })
     }
 
-    /// The next event, or why there is none.
+    /// The next event that answers a command, or why there is none. What
+    /// the recorder process says of its own accord about the capture comes
+    /// at any moment and is only logged here.
     fn wait_for(&mut self, timeout: Duration, what: &str) -> Result<Event, String> {
-        match self.next(timeout) {
-            Some(Notice::Event(event)) => Ok(event),
-            Some(Notice::Exited(code)) => Err(exited(code)),
-            None => {
-                // Whatever it is doing, it is no use any more.
-                self.kill();
-                Err(format!(
-                    "The recorder process took more than {} s {what}.",
-                    timeout.as_secs()
-                ))
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.next(deadline.saturating_duration_since(Instant::now())) {
+                Some(Notice::Event(Event::Capture { capture, reason })) => {
+                    log::info!("the recorder process captures the {capture:?}: {reason}");
+                }
+                // An answer to a question asked before this exchange began.
+                Some(Notice::Event(Event::Progress { .. })) => {}
+                Some(Notice::Event(event)) => return Ok(event),
+                Some(Notice::Exited(code)) => return Err(exited(code)),
+                None => {
+                    // Whatever it is doing, it is no use any more.
+                    self.kill();
+                    return Err(format!(
+                        "The recorder process took more than {} s {what}.",
+                        timeout.as_secs()
+                    ));
+                }
             }
         }
     }
@@ -281,7 +293,9 @@ impl RecorderProcess {
         }
     }
 
-    fn kill(&mut self) {
+    /// Ends the process at once, whatever it is doing. A recording in
+    /// progress keeps the fragments written so far.
+    pub fn kill(&mut self) {
         if let Some(mut running) = self.running.take() {
             let _ = running.child.kill();
             let _ = running.child.wait();

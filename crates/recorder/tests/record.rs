@@ -9,7 +9,9 @@
 use std::time::Duration;
 
 use recorder_core::mp4;
-use recorder_core::recorder_process::protocol::{Command, Event, VideoSettings};
+use recorder_core::recorder_process::protocol::{
+    Capture, Command, Event, FollowedGame, VideoSettings,
+};
 use recorder_core::recorder_process::{Notice, RecorderProcess};
 
 const WAIT: Duration = Duration::from_secs(60);
@@ -95,4 +97,36 @@ fn a_recorder_process_killed_while_recording_leaves_a_readable_file() {
     println!("left behind: {facts:#?}");
     assert_eq!(facts.video_tracks, 1);
     assert!(facts.fragmented, "the file is still in its recorded form");
+}
+
+#[test]
+#[ignore = "records the real screen"]
+fn a_followed_game_that_is_not_in_front_is_recorded_from_the_screen() {
+    let mut process = recorder_process();
+    process.start().unwrap();
+    assert!(matches!(
+        process.next(WAIT),
+        Some(Notice::Event(Event::Ready { .. }))
+    ));
+
+    // No such game runs, so the game capture is made, aimed at nothing and
+    // never shown. What comes back proves OBS made it and the engine ticks.
+    process
+        .send(&Command::Follow {
+            game: Some(FollowedGame {
+                process: "no-such-game.exe".into(),
+                sure: true,
+            }),
+        })
+        .unwrap();
+    let said = process.next(WAIT);
+
+    println!("the recorder process said: {said:?}");
+    assert_eq!(
+        said,
+        Some(Notice::Event(Event::Capture {
+            capture: Capture::Screen,
+            reason: "the game is not in front".into(),
+        }))
+    );
 }

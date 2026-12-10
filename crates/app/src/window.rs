@@ -20,7 +20,6 @@ use crate::pages::player::{self, PlayerPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
-use crate::pages::test_recording::{self, TestRecordingPage};
 use crate::settings::SettingsStore;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
@@ -98,11 +97,6 @@ impl MainWindow {
                 IconName::Settings,
                 cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
             ),
-            Page::new(
-                test_recording::PAGE,
-                IconName::Video,
-                cx.new(|_| TestRecordingPage::new()),
-            ),
             Page::new(player::PAGE, IconName::Play, cx.new(PlayerPage::new)),
         ];
         // Asking for a video to be played brings the player page forward,
@@ -137,7 +131,7 @@ impl Render for MainWindow {
             let window = window.clone();
             SidebarMenuItem::new(page.name)
                 .id(place)
-                .icon(page.icon.clone())
+                .icon(page.icon)
                 .active(place == self.shown)
                 .on_click(move |_, _, cx| window.update(cx, |window, cx| window.show(place, cx)))
         });

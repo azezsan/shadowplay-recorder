@@ -67,6 +67,7 @@ enum WindowSlot {
 
 /// Sets up the app state, handles `events` for the life of the app, and
 /// shows the window unless the app starts `hidden`.
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     status: Status,
     events: Receiver<AppEvent>,
@@ -247,7 +248,8 @@ pub(crate) mod tests {
     use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{self, MATCH_ID, NO_MATCH, PHASE};
-    use crate::pages::{library, player, settings, test_recording};
+    use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
+    use crate::pages::{library, player, settings};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -610,6 +612,23 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_setup_page_has_a_test_recording_under_the_checks(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        cx.update(|cx| {
+            cx.set_global(TestRecorder::new(|| {
+                Err("The recorder found no video encoder.".into())
+            }));
+        });
+        open_page(setup::PAGE, cx);
+        let checks = vec![check("recorder", true, "The recorder is ready")];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        click(RECORD, cx);
+
+        assert_eq!(shown(RESULT, cx), "The recorder found no video encoder.");
+    }
+
+    #[gpui_kit::test]
     fn the_setup_is_current_when_the_window_opens_later(cx: &mut TestAppContext) {
         let events = start_app(true, cx);
         let checks = vec![check("recordings-folder", true, "The recordings folder")];
@@ -631,16 +650,12 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
-        // The recorder page is blank without something to record with.
-        let recorder = test_recording::TestRecorder::new(|| Err("not in a test".into()));
-        cx.update(|cx| cx.set_global(recorder));
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 7] = [
+        let pages: [(&str, &str); 6] = [
             (status::PAGE, PHASE),
             (setup::PAGE, SUMMARY),
             (activity::PAGE, NO_ACTIVITY),
             (settings::PAGE, settings::SAVE),
-            (test_recording::PAGE, test_recording::RECORD),
             (player::PAGE, player::PROMPT),
             (library::PAGE, library::MESSAGE),
         ];

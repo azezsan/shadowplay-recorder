@@ -26,13 +26,16 @@ const steps: [name: string, command: string][] = [
   // for Windows, where the core's platform layer, the recorder's capture code
   // and the site window's platform code are the real ones. Neither shell crate
   // can be cross-checked this way; for the new app, GPUI's build script needs
-  // a Windows resource compiler.
+  // a Windows resource compiler. SQLite's C code cannot be compiled for
+  // Windows here either (no Windows headers), and a lint links nothing, so
+  // the two variables tell its build script to expect a ready-made library
+  // and compile none. See docs/apis/sqlite.md.
   ...(onWindows
     ? []
     : ([
         [
           "Clippy for Windows",
-          "cargo clippy -p recorder-core -p recorder-process -p recorder-site-window --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+          "LIBSQLITE3_SYS_USE_PKG_CONFIG=1 SQLITE3_LIB_DIR=. cargo clippy -p recorder-core -p recorder-process -p recorder-site-window --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
         ],
       ] satisfies [string, string][])),
   ["cargo-deny", "cargo deny check"],

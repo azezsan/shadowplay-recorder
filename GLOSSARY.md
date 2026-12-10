@@ -66,6 +66,18 @@ _Avoid_: OBS binaries, OBS install
 The recorder process's engine that answers every command and records nothing. It is what runs on macOS and in tests.
 _Avoid_: Mock, dummy, stub
 
+**Game capture**:
+The picture taken from inside the game by OBS's hook, in every display mode. The built-in recorder uses it for the followed game while that game's window is in front.
+_Avoid_: Hook capture, injection
+
+**Screen capture**:
+The picture of the main screen. The built-in recorder uses it whenever the game capture does not have the game.
+_Avoid_: Desktop capture, display capture, monitor capture
+
+**Attach**:
+What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
+_Avoid_: Hook (as a verb), inject
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer
@@ -87,16 +99,16 @@ ShadowPlay's own start or stop instruction, sent through the overlay. Never a si
 _Avoid_: Hotkey, keypress
 
 **Confirmed recording**:
-A recording proven to have started because its file appeared in the recordings folder. The overlay's reply is not proof.
+A recording proven to have started. With ShadowPlay the proof is its file appearing in the recordings folder; with the built-in recorder it is encoded pictures going into the file. Neither the overlay's reply nor the engine's is proof.
 
 **Start window**:
-The time after a recordable map loads during which the start command is re-sent until the recording is confirmed.
+The time after a recordable map loads during which a start that has not worked is tried again: ShadowPlay's start command is re-sent, and the built-in recorder starts over with a fresh recorder process.
 
 **Stop delay**:
 How long recording continues after a match ends, to capture the post-match screen.
 
 **Recordings folder**:
-The folder ShadowPlay saves recordings to, and the folder the retention rule applies to.
+The folder recordings are saved to, and the folder the retention rule applies to. With ShadowPlay it must be the folder ShadowPlay is set to save in.
 
 **Retention rule**:
 How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
