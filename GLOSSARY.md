@@ -19,10 +19,6 @@ The number Deadlock gives a match. A recording is named after it.
 The text file Deadlock writes when launched with `-condebug`. It is the only source of match events.
 _Avoid_: Game log, debug log
 
-**Detector**:
-The part that turns one game's own signals into match events: match started with its match id, map loaded, match ended. Deadlock's reads the console log. A game may have none.
-_Avoid_: Profile, parser
-
 **Known game**:
 A game the app looks for by its process. It has a name, a process and a Steam app id, and may have a detector.
 
