@@ -2,10 +2,11 @@
 //! uses them, and it exists on Windows only: `docs/apis/libobs.md` records
 //! what it relies on.
 //!
-//! The engine is set up once, when the process starts: the main screen, the
-//! PC's sound and the default microphone in one scene. Each recording
-//! writes that scene into a file with the first video encoder that starts,
-//! in the order `encoder` gives.
+//! The engine is set up once, when the process starts: the main screen in
+//! one scene, which the sound captures join and leave as `capture_sound`
+//! decides. Each recording writes that scene into a file with the first
+//! video encoder that starts, in the order `encoder` gives, and with one
+//! sound track for the full mix and one for each sound row that has its own.
 //!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
@@ -28,20 +29,18 @@ use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::ObsSceneRef;
 use libobs_wrapper::settings::PropertyValue;
 use libobs_wrapper::sources::ObsSourceBuilder;
+use libobs_wrapper::sys::MAX_AUDIO_MIXES;
 use libobs_wrapper::utils::{ObsError, ObsPath, StartupInfo};
-use recorder_core::recorder_process::protocol::{EngineKind, VideoSettings};
+use recorder_core::recorder_process::protocol::{EngineKind, Event, VideoSettings};
+use recorder_core::sound::SoundSettings;
 
+use crate::capture_sound::SoundSources;
 use crate::encoder::{self, Value};
 use crate::{Engine, Started};
 
 /// OBS's writer for the hybrid MP4.
 const OUTPUT: &str = "mp4_output";
-/// OBS's sources for what the PC plays and for a microphone, and the device
-/// name that means "whichever Windows has as its default".
-const PC_SOUND: &str = "wasapi_output_capture";
-const MICROPHONE: &str = "wasapi_input_capture";
-const DEFAULT_DEVICE: &str = "default";
-/// The sound's bitrate, in kilobits a second.
+/// The bitrate of each sound track, in kilobits a second.
 const SOUND_KBPS: i64 = 192;
 /// How long a stopping recording may take to finish its file.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
@@ -49,8 +48,12 @@ const STOP_WITHIN: Duration = Duration::from_secs(30);
 pub struct Obs {
     context: ObsContext,
     frames_per_second: u32,
-    /// The scene and what is in it. Held so they live as long as the engine.
-    _scene: Vec<Box<dyn Any>>,
+    /// The scene every recording is of.
+    scene: ObsSceneRef,
+    /// The screen capture in it. Held so it lives as long as the engine.
+    _screen: Box<dyn Any>,
+    /// The sound captures in it.
+    sound: SoundSources,
     /// One per video encoder tried so far. OBS keeps an output for as long
     /// as the engine runs, so each is built once and used again.
     pipelines: Vec<Pipeline>,
@@ -61,6 +64,8 @@ pub struct Obs {
 /// A video encoder wired to a file writer.
 struct Pipeline {
     kind: EncoderTypeInfo,
+    /// The kind of encoder its sound tracks are made with.
+    sound_kind: EncoderTypeInfo,
     encoder: std::sync::Arc<ObsVideoEncoder>,
     output: ObsOutputRef,
     /// Set when it would not start. It is left out until the process is
@@ -105,21 +110,17 @@ impl Obs {
         let mut scene = context
             .scene("recording", Some(0))
             .map_err(explain("no scene"))?;
-        let mut held: Vec<Box<dyn Any>> = Vec::new();
-        held.push(Box::new(screen(&context, &mut scene)?));
-        for (kind, name) in [(PC_SOUND, "PC sound"), (MICROPHONE, "Microphone")] {
-            // A PC with no speakers or no microphone still records.
-            match sound(&context, &mut scene, kind, name) {
-                Ok(item) => held.push(item),
-                Err(e) => log::warn!("recording without {name}: {e}"),
-            }
-        }
-        held.push(Box::new(scene));
+        let screen = Box::new(screen(&context, &mut scene)?);
+        // The sound captures come with the first tick, and follow the
+        // sound rows once the app has sent them.
+        let sound = SoundSources::new(&context);
 
         Ok(Self {
             context,
             frames_per_second: video.frames_per_second,
-            _scene: held,
+            scene,
+            _screen: screen,
+            sound,
             pipelines: Vec::new(),
             recording: None,
         })
@@ -145,6 +146,8 @@ impl Obs {
             .ok_or(ObsError::NoAvailableEncoders)?;
         let mut sound_settings = sound_kind.default_settings_mut()?;
         sound_settings.set_int("bitrate", SOUND_KBPS)?;
+        // A stand-in for track 1, so the output is whole. Each start
+        // replaces it with the tracks of that recording.
         let sound_encoder = self.context.create_audio_encoder_for_mix(
             sound_kind,
             format!("sound for {}", kind.id()),
@@ -163,6 +166,7 @@ impl Obs {
             .into_output();
         self.pipelines.push(Pipeline {
             kind: kind.clone(),
+            sound_kind: sound_kind.clone(),
             encoder,
             output,
             failed: false,
@@ -192,11 +196,49 @@ impl Obs {
             }
         }
         pipeline.encoder.update_settings(settings)?;
+        self.set_tracks(pipeline)?;
 
         let mut target: ObsData = self.context.data()?;
         target.set_string("path", file.to_string_lossy().as_ref())?;
         pipeline.output.update_settings(target)?;
         pipeline.output.start()
+    }
+}
+
+impl Obs {
+    /// Gives the pipeline one sound track for the full mix and one for
+    /// each sound row with a track of its own, as the rows are now. A
+    /// track's encoder carries the track's name, which OBS writes into the
+    /// file. Tracks of an earlier recording that are no longer wanted are
+    /// taken off.
+    fn set_tracks(&self, pipeline: &Pipeline) -> Result<(), ObsError> {
+        let names = self.sound.track_names();
+        log::info!("sound tracks: {names:?}");
+        for slot in 0..MAX_AUDIO_MIXES as usize {
+            let at = AudioEncoderSlot::new(slot)?;
+            let Some(name) = names.get(slot) else {
+                if pipeline
+                    .output
+                    .attached_audio_encoder_at_slot(at)?
+                    .is_some()
+                {
+                    pipeline.output.clear_audio_encoder_at_slot(at)?;
+                }
+                continue;
+            };
+            let mut settings = pipeline.sound_kind.default_settings_mut()?;
+            settings.set_int("bitrate", SOUND_KBPS)?;
+            // Track n reads mix n, which is where the sound rules send
+            // that track's captures.
+            let encoder = self.context.create_audio_encoder_for_mix(
+                &pipeline.sound_kind,
+                name.as_str(),
+                Some(settings),
+                AudioMixIndex::new(slot)?,
+            )?;
+            pipeline.output.set_audio_encoder_at_slot(encoder, at)?;
+        }
+        Ok(())
     }
 }
 
@@ -292,6 +334,15 @@ impl Engine for Obs {
             .ok()
             .map(|status| status.total_output_frames)
     }
+
+    fn tick(&mut self) -> Vec<Event> {
+        self.sound.tick(&self.context, &mut self.scene);
+        Vec::new()
+    }
+
+    fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
+        self.sound.set(&self.context, &mut self.scene, sound, game);
+    }
 }
 
 /// The main screen at its own size, `frames_per_second` times a second.
@@ -324,21 +375,6 @@ fn screen(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<impl Any + us
         .set_capture_method(ObsDisplayCaptureMethod::MethodAuto)
         .add_to_scene(scene)
         .map_err(explain("the screen capture did not start"))
-}
-
-fn sound(
-    context: &ObsContext,
-    scene: &mut ObsSceneRef,
-    kind: &str,
-    name: &str,
-) -> Result<Box<dyn Any>, ObsError> {
-    let kind = context
-        .source_type(kind)?
-        .ok_or(ObsError::InvalidOperation(format!("OBS has no {kind}")))?;
-    let mut settings = kind.default_settings_mut()?;
-    settings.set_string("device_id", DEFAULT_DEVICE)?;
-    let source = context.create_source(&kind, name, Some(settings))?;
-    Ok(Box::new(scene.add(source)?))
 }
 
 /// Turns an error of the bindings into a sentence for the app.

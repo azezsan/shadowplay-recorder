@@ -51,6 +51,17 @@ pub const MOST_APPS: usize = 16;
 /// The name the engine gives the device Windows records from by default.
 pub const DEFAULT_DEVICE: &str = "default";
 
+/// OBS's number for finding an app's window by its executable name.
+pub const MATCH_BY_EXE: i64 = 2;
+
+/// How OBS's app sound capture is told which app: a window given as
+/// `title:class:executable`. With [`MATCH_BY_EXE`] the title and the class
+/// may be anything, so they are left empty. OBS writes `#` and `:` inside a
+/// part as `#22` and `#3A`.
+pub fn window_of(exe: &str) -> String {
+    format!("::{}", exe.replace('#', "#22").replace(':', "#3A"))
+}
+
 /// The mix every capture goes to: track 1.
 const FULL_MIX: u8 = 1;
 
@@ -336,10 +347,14 @@ impl Mixer {
     /// sound, and the game and the added apps as soon as they have a
     /// window, so their capture is running before their first sound.
     fn wanted_apps(&self) -> Vec<String> {
-        let named = self.settings.rows.iter().filter_map(|row| match &row.source {
-            SoundSource::App { exe } => Some(exe.to_lowercase()),
-            _ => None,
-        });
+        let named = self
+            .settings
+            .rows
+            .iter()
+            .filter_map(|row| match &row.source {
+                SoundSource::App { exe } => Some(exe.to_lowercase()),
+                _ => None,
+            });
         let open = named
             .chain(self.game.clone())
             .filter(|app| self.pc.windows.contains(app));
@@ -359,7 +374,8 @@ impl Mixer {
     /// The index of the row that records `app`.
     fn row_of(&self, app: &str) -> Option<usize> {
         let rows = &self.settings.rows;
-        let row = |wanted: &dyn Fn(&SoundSource) -> bool| rows.iter().position(|r| wanted(&r.source));
+        let row =
+            |wanted: &dyn Fn(&SoundSource) -> bool| rows.iter().position(|r| wanted(&r.source));
         let own = row(&|s| matches!(s, SoundSource::App { exe } if exe.eq_ignore_ascii_case(app)));
         own.or_else(|| {
             if self.game.as_deref() == Some(app) {
@@ -559,9 +575,11 @@ mod tests {
     #[test]
     fn the_limiter_is_on_every_capture_but_the_microphone_row_s() {
         let mut settings = SoundSettings::default();
-        settings.rows.push(recorder_core::sound::SoundRow::new(
-            SoundSource::Device { id: "{line-in}".into() },
-        ));
+        settings
+            .rows
+            .push(recorder_core::sound::SoundRow::new(SoundSource::Device {
+                id: "{line-in}".into(),
+            }));
         let mut mixer = mixer(Pc {
             // Chrome cannot be captured, so all-PC sound is in the plan too.
             windows: names(&[GAME]),
@@ -585,11 +603,15 @@ mod tests {
 
     #[test]
     fn the_noise_switch_is_for_the_microphone_row_only() {
-        let mut settings = SoundSettings::default();
-        settings.remove_microphone_noise = true;
-        settings.rows.push(recorder_core::sound::SoundRow::new(
-            SoundSource::Device { id: "{line-in}".into() },
-        ));
+        let mut settings = SoundSettings {
+            remove_microphone_noise: true,
+            ..SoundSettings::default()
+        };
+        settings
+            .rows
+            .push(recorder_core::sound::SoundRow::new(SoundSource::Device {
+                id: "{line-in}".into(),
+            }));
         let mut mixer = mixer(pc(&[GAME]));
         mixer.set(settings, Some(GAME));
 
@@ -872,8 +894,17 @@ mod tests {
 
         assert_eq!(plan.missing, ["app16.exe", "app17.exe"]);
         assert!(plan.standing_in);
-        let captured = plan.sources.iter().filter(|s| matches!(s.what, What::App(_)));
+        let captured = plan
+            .sources
+            .iter()
+            .filter(|s| matches!(s.what, What::App(_)));
         assert_eq!(captured.count(), MOST_APPS);
+    }
+
+    #[test]
+    fn an_app_is_named_to_obs_by_its_executable_alone() {
+        assert_eq!(window_of("discord.exe"), "::discord.exe");
+        assert_eq!(window_of("a#b:c.exe"), "::a#22b#3Ac.exe");
     }
 
     #[test]
@@ -899,11 +930,17 @@ mod tests {
     #[test]
     fn the_microphone_row_follows_windows_s_default_device() {
         let mixer = mixer(Pc {
-            microphones: vec![device("{webcam}", false, "USB"), device("{yeti}", true, "USB")],
+            microphones: vec![
+                device("{webcam}", false, "USB"),
+                device("{yeti}", true, "USB"),
+            ],
             ..pc(&[])
         });
 
-        assert_eq!(routes(&mixer.plan()), [route("input default", FULL_MIX | MIC)]);
+        assert_eq!(
+            routes(&mixer.plan()),
+            [route("input default", FULL_MIX | MIC)]
+        );
     }
 
     #[test]
@@ -916,7 +953,10 @@ mod tests {
             ..pc(&[])
         });
 
-        assert_eq!(routes(&mixer.plan()), [route("input {yeti}", FULL_MIX | MIC)]);
+        assert_eq!(
+            routes(&mixer.plan()),
+            [route("input {yeti}", FULL_MIX | MIC)]
+        );
     }
 
     #[test]
@@ -925,10 +965,15 @@ mod tests {
         for id in ["{yeti}", "{line-in}"] {
             settings
                 .rows
-                .push(recorder_core::sound::SoundRow::new(SoundSource::Device { id: id.into() }));
+                .push(recorder_core::sound::SoundRow::new(SoundSource::Device {
+                    id: id.into(),
+                }));
         }
         let mut mixer = mixer(Pc {
-            microphones: vec![device("{yeti}", true, "USB"), device("{line-in}", false, "USB")],
+            microphones: vec![
+                device("{yeti}", true, "USB"),
+                device("{line-in}", false, "USB"),
+            ],
             ..pc(&[])
         });
         mixer.set(settings, None);
