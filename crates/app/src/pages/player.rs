@@ -543,10 +543,10 @@ mod tests {
         click(READOUT_SWITCH, cx);
 
         let readout = shown(READOUT, cx);
-        assert!(
-            readout.starts_with("Shown 1 · Dropped 0 · Processor "),
-            "{readout}"
-        );
+        // The video keeps playing, so how many pictures were shown by now
+        // depends on the machine.
+        assert!(readout.starts_with("Shown "), "{readout}");
+        assert!(readout.contains(" · Dropped 0 · Processor "), "{readout}");
         assert!(readout.contains(" · Memory "), "{readout}");
         assert!(readout.contains(" · Decoded by "), "{readout}");
     }
