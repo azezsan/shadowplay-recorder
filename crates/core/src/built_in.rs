@@ -37,6 +37,9 @@
 //! - Each recorder process is told the chosen apps, and when it records
 //!   the screen in their place the activity warns and
 //!   [`BuiltInRecorder::capture_notice`] says why.
+//! - The recorder process is told the sound rows and the game they are for
+//!   whenever it comes up and whenever either changes. A change of level or
+//!   mute reaches a recording that is running; nothing is restarted for it.
 //!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
@@ -57,6 +60,7 @@ use crate::recorder_process::protocol::{
 use crate::recorder_process::{Notice, RecorderProcess, ShortRecording};
 use crate::retention::GIB;
 use crate::settings::Settings;
+use crate::sound::SoundSettings;
 use crate::test_recording::TestRecordingError;
 use crate::{mp4, notices, recorder_process};
 
@@ -322,6 +326,12 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     capture_notice: Option<String>,
     /// The running recording is paused (#80).
     paused: bool,
+
+    /// The sound rows to record.
+    sound: SoundSettings,
+    /// The executable name of the game being followed, whose sound the
+    /// Game row records.
+    game_process: Option<String>,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -370,6 +380,24 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             apps: Vec::new(),
             capture_notice: None,
             paused: false,
+
+            sound: SoundSettings::default(),
+            game_process: None,
+        }
+    }
+
+    /// Tells a recorder process that is up which sound rows to record. One
+    /// that is not up is told when it says it is ready.
+    fn tell_sound(&mut self) {
+        if !matches!(self.process, Process::Ready { .. }) {
+            return;
+        }
+        let told = self.link.send(&Command::Sound {
+            sound: self.sound.clone(),
+            game: self.game_process.clone(),
+        });
+        if let Err(e) = told {
+            log::warn!("could not tell the recorder process the sound rows: {e}");
         }
     }
 
@@ -678,6 +706,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 if !self.apps.is_empty() {
                     self.tell_the_apps();
                 }
+                self.tell_sound();
             }
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
@@ -1144,6 +1173,10 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     }
 
     fn apply_settings(&mut self, settings: &Settings) {
+        if self.sound != settings.sound {
+            self.sound = settings.sound.clone();
+            self.tell_sound();
+        }
         let apps = settings.apps_to_record();
         if apps != self.apps {
             self.apps = apps.to_vec();
@@ -1158,6 +1191,11 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         self.game = game.name.to_string();
         self.follows = Some(FollowedGame::of(game));
         self.tell_the_game();
+        let process = Some(game.process.to_string());
+        if self.game_process != process {
+            self.game_process = process;
+            self.tell_sound();
+        }
     }
 
     fn set_recordings_folder(&mut self, folder: &Path) {
@@ -1412,6 +1450,7 @@ mod tests {
                     },
                     false => Event::Paused { paused: *paused },
                 }),
+                Command::Sound { .. } => None,
             };
             wire.notices.extend(answer.map(Notice::Event));
             Ok(())
@@ -1559,6 +1598,19 @@ mod tests {
         fn sent(&self, command: &Command) -> usize {
             let wire = self.wire.borrow();
             wire.sent.iter().filter(|sent| *sent == command).count()
+        }
+
+        /// Each time the recorder process was told the sound rows: the
+        /// rows, and the game they are for.
+        fn sound_told(&self) -> Vec<(SoundSettings, Option<String>)> {
+            let wire = self.wire.borrow();
+            wire.sent
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Sound { sound, game } => Some((sound.clone(), game.clone())),
+                    _ => None,
+                })
+                .collect()
         }
 
         /// The recorder process ends by itself.
@@ -2552,6 +2604,81 @@ mod tests {
         assert_eq!(f.wire.borrow().started, 2);
         assert_eq!(f.recorder.readiness(), Readiness::Ready);
     }
+
+    #[test]
+    fn a_recorder_process_that_comes_up_is_told_the_sound_rows_and_the_game() {
+        let mut f = Fixture::new();
+
+        f.run(1);
+
+        assert_eq!(
+            f.sound_told(),
+            [(SoundSettings::default(), Some("deadlock.exe".to_string()))]
+        );
+    }
+
+    #[test]
+    fn a_changed_level_or_mute_reaches_a_recording_without_restarting_it() {
+        let mut f = Fixture::new();
+        f.record();
+        let mut settings = Settings::default();
+        settings.sound.rows[1].level = 150;
+        settings.sound.rows[2].muted = true;
+
+        f.recorder.apply_settings(&settings);
+
+        assert_eq!(f.sound_told().last().unwrap().0, settings.sound);
+        assert_eq!(f.sent(&Command::Stop), 0);
+        assert_eq!(f.files().len(), 1, "the one recording goes on");
+        assert_eq!(f.run_recording(2), StartState::Started);
+    }
+
+    #[test]
+    fn settings_that_leave_the_sound_rows_alone_are_not_told_again() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        f.recorder.apply_settings(&Settings {
+            stop_delay_seconds: 30,
+            ..Settings::default()
+        });
+
+        assert_eq!(f.sound_told().len(), 1);
+    }
+
+    #[test]
+    fn another_game_moves_the_game_row_to_it() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        f.recorder.follow(&GameIdentity {
+            name: "Hades".into(),
+            process: "Hades.exe".into(),
+            steam_app_id: None,
+        });
+
+        assert_eq!(
+            f.sound_told().last().unwrap().1.as_deref(),
+            Some("Hades.exe")
+        );
+    }
+
+    #[test]
+    fn a_recorder_process_started_again_is_told_the_sound_rows_again() {
+        let mut f = Fixture::new();
+        let mut settings = Settings::default();
+        settings.sound.remove_microphone_noise = true;
+        f.recorder.apply_settings(&settings);
+        f.run(1);
+
+        f.process_dies();
+        f.run(5);
+
+        let told = f.sound_told();
+        assert_eq!(told.len(), 2);
+        assert_eq!(told[1].0, settings.sound);
+    }
+
     #[test]
     fn a_paused_recording_is_not_taken_for_one_that_stalled() {
         let mut f = Fixture::new();

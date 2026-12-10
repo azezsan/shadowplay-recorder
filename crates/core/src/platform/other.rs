@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
+use crate::sound::SoundDevice;
 
 pub fn is_process_running(_name: &str) -> bool {
     false
@@ -91,6 +92,18 @@ fn not_windows() -> io::Error {
         io::ErrorKind::Unsupported,
         "starting at login is only available on Windows",
     )
+}
+
+pub fn microphones() -> Vec<SoundDevice> {
+    Vec::new()
+}
+
+pub fn apps_playing_sound() -> Vec<String> {
+    Vec::new()
+}
+
+pub fn apps_with_a_window() -> Vec<String> {
+    Vec::new()
 }
 
 pub fn local_now() -> super::LocalTime {

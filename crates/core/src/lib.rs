@@ -33,6 +33,7 @@ pub mod setup;
 pub mod shadowplay;
 pub mod single_instance;
 pub mod site_browser;
+pub mod sound;
 pub mod start_with_windows;
 pub mod steam;
 pub mod tail;

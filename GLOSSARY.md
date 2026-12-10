@@ -89,6 +89,22 @@ The sentence that says why the screen is recorded in place of the chosen apps. I
 What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
 _Avoid_: Hook (as a verb), inject
 
+**Sound row**:
+One thing the built-in recorder records sound from: the microphone, the game, voice chat, other sounds, or an app or a recording device the player added. Each has a name, a level and a mute.
+_Avoid_: Audio source, channel, input
+
+**Sound track**:
+One of the separate sounds inside a recording. Track 1 is the full mix; the first five sound rows each have a track of their own as well, named after the row.
+_Avoid_: Audio stream, channel
+
+**Full mix**:
+Every sound row together, as a recording's track 1. It is what a player hears when it plays one track.
+_Avoid_: Master, main track
+
+**All-PC sound**:
+Everything the PC plays, captured in one piece. It stands in as the full mix while an app's sound cannot be captured by itself, and never while a sound row of PC sound is muted.
+_Avoid_: Desktop audio, system sound
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer

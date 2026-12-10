@@ -14,6 +14,8 @@
 //!   a black picture.
 //! - `encoder` holds the rules for choosing and setting up a video encoder.
 //! - `obs_runtime` pins the OBS build that ships with the app.
+//! - `sound` holds the rules for recording sound: which capture feeds
+//!   which sound row and track, and what stands in for one that fails.
 //!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
@@ -22,9 +24,12 @@
 pub mod black;
 #[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
+mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+pub mod sound;
 pub mod stand_in;
 
 use std::io::{BufRead, Write};
@@ -36,6 +41,7 @@ use std::time::{Duration, Instant};
 use recorder_core::recorder_process::protocol::{
     self, Command, EngineKind, Event, FollowedGame, VideoSettings,
 };
+use recorder_core::sound::SoundSettings;
 
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
@@ -65,6 +71,11 @@ pub trait Engine {
     fn tick(&mut self) -> Vec<Event> {
         Vec::new()
     }
+
+    /// The sound rows to record from now on, and the executable name of
+    /// the game the Game row is for. Levels and mutes apply at once. An
+    /// engine that records no sound has nothing to do.
+    fn sound(&mut self, _sound: SoundSettings, _game: Option<String>) {}
 
     // Recovery (#84).
     /// Builds the capture again: lets go of every encoder and file writer,
@@ -245,6 +256,8 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::PauseFailed { reason },
                 },
             }),
+
+            Command::Sound { sound, game } => engine.sound(sound, game),
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -347,6 +360,13 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
+            let muted = sound.rows.iter().filter(|row| row.muted).count();
+            self.asked
+                .borrow_mut()
+                .push(format!("sound for {game:?}, {muted} muted"));
         }
 
         fn rebuild(&mut self) -> Result<(), String> {
@@ -717,5 +737,36 @@ mod tests {
             *asked.borrow(),
             ["start a.mp4 at 60", "pause true", "pause false", "stop"]
         );
+    }
+
+    #[test]
+    fn the_engine_is_given_the_sound_rows_while_it_records() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let mut sound = SoundSettings::default();
+        sound.rows[1].muted = true;
+
+        let events = served(
+            engine,
+            &[
+                start("a.mp4"),
+                Command::Sound {
+                    sound,
+                    game: Some("deadlock.exe".into()),
+                },
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "start a.mp4 at 60",
+                "sound for Some(\"deadlock.exe\"), 1 muted",
+                "stop"
+            ]
+        );
+        // Not answered, and the recording went on.
+        assert_eq!(events.len(), 3);
     }
 }

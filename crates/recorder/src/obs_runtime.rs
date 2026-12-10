@@ -24,8 +24,9 @@ pub const PLACED_LIST: &str = "obs-runtime.txt";
 
 /// The OBS modules the recorder needs: capture of the screen and of games,
 /// the PC's sound and the microphone, the three cards' encoders with the
-/// processor's, and the MP4 writer.
-pub const MODULES: [&str; 7] = [
+/// processor's, the MP4 writer, and the sound filters (the limiter and the
+/// microphone's noise removal).
+pub const MODULES: [&str; 8] = [
     "obs-ffmpeg",
     "obs-nvenc",
     "obs-outputs",
@@ -33,6 +34,7 @@ pub const MODULES: [&str; 7] = [
     "obs-x264",
     "win-capture",
     "win-wasapi",
+    "obs-filters",
 ];
 
 /// Files of OBS's own program folder that only OBS Studio's window needs.
@@ -117,6 +119,8 @@ mod tests {
             "data/obs-plugins/win-capture/inject-helper64.exe",
             "data/obs-plugins/obs-ffmpeg/locale/en-US.ini",
             "data/libobs/default.effect",
+            "obs-plugins/64bit/obs-filters.dll",
+            "data/obs-plugins/obs-filters/locale/en-US.ini",
         ] {
             assert_eq!(placement(file).as_deref(), Some(file));
         }
