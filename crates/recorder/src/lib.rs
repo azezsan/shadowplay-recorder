@@ -43,6 +43,18 @@ pub trait Engine {
     /// How many encoded pictures went into the file of the recording in
     /// progress. `None` when the engine cannot tell.
     fn frames(&mut self) -> Option<u64>;
+
+    // Recovery (#84).
+    /// Builds the capture again: lets go of every encoder and file writer,
+    /// so the next recording gets new ones. Only called while nothing
+    /// records.
+    fn rebuild(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether the graphics device was lost since this was last asked.
+    fn device_lost(&mut self) -> bool {
+        false
+    }
 }
 
 /// How a recording began.
@@ -118,6 +130,24 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Shutdown => break,
+            // Recovery (#84).
+            Command::Rebuild => {
+                if let Some(file) = recording.take() {
+                    say(match engine.stop() {
+                        Ok(()) => Event::Stopped { file },
+                        Err(reason) => Event::StopFailed { reason },
+                    });
+                }
+                say(match engine.rebuild() {
+                    Ok(()) => Event::Rebuilt,
+                    Err(reason) => Event::RebuildFailed { reason },
+                });
+            }
+        }
+        // Looked at after every command; the app asks for progress often
+        // enough that a loss is told within seconds.
+        if engine.device_lost() {
+            say(Event::DeviceLost);
         }
     }
     if recording.is_some()
@@ -141,6 +171,9 @@ mod tests {
         fails_to_start: bool,
         /// What it says of the recording's frames, one answer a question.
         frames: Vec<Option<u64>>,
+        fails_to_rebuild: bool,
+        /// The graphics device was lost and nobody asked yet.
+        lost_its_device: bool,
     }
 
     impl Engine for FakeEngine {
@@ -177,6 +210,18 @@ mod tests {
 
         fn frames(&mut self) -> Option<u64> {
             self.frames.remove(0)
+        }
+
+        fn rebuild(&mut self) -> Result<(), String> {
+            self.asked.borrow_mut().push("rebuild".into());
+            match self.fails_to_rebuild {
+                true => Err("the video would not reset".into()),
+                false => Ok(()),
+            }
+        }
+
+        fn device_lost(&mut self) -> bool {
+            std::mem::take(&mut self.lost_its_device)
         }
     }
 
@@ -260,6 +305,77 @@ mod tests {
             })
             .collect();
         assert_eq!(frames, [Some(0), Some(0), Some(61), None, Some(0)]);
+    }
+
+    #[test]
+    fn a_rebuild_finishes_the_recording_first_and_the_next_start_works() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[start("a.mp4"), Command::Rebuild, start("b.mp4")]);
+
+        assert_eq!(
+            events[2..],
+            [
+                Event::Stopped {
+                    file: "a.mp4".into()
+                },
+                Event::Rebuilt,
+                Event::Started {
+                    file: "b.mp4".into(),
+                    encoder: "obs_nvenc_h264_tex".into(),
+                    hardware: true,
+                },
+            ]
+        );
+        assert_eq!(
+            asked.borrow()[..3],
+            ["start a.mp4 at 60", "stop", "rebuild"]
+        );
+    }
+
+    #[test]
+    fn a_rebuild_with_nothing_recording_only_rebuilds() {
+        let events = served(FakeEngine::default(), &[Command::Rebuild]);
+
+        assert_eq!(events[1..], [Event::Rebuilt]);
+    }
+
+    #[test]
+    fn a_rebuild_that_fails_says_why() {
+        let engine = FakeEngine {
+            fails_to_rebuild: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Rebuild]);
+
+        assert_eq!(
+            events[1..],
+            [Event::RebuildFailed {
+                reason: "the video would not reset".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_told_once() {
+        let engine = FakeEngine {
+            lost_its_device: true,
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(engine, &[ask.clone(), ask]);
+
+        assert_eq!(
+            events[1..],
+            [
+                Event::Progress { frames: Some(0) },
+                Event::DeviceLost,
+                Event::Progress { frames: Some(0) },
+            ]
+        );
     }
 
     #[test]

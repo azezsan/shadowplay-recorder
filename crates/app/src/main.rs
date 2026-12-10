@@ -65,6 +65,9 @@ use crate::tray::TrayAction;
 const DATA_FOLDER: &str = "recorder-app";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
+/// The file in the data folder that remembers which other recorders the
+/// user was told about, so each is told once ever.
+const TOLD_FILE: &str = "other-recorders-told.txt";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
@@ -122,7 +125,9 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
-            let engine = engine::spawn(settings.clone(), events.clone());
+            let told_file =
+                dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
+            let engine = engine::spawn(settings.clone(), told_file, events.clone());
             pages::test_recording::install(engine.clone(), cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {

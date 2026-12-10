@@ -1246,7 +1246,8 @@ mod tests {
                     // first, then the capture is built.
                     if let Some(file) = wire.recording.take() {
                         fs::write(&file, normal(60, 4096)).unwrap();
-                        wire.notices.push_back(Notice::Event(Event::Stopped { file }));
+                        wire.notices
+                            .push_back(Notice::Event(Event::Stopped { file }));
                     }
                     Some(Event::Rebuilt)
                 }
@@ -1999,8 +2000,10 @@ mod tests {
 
         assert_eq!(
             notices(&f),
-            ["Nothing can be recorded right now. The recorder process could not be started: \
-              no such file. It is being started again."]
+            [
+                "Nothing can be recorded right now. The recorder process could not be started: \
+              no such file. It is being started again."
+            ]
         );
     }
 
@@ -2032,10 +2035,7 @@ mod tests {
 
         f.record();
 
-        assert_eq!(
-            notices(&f),
-            [notices::Notice::EncoderFallback.text()]
-        );
+        assert_eq!(notices(&f), [notices::Notice::EncoderFallback.text()]);
     }
 
     #[test]

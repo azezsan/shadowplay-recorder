@@ -371,7 +371,10 @@ mod tests {
         assert!(!others.look(&found(&["medal"]), true));
         assert!(names(&others).is_empty());
 
-        assert!(others.look(&found(&["medal"]), false), "told after the game");
+        assert!(
+            others.look(&found(&["medal"]), false),
+            "told after the game"
+        );
         assert_eq!(names(&others).len(), 1);
     }
 
