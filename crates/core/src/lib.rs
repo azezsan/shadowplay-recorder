@@ -21,6 +21,7 @@ pub mod settings;
 pub mod setup;
 pub mod shadowplay;
 pub mod single_instance;
+pub mod site_browser;
 pub mod steam;
 pub mod tail;
 pub mod test_recording;
