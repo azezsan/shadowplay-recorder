@@ -716,7 +716,17 @@ mod tests {
                 None,
             );
             let settings = SettingsStore::detached(Default::default());
-            app::start(Status::idle(), received, None, settings, report, true, cx);
+            let library = crate::library::LibraryFiles::in_memory();
+            app::start(
+                Status::idle(),
+                received,
+                None,
+                settings,
+                library,
+                report,
+                true,
+                cx,
+            );
         });
         assert!(status.may_install());
 

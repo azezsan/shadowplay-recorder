@@ -556,14 +556,11 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::engine::EngineRequest;
+    use crate::library::LibraryFiles;
     use crate::pages::activity::Report;
     use crate::settings::testing::FakeStartWithWindows;
-    use crate::window::PAGES;
+    use crate::window::testing::open_page;
     use recorder_core::report::ReportSource;
-
-    /// The settings page's place in the row of tabs, from 0. Change it when
-    /// a page is put before it in `MainWindow::new`.
-    const SETTINGS_TAB: usize = 3;
 
     /// The app with its window on the settings page, a settings file in a
     /// temp folder, and the far end of what the engine thread would hear.
@@ -610,7 +607,17 @@ mod tests {
                     },
                     None,
                 );
-                app::start(Status::idle(), received, None, store, report, false, cx);
+                let library = LibraryFiles::in_memory();
+                app::start(
+                    Status::idle(),
+                    received,
+                    None,
+                    store,
+                    library,
+                    report,
+                    false,
+                    cx,
+                );
             });
             cx.run_until_parked();
             let fixture = Self {
@@ -621,7 +628,7 @@ mod tests {
                 dir,
             };
             fixture.in_window(cx, |window, cx| {
-                window.within(PAGES).click(SETTINGS_TAB, cx);
+                open_page(PAGE, window, cx);
             });
             fixture
         }

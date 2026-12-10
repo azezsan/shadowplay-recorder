@@ -16,6 +16,9 @@
 //!
 //! The activity's logger (`activity`) sends into the same channel.
 //!
+//! The library's index and thumbnail cache live in the app's data folder
+//! (`library`); the library page works on them.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -28,6 +31,7 @@
 mod activity;
 mod app;
 mod engine;
+mod library;
 mod pages;
 mod settings;
 mod site_window;
@@ -56,6 +60,7 @@ use recorder_site_window::Placement;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
+use crate::library::LibraryFiles;
 use crate::pages::activity::Report;
 use crate::settings::SettingsStore;
 use crate::tray::TrayAction;
@@ -65,6 +70,9 @@ use crate::tray::TrayAction;
 const DATA_FOLDER: &str = "recorder-app";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
+/// The file in the data folder that remembers which other recorders the
+/// user was told about, so each is told once ever.
+const TOLD_FILE: &str = "other-recorders-told.txt";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
@@ -127,7 +135,9 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
-            let engine = engine::spawn(settings.clone(), encoder_memory, events.clone());
+            let told_file =
+                dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
+            let engine = engine::spawn(settings.clone(), told_file, encoder_memory, events.clone());
             pages::test_recording::install(engine.clone(), cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
@@ -154,7 +164,13 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            app::start(status, received, tray, settings, report, hidden, cx);
+            let library = match dirs::data_local_dir() {
+                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
+                None => LibraryFiles::in_memory(),
+            };
+            app::start(
+                status, received, tray, settings, library, report, hidden, cx,
+            );
             if let Some(data_folder) = dirs::data_local_dir() {
                 site_window::init(data_folder.join(DATA_FOLDER), cx);
                 if let Some((site, address)) = site_window::asked_for(std::env::args()) {

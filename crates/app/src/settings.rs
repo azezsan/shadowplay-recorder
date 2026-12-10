@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui_kit::Context;
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::{DEADLOCK, GameIdentity};
 use recorder_core::quality::Screen;
 use recorder_core::settings::{Draft, Refusal, Settings};
 use recorder_core::start_with_windows::StartWithWindows;
@@ -71,6 +71,49 @@ impl SettingsStore {
         self.saved = settings;
         cx.notify();
         Ok(())
+    }
+
+    /// Changes settings that are not part of the settings page's draft and
+    /// apply the moment they are flipped: writes the file and hands the
+    /// result to the engine. On a failed write nothing changes, and the
+    /// error is a sentence for the user.
+    pub fn change(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let mut settings = self.saved.clone();
+        change(&mut settings);
+        if settings == self.saved {
+            return Ok(());
+        }
+        let path = self
+            .path
+            .as_deref()
+            .ok_or("The app has no folder to keep its settings in.")?;
+        settings
+            .save(path)
+            .map_err(|e| format!("Could not save the settings: {e}"))?;
+        if let Some(engine) = &self.engine {
+            let _ = engine.send(EngineRequest::ApplySettings(settings.clone()));
+        }
+        self.saved = settings;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Lists a game the engine has just followed for the first time, so it
+    /// can be switched off on the Games page.
+    pub fn game_seen(&mut self, game: &GameIdentity, cx: &mut Context<Self>) {
+        let listed = self.change(
+            |settings| {
+                settings.add_game(game);
+            },
+            cx,
+        );
+        if let Err(e) = listed {
+            log::warn!("{} could not be listed under Games: {e}", game.name);
+        }
     }
 }
 

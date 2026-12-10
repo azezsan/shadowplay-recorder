@@ -1,0 +1,167 @@
+//! The library's files in the app's data folder, and the making of
+//! thumbnails.
+//!
+//! [`LibraryFiles`] is the index and the thumbnail cache, shared by
+//! whatever part of the app works on the library. [`thumbnail`] is the one
+//! slow step of the library page: it opens an item's file, reads its
+//! facts, takes a picture from it and caches both. It runs on a background
+//! thread, for the cards on screen only.
+
+use std::io::Cursor;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{DynamicImage, RgbaImage};
+use recorder_core::library::{Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+
+/// The index file and the thumbnail folder inside the app's data folder.
+const INDEX_FILE: &str = "library.db";
+const THUMBNAIL_FOLDER: &str = "thumbnails";
+
+/// A thumbnail shows the picture a tenth of the way into a video, where a
+/// game is on screen more often than at the very start, and no later than
+/// this.
+const LATEST_STILL: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub struct LibraryFiles {
+    index: Arc<Mutex<Index>>,
+    pub thumbnails: Thumbnails,
+}
+
+impl LibraryFiles {
+    /// The library's files under the app's data folder.
+    pub fn in_folder(data_folder: &Path) -> Self {
+        Self {
+            index: Arc::new(Mutex::new(Index::open(&data_folder.join(INDEX_FILE)))),
+            thumbnails: Thumbnails::new(data_folder.join(THUMBNAIL_FOLDER)),
+        }
+    }
+
+    /// Files for a run with no data folder: nothing is kept past it.
+    pub fn in_memory() -> Self {
+        let folder = std::env::temp_dir().join(format!("recorder-app-{}", std::process::id()));
+        Self {
+            index: Arc::new(Mutex::new(Index::in_memory())),
+            thumbnails: Thumbnails::new(folder.join(THUMBNAIL_FOLDER)),
+        }
+    }
+
+    /// Works on the index. It is one SQLite connection, so one thread at a
+    /// time.
+    pub fn index<R>(&self, work: impl FnOnce(&mut Index) -> R) -> R {
+        // A panic elsewhere leaves the index usable: each call is one
+        // whole transaction.
+        work(&mut self.index.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// What [`thumbnail`] made of one item.
+pub struct Made {
+    /// What was read from the file. All empty for a file that cannot be
+    /// read, so that it is not tried again.
+    pub facts: Facts,
+    /// The thumbnail as GPUI draws it: BGRA bytes in an RGBA image. `None`
+    /// for a file no picture could be taken from.
+    pub picture: Option<RgbaImage>,
+}
+
+/// `item`'s facts and thumbnail, from the cache when both are there, else
+/// from the file itself, which fills the cache.
+pub fn thumbnail(item: &Item, files: &LibraryFiles) -> Made {
+    if let Some(facts) = item.facts
+        && let Ok(cached) = image::open(files.thumbnails.file(item))
+    {
+        return Made {
+            facts,
+            picture: Some(for_gpui(cached)),
+        };
+    }
+    let (facts, picture) = if item.kind.is_video() {
+        from_video(&item.path)
+    } else {
+        from_picture(&item.path)
+    };
+    if let Some(picture) = &picture
+        && let Err(e) = store(picture, item, &files.thumbnails)
+    {
+        log::warn!("could not cache a thumbnail: {e}");
+    }
+    files.index(|index| index.remember(item, facts));
+    Made {
+        facts,
+        picture: picture.map(for_gpui),
+    }
+}
+
+fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
+    let media = match recorder_media::open(file) {
+        Ok(media) => media,
+        Err(e) => {
+            log::debug!("no thumbnail for a video: {e}");
+            return (Facts::default(), None);
+        }
+    };
+    let read = media.facts();
+    let facts = Facts {
+        length: Some(read.length).filter(|length| !length.is_zero()),
+        picture: read
+            .picture
+            .as_ref()
+            .map(|picture| (picture.width, picture.height)),
+    };
+    let still = media
+        .still((read.length / 10).min(LATEST_STILL), THUMBNAIL_WIDTH)
+        .inspect_err(|e| log::debug!("no thumbnail for a video: {e}"))
+        .ok()
+        .and_then(|picture| {
+            let mut pixels = picture.bgra;
+            swap_red_and_blue(&mut pixels);
+            RgbaImage::from_raw(picture.width, picture.height, pixels)
+        });
+    (facts, still.map(DynamicImage::ImageRgba8))
+}
+
+fn from_picture(file: &Path) -> (Facts, Option<DynamicImage>) {
+    match image::open(file) {
+        Ok(picture) => {
+            let facts = Facts {
+                length: None,
+                picture: Some((picture.width(), picture.height())),
+            };
+            // As wide as a video's thumbnail, whatever its height.
+            let small = picture.thumbnail(THUMBNAIL_WIDTH, u32::MAX);
+            (facts, Some(small))
+        }
+        Err(e) => {
+            log::debug!("no thumbnail for a picture: {e}");
+            (Facts::default(), None)
+        }
+    }
+}
+
+fn store(picture: &DynamicImage, item: &Item, thumbnails: &Thumbnails) -> Result<(), String> {
+    let mut file = Cursor::new(Vec::new());
+    picture
+        .to_rgb8()
+        .write_with_encoder(JpegEncoder::new_with_quality(&mut file, 80))
+        .map_err(|e| e.to_string())?;
+    thumbnails
+        .store(item, file.get_ref())
+        .map_err(|e| e.to_string())
+}
+
+/// GPUI draws BGRA bytes, and takes them wrapped as an RGBA image.
+fn for_gpui(picture: DynamicImage) -> RgbaImage {
+    let mut picture = picture.into_rgba8();
+    swap_red_and_blue(&mut picture);
+    picture
+}
+
+fn swap_red_and_blue(pixels: &mut [u8]) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+}
