@@ -38,6 +38,9 @@ pub enum Notice {
     /// The game could not be captured directly, so the screen is recorded.
     /// `why` is the recorder process's reason, without a full stop.
     CaptureFallback { why: String },
+    /// No chosen app gives a picture, so the screen is recorded. `why` is
+    /// the built-in recorder's sentence.
+    AppsFallback { why: String },
     /// No picture comes out of the encoder, or no encoder would start.
     /// `why` is a sentence.
     EncoderFailed { why: String },
@@ -72,6 +75,7 @@ impl Notice {
             Self::CaptureFallback { why } => {
                 format!("The screen is recorded instead of the game itself: {why}.")
             }
+            Self::AppsFallback { why } => why.clone(),
             Self::EncoderFailed { why } => format!("Recording is not working. {why}"),
             Self::EncoderFallback => {
                 "The graphics card's encoder did not start, so the processor encodes the \
@@ -265,6 +269,7 @@ mod tests {
             Notice::CaptureFallback {
                 why: "the game cannot be opened".into(),
             },
+            Notice::AppsFallback { why: why() },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
             Notice::NoHdr,
@@ -293,6 +298,7 @@ mod tests {
             Notice::CaptureFallback {
                 why: "the game cannot be opened".into(),
             },
+            Notice::AppsFallback { why: why() },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
             Notice::NoHdr,
@@ -305,7 +311,7 @@ mod tests {
         .map(Notice::text)
         .collect();
 
-        assert_eq!(texts.len(), 10);
+        assert_eq!(texts.len(), 11);
         assert!(texts.iter().all(|text| text.ends_with('.')));
         assert_eq!(
             Notice::EncoderFailed { why: why() }.text(),

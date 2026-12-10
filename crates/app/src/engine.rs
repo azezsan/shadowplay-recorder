@@ -81,6 +81,7 @@ fn run(
     let mut others = told_file.map_or_else(OtherRecorders::default, OtherRecorders::load);
     let mut others_looked: Option<Instant> = None;
     let mut notice = None;
+    let mut capture_notice: Option<String> = None;
     loop {
         if setup_checked.is_none_or(|at| at.elapsed() >= SETUP_RECHECK_INTERVAL) {
             setup_checked = Some(Instant::now());
@@ -124,6 +125,10 @@ fn run(
         let seen = engine.take_seen_games();
         if !seen.is_empty() {
             let _ = events.send_blocking(AppEvent::GamesSeen(seen));
+        }
+        if engine.recorder().capture_notice() != capture_notice.as_deref() {
+            capture_notice = engine.recorder().capture_notice().map(str::to_string);
+            let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {

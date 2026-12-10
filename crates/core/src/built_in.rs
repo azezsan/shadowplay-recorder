@@ -31,6 +31,9 @@
 //!   recording is stopped cleanly. Under 10 GB the activity warns, at most
 //!   every 6 hours. The disk is looked at every 5 s while recording.
 //! - The PC is kept awake while a recording runs.
+//! - Each recorder process is told the chosen apps, and when it records
+//!   the screen in their place the activity warns and
+//!   [`BuiltInRecorder::capture_notice`] says why.
 //!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
@@ -50,6 +53,7 @@ use crate::recorder_process::protocol::{
 };
 use crate::recorder_process::{Notice, RecorderProcess, ShortRecording};
 use crate::retention::GIB;
+use crate::settings::Settings;
 use crate::test_recording::TestRecordingError;
 use crate::{mp4, notices, recorder_process};
 
@@ -308,6 +312,11 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// Why the recorder process gave the game capture up for the game in
     /// front, while it records the screen for that reason.
     capture_trouble: Option<String>,
+    /// The apps to record instead of the full screen. Each recorder
+    /// process is told when it is ready, as it is told the game.
+    apps: Vec<String>,
+    /// Why the screen is recorded in place of the chosen apps, while it is.
+    capture_notice: Option<String>,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -353,6 +362,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             start_trouble: None,
             on_processor: false,
             capture_trouble: None,
+            apps: Vec::new(),
+            capture_notice: None,
         }
     }
 
@@ -386,7 +397,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         if let Some(why) = &self.capture_trouble {
             holding.push(Notice::CaptureFallback { why: why.clone() });
         }
+        if let Some(why) = &self.capture_notice {
+            holding.push(Notice::AppsFallback { why: why.clone() });
+        }
         holding
+    }
+
+    /// Why the screen is recorded in place of the chosen apps, as a
+    /// sentence for the window. `None` while a chosen app is recorded, and
+    /// while none is chosen.
+    pub fn capture_notice(&self) -> Option<&str> {
+        self.capture_notice.as_deref()
     }
 
     /// Whether a recording could start now.
@@ -619,6 +640,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             wait.as_secs()
         );
         self.trouble = Some(format!("The recorder process {why}."));
+        // The next one says afresh what it records.
+        self.capture_notice = None;
     }
 
     /// Removes the files of starts that showed no picture.
@@ -645,6 +668,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     encoders,
                 };
                 self.tell_the_game();
+                // A new process records the full screen until told.
+                if !self.apps.is_empty() {
+                    self.tell_the_apps();
+                }
             }
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
@@ -705,8 +732,19 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 let from = match capture {
                     Capture::Game => "the game itself",
                     Capture::Screen => "the screen",
+                    Capture::App => "a chosen app",
                 };
-                log::info!("the picture comes from {from}: {reason}");
+                // The screen while apps are chosen is not what was asked for.
+                if capture == Capture::Screen && !self.apps.is_empty() {
+                    log::warn!("recording the screen instead of the chosen apps: {reason}");
+                    self.capture_notice = Some(format!(
+                        "The screen is recorded instead of the chosen apps: {}.",
+                        reason.trim_end_matches('.')
+                    ));
+                } else {
+                    log::info!("the picture comes from {from}: {reason}");
+                    self.capture_notice = None;
+                }
                 self.capture_trouble = gave_up.then(|| reason.trim_end_matches('.').to_string());
             }
             Notice::Event(Event::Stopped { .. } | Event::StopFailed { .. }) => {
@@ -747,6 +785,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             // A process that is gone says so itself.
             let _ = self.link.send(&Command::Follow {
                 game: Some(game.clone()),
+            });
+        }
+    }
+
+    /// Tells a recorder process that is ready which apps to record instead
+    /// of the full screen.
+    fn tell_the_apps(&mut self) {
+        if matches!(self.process, Process::Ready { .. }) {
+            // A process that is gone says so itself.
+            let _ = self.link.send(&Command::Apps {
+                apps: self.apps.clone(),
             });
         }
     }
@@ -1045,6 +1094,17 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         &[RecorderCheck::BuiltIn]
     }
 
+    fn apply_settings(&mut self, settings: &Settings) {
+        let apps = settings.apps_to_record();
+        if apps != self.apps {
+            self.apps = apps.to_vec();
+            if self.apps.is_empty() {
+                self.capture_notice = None;
+            }
+            self.tell_the_apps();
+        }
+    }
+
     fn follow(&mut self, game: &GameIdentity) {
         self.game = game.name.to_string();
         self.follows = Some(FollowedGame::of(game));
@@ -1283,7 +1343,7 @@ mod tests {
                         reason: "nothing is recording".into(),
                     },
                 }),
-                Command::Follow { .. } | Command::Shutdown => None,
+                Command::Follow { .. } | Command::Shutdown | Command::Apps { .. } => None,
                 Command::Rebuild if !wire.answers_rebuild => None,
                 Command::Rebuild => {
                     // As the recorder process does: the file is finished
@@ -1677,6 +1737,138 @@ mod tests {
             steam_app_id: None,
         });
         assert_eq!(f.sent(&follow("eldenring.exe")), 1);
+    }
+
+    fn apps_mode(apps: &[&str]) -> Settings {
+        Settings {
+            capture_mode: crate::settings::CaptureMode::Apps,
+            chosen_apps: apps.iter().map(|app| app.to_string()).collect(),
+            ..Settings::default()
+        }
+    }
+
+    fn apps(apps: &[&str]) -> Command {
+        Command::Apps {
+            apps: apps.iter().map(|app| app.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn each_recorder_process_is_told_the_chosen_apps() {
+        let mut f = Fixture::new();
+        let chosen = apps(&["notepad.exe", "Code.exe"]);
+
+        // Chosen before a recorder process was up.
+        f.recorder
+            .apply_settings(&apps_mode(&["notepad.exe", "Code.exe"]));
+        f.run(1);
+        assert_eq!(f.sent(&chosen), 1);
+
+        // The same settings again say nothing new.
+        f.recorder
+            .apply_settings(&apps_mode(&["notepad.exe", "Code.exe"]));
+        assert_eq!(f.sent(&chosen), 1);
+
+        // A new process knows nothing of them.
+        f.process_dies();
+        f.run(10);
+        assert_eq!(f.sent(&chosen), 2);
+
+        // A change with the process up is told at once.
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        assert_eq!(f.sent(&apps(&["notepad.exe"])), 1);
+    }
+
+    #[test]
+    fn full_screen_tells_the_recorder_process_of_no_apps() {
+        let mut f = Fixture::new();
+        f.run(1);
+        // Full screen from the start: a new process is told nothing.
+        assert_eq!(f.sent(&apps(&[])), 0);
+
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        // Back to the full screen, the apps staying chosen.
+        f.recorder.apply_settings(&Settings {
+            chosen_apps: vec!["notepad.exe".into()],
+            ..Settings::default()
+        });
+
+        assert_eq!(f.sent(&apps(&[])), 1);
+        // Apps mode with no app chosen is the full screen too.
+        f.recorder.apply_settings(&apps_mode(&[]));
+        assert_eq!(f.sent(&apps(&[])), 1);
+    }
+
+    #[test]
+    fn the_screen_in_place_of_the_chosen_apps_is_a_notice_saying_why() {
+        let mut f = Fixture::new();
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        f.run(1);
+        let capture = |capture, reason: &str| {
+            Notice::Event(Event::Capture {
+                capture,
+                reason: reason.into(),
+                gave_up: false,
+            })
+        };
+        assert_eq!(f.recorder.capture_notice(), None);
+
+        let why = "the chosen app gave no picture for two seconds (notepad.exe)";
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(capture(Capture::Screen, why));
+        f.run(1);
+        assert_eq!(
+            f.recorder.capture_notice(),
+            Some(
+                "The screen is recorded instead of the chosen apps: the chosen app gave no \
+                 picture for two seconds (notepad.exe)."
+            )
+        );
+        // The Status page is given the same sentence.
+        assert_eq!(notices(&f), [f.recorder.capture_notice().unwrap()]);
+
+        // The app has a picture again.
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(capture(Capture::App, "the chosen app in front is recorded"));
+        f.run(1);
+        assert_eq!(f.recorder.capture_notice(), None);
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn the_screen_is_no_notice_while_no_app_is_chosen() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(Notice::Event(Event::Capture {
+                capture: Capture::Screen,
+                reason: "the game is not in front".into(),
+                gave_up: false,
+            }));
+        f.run(1);
+        assert_eq!(f.recorder.capture_notice(), None);
+
+        // And a notice goes when the apps do.
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(Notice::Event(Event::Capture {
+                capture: Capture::Screen,
+                reason: "no chosen app is in front".into(),
+                gave_up: false,
+            }));
+        f.run(1);
+        assert!(f.recorder.capture_notice().is_some());
+        f.recorder.apply_settings(&Settings::default());
+        assert_eq!(f.recorder.capture_notice(), None);
     }
 
     #[test]

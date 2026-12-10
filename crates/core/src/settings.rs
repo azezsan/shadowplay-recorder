@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::game::GameIdentity;
+use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
 
 /// The longest stop delay the app honours.
@@ -24,6 +25,17 @@ pub enum RetentionRule {
     SizeCap,
     /// Let recordings use the whole disk except the free-space reserve.
     FillDisk,
+}
+
+/// What a recording is a picture of, for the built-in recorder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMode {
+    /// The game in front, or the main screen.
+    #[default]
+    FullScreen,
+    /// The chosen apps' windows. With none chosen it is the full screen.
+    Apps,
 }
 
 /// A game the app has seen, and whether it is recorded automatically.
@@ -66,6 +78,12 @@ pub struct Settings {
     /// The games seen so far, in the order they were first seen. A game not
     /// listed yet is recorded automatically.
     pub games: Vec<GameChoice>,
+
+    // Chosen apps (#86).
+    pub capture_mode: CaptureMode,
+    /// The chosen apps, by executable name, at most [`MOST_APPS`]. Kept
+    /// while the full screen is recorded, for switching back.
+    pub chosen_apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -81,6 +99,8 @@ impl Default for Settings {
             console_log: None,
             record_play_sessions: true,
             games: Vec::new(),
+            capture_mode: CaptureMode::FullScreen,
+            chosen_apps: Vec::new(),
         }
     }
 }
@@ -128,7 +148,18 @@ impl Settings {
         if blank(&self.console_log) {
             self.console_log = None;
         }
+        self.chosen_apps = distinct_apps(&self.chosen_apps);
+        self.chosen_apps.truncate(MOST_APPS);
         self
+    }
+
+    /// The apps to record instead of the full screen. None while the full
+    /// screen is what is recorded.
+    pub fn apps_to_record(&self) -> &[String] {
+        match self.capture_mode {
+            CaptureMode::FullScreen => &[],
+            CaptureMode::Apps => &self.chosen_apps,
+        }
     }
 
     /// ShadowPlay saves each game's recordings in a subfolder named after
@@ -367,6 +398,10 @@ impl Draft {
             // they are flipped, and games are listed as they are seen.
             record_play_sessions: saved.record_play_sessions,
             games: saved.games.clone(),
+            // Not part of the draft either: the Capture page saves these
+            // as they are changed.
+            capture_mode: saved.capture_mode,
+            chosen_apps: saved.chosen_apps.clone(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -378,6 +413,18 @@ impl Draft {
             Err(refusals)
         }
     }
+}
+
+/// The apps named in `apps`, each once. Windows does not tell `Code.exe`
+/// from `code.exe`, so neither does this.
+fn distinct_apps(apps: &[String]) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for app in apps.iter().map(|app| app.trim()) {
+        if !app.is_empty() && !distinct.iter().any(|had| had.eq_ignore_ascii_case(app)) {
+            distinct.push(app.to_string());
+        }
+    }
+    distinct
 }
 
 /// A typed size in GB the app can honour: a number, 1 or more.
@@ -483,6 +530,67 @@ mod tests {
         assert_eq!(settings.stop_delay_seconds, 3);
         assert!(!settings.record_play_sessions);
         assert!(!settings.records("mole.exe"));
+    }
+
+    #[test]
+    fn the_chosen_apps_are_recorded_only_in_apps_mode() {
+        let mut settings = Settings {
+            chosen_apps: vec!["notepad.exe".into()],
+            ..Settings::default()
+        };
+        assert_eq!(settings.apps_to_record(), [] as [String; 0]);
+
+        settings.capture_mode = CaptureMode::Apps;
+        assert_eq!(settings.apps_to_record(), ["notepad.exe"]);
+    }
+
+    #[test]
+    fn an_app_is_chosen_once_whatever_the_case_of_its_letters() {
+        let settings = Settings {
+            chosen_apps: vec![
+                "Code.exe".into(),
+                " code.EXE ".into(),
+                "".into(),
+                "notepad.exe".into(),
+            ],
+            ..Settings::default()
+        }
+        .normalized();
+
+        assert_eq!(settings.chosen_apps, ["Code.exe", "notepad.exe"]);
+    }
+
+    #[test]
+    fn saving_a_draft_keeps_what_the_capture_page_saved_since_it_was_made() {
+        let mut saved = Settings::default();
+        let draft = Draft {
+            stop_delay_seconds: "3".into(),
+            ..Draft::of(&saved)
+        };
+        saved.capture_mode = CaptureMode::Apps;
+        saved.chosen_apps = vec!["notepad.exe".into()];
+
+        let settings = draft.check(&saved, no_disk).unwrap();
+
+        assert_eq!(settings.stop_delay_seconds, 3);
+        assert_eq!(settings.apps_to_record(), ["notepad.exe"]);
+    }
+
+    #[test]
+    fn a_settings_file_with_too_many_apps_keeps_the_first_five() {
+        let file = tempfile::tempdir().unwrap().path().join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"captureMode":"apps","chosenApps":["a.exe","b.exe","c.exe","d.exe","e.exe","f.exe"]}"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load(&file);
+
+        assert_eq!(settings.capture_mode, CaptureMode::Apps);
+        assert_eq!(settings.chosen_apps.len(), 5);
+        assert_eq!(settings.chosen_apps.last().unwrap(), "e.exe");
     }
 
     #[test]
