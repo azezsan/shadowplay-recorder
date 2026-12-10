@@ -4,9 +4,9 @@
 //! [`AppEvent`]: the engine thread, the tray and a second launch all send
 //! into one channel, and [`start`] handles them in order on the main thread.
 //!
-//! The status lives in an entity that exists with or without a window.
-//! Pages observe it. Closing the window removes it, so nothing is drawn
-//! until it is shown again; the app keeps running.
+//! The status and the setup checklist live in entities that exist with or
+//! without a window. Pages observe them. Closing the window removes it, so
+//! nothing is drawn until it is shown again; the app keeps running.
 
 use std::path::PathBuf;
 
@@ -16,7 +16,9 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 use recorder_core::engine::Status;
+use recorder_core::setup::Check;
 
+use crate::pages::setup::Checklist;
 use crate::tray::Tray;
 use crate::window::{self, MainWindow};
 
@@ -25,6 +27,8 @@ use crate::window::{self, MainWindow};
 pub enum AppEvent {
     /// The engine's status changed.
     Status(Status),
+    /// The setup checklist was checked and differs from the last one sent.
+    Setup(Vec<Check>),
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
@@ -34,6 +38,7 @@ pub enum AppEvent {
 
 struct Shell {
     status: Entity<Status>,
+    checklist: Entity<Checklist>,
     window: WindowSlot,
     tray: Option<Tray>,
     recordings_folder: Option<PathBuf>,
@@ -59,8 +64,10 @@ pub fn start(
     cx: &mut App,
 ) {
     let status = cx.new(|_| status);
+    let checklist = cx.new(|_| None);
     cx.set_global(Shell {
         status,
+        checklist,
         window: WindowSlot::Closed,
         tray,
         recordings_folder,
@@ -97,6 +104,15 @@ fn handle(event: AppEvent, cx: &mut App) {
                     cx.notify();
                 });
         }
+        AppEvent::Setup(checks) => {
+            cx.global::<Shell>()
+                .checklist
+                .clone()
+                .update(cx, |current, cx| {
+                    *current = Some(checks);
+                    cx.notify();
+                });
+        }
         AppEvent::ShowWindow => show_window(cx),
         AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
             Some(folder) => cx.open_with_system(&folder),
@@ -124,7 +140,8 @@ pub fn show_window(cx: &mut App) {
 }
 
 fn open_window(cx: &mut App) {
-    let status = cx.global::<Shell>().status.clone();
+    let shell = cx.global::<Shell>();
+    let (status, checklist) = (shell.status.clone(), shell.checklist.clone());
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -138,7 +155,8 @@ fn open_window(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    let opening = gpui_kit::open_window(options, cx, |_, cx| MainWindow::new(status, cx));
+    let opening =
+        gpui_kit::open_window(options, cx, |_, cx| MainWindow::new(status, checklist, cx));
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -161,12 +179,13 @@ fn open_window(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use async_channel::Sender;
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, TestAppContext};
     use recorder_core::game::DEADLOCK;
     use recorder_core::session::Phase;
 
     use super::*;
+    use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
@@ -191,15 +210,45 @@ mod tests {
     }
 
     /// The text of the element `id` in the app's one window.
-    fn shown(id: &'static str, cx: &mut TestAppContext) -> String {
+    fn shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
+        let id = id.into();
+        try_shown(id.clone(), cx).unwrap_or_else(|| panic!("{id} shows no text"))
+    }
+
+    /// The text of the element `id`, or `None` if the window does not show it.
+    fn try_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> Option<String> {
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "the app should have one window open");
         cx.update_window(windows[0], |_, window, cx| {
             window.render_frame(cx);
-            window.find(id).value().map(str::to_string)
+            let element = window.try_find(id)?;
+            element.value().map(str::to_string)
         })
         .unwrap()
-        .unwrap_or_else(|| panic!("{id} shows no text"))
+    }
+
+    /// Clicks the tab named `page`.
+    fn open_page(page: &str, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let mut tabs = window.within(window::PAGES);
+            let tab = tabs.find_by_label(page);
+            let id = tab.path().last().unwrap().clone();
+            tabs.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn check(id: &'static str, ready: bool, title: &str) -> Check {
+        Check {
+            id,
+            ready,
+            title: title.into(),
+            help: (!ready).then(|| format!("How to fix {id}.")),
+            steps: Vec::new(),
+        }
     }
 
     fn close_window(cx: &mut TestAppContext) {
@@ -285,5 +334,85 @@ mod tests {
         send(&events, AppEvent::OpenRecordingsFolder, cx);
 
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_page_shows_the_checks_the_core_reports(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        open_page(setup::PAGE, cx);
+        assert_eq!(shown(SUMMARY, cx), "Checking the setup…");
+
+        // Whatever the core sends is shown: the window knows no check by name.
+        let console_log = Check {
+            steps: vec!["Open Steam.".into(), "Type -condebug.".into()],
+            ..check(
+                "console-log",
+                false,
+                "Deadlock is not writing its console log",
+            )
+        };
+        let checks = vec![
+            console_log,
+            check("recordings-folder", true, "The recordings folder is set"),
+            check("encoder", false, "No video encoder was found"),
+        ];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        assert_eq!(shown(SUMMARY, cx), "2 of 3 need attention");
+        assert_eq!(
+            shown(setup::title_id("console-log"), cx),
+            "Deadlock is not writing its console log"
+        );
+        assert_eq!(shown(setup::state_id("console-log"), cx), "Needs attention");
+        assert_eq!(
+            shown(setup::help_id("console-log"), cx),
+            "How to fix console-log."
+        );
+        assert_eq!(
+            shown(setup::step_id("console-log", 1), cx),
+            "1. Open Steam."
+        );
+        assert_eq!(
+            shown(setup::step_id("console-log", 2), cx),
+            "2. Type -condebug."
+        );
+        assert_eq!(
+            shown(setup::title_id("recordings-folder"), cx),
+            "The recordings folder is set"
+        );
+        assert_eq!(shown(setup::state_id("recordings-folder"), cx), "Ready");
+        assert_eq!(try_shown(setup::help_id("recordings-folder"), cx), None);
+        assert_eq!(
+            shown(setup::title_id("encoder"), cx),
+            "No video encoder was found"
+        );
+        assert_eq!(shown(setup::help_id("encoder"), cx), "How to fix encoder.");
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_page_follows_the_checks_until_all_are_ready(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        open_page(setup::PAGE, cx);
+        let folder = |ready| check("recordings-folder", ready, "The recordings folder");
+        send(&events, AppEvent::Setup(vec![folder(false)]), cx);
+        assert_eq!(shown(SUMMARY, cx), "1 of 1 needs attention");
+
+        send(&events, AppEvent::Setup(vec![folder(true)]), cx);
+
+        assert_eq!(shown(SUMMARY, cx), "Ready to record");
+        assert_eq!(shown(setup::state_id("recordings-folder"), cx), "Ready");
+        assert_eq!(try_shown(setup::help_id("recordings-folder"), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_is_current_when_the_window_opens_later(cx: &mut TestAppContext) {
+        let events = start_app(true, cx);
+        let checks = vec![check("recordings-folder", true, "The recordings folder")];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        send(&events, AppEvent::ShowWindow, cx);
+        open_page(setup::PAGE, cx);
+
+        assert_eq!(shown(SUMMARY, cx), "Ready to record");
     }
 }

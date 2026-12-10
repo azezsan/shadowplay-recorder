@@ -6,6 +6,8 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, Subscription, Window};
 use recorder_core::engine::Status;
 
+/// The page's name on its tab.
+pub const PAGE: &str = "Status";
 /// The element id of the phase's label.
 pub const PHASE: &str = "phase";
 /// The element id of the match id.
