@@ -28,6 +28,8 @@ pub enum AppEvent {
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
+    /// Play this video file on the player page.
+    PlayVideo(PathBuf),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
 }
@@ -105,6 +107,7 @@ fn handle(event: AppEvent, cx: &mut App) {
                 show_window(cx);
             }
         },
+        AppEvent::PlayVideo(video) => crate::pages::player::play(video, cx),
         AppEvent::Quit => cx.quit(),
     }
 }
@@ -159,7 +162,7 @@ fn open_window(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use async_channel::Sender;
     use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
@@ -175,7 +178,7 @@ mod tests {
 
     /// Starts the app as `main` does, without a tray or an engine thread.
     /// The returned sender stands in for both.
-    fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
+    pub(crate) fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
         let (events, received) = async_channel::unbounded();
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -185,13 +188,13 @@ mod tests {
         events
     }
 
-    fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
+    pub(crate) fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
         events.send_blocking(event).unwrap();
         cx.run_until_parked();
     }
 
     /// The text of the element `id` in the app's one window.
-    fn shown(id: &'static str, cx: &mut TestAppContext) -> String {
+    pub(crate) fn shown(id: &'static str, cx: &mut TestAppContext) -> String {
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "the app should have one window open");
         cx.update_window(windows[0], |_, window, cx| {
