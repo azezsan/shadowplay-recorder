@@ -12,7 +12,8 @@
   },
   "scripts": {
     "dev": "tauri dev",
-    "app:dev": "cargo run -p recorder-app",
+    "app:dev": "node scripts/ffmpeg.ts run cargo run -p recorder-app --",
+    "ffmpeg": "node scripts/ffmpeg.ts",
     "ui:dev": "vite",
     "ui:build": "vite build",
     "tauri": "tauri",

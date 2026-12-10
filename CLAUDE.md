@@ -12,6 +12,7 @@ What changes, and when:
 - **Recorder**: a built-in recorder replaces ShadowPlay, behind an interface and in a child process (`docs/adr/0004-built-in-recorder-only.md`). The overlay client, the overlay repair and `docs/apis/nvidia-overlay.md` stay until the rewrite replaces today's app, then go.
 - **Scope**: the Brief's "Deadlock only", "NVIDIA only" and "no database" stop being true for new code. A game without a detector is recorded per play session, and the library keeps a SQLite index beside the files (`docs/adr/0005-file-system-is-the-librarys-truth.md`).
 - **Licence**: the repo is GPL-3.0-or-later (`docs/adr/0002-gpl-licence.md`). A part that ships with the app gets a notice in `THIRD-PARTY-NOTICES.md`.
+- **Media**: `crates/media` is the only crate that talks to FFmpeg or to the sound device. FFmpeg is pinned and fetched by `scripts/ffmpeg.ts` (`docs/apis/ffmpeg.md`).
 
 Rules for rewrite code:
 
@@ -51,7 +52,8 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 - `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
 - `pnpm dev` runs the app with live reload.
-- `pnpm app:dev` runs the new app. Its activity is printed to the terminal.
+- `pnpm app:dev` runs the new app. Its activity is printed to the terminal. `pnpm app:dev --play <video>` plays a video file at start.
+- `pnpm ffmpeg` sets up the pinned FFmpeg. On macOS run it once before the first build; `pnpm check` and `pnpm app:dev` run it themselves.
 - `pnpm format` formats everything.
 - `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
@@ -63,6 +65,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 - The Tauri shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
 - The new app's tests drive it through its event channel with GPUI's test context and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
+- Media tests make their videos with FFmpeg when they run (`recorder_media::testing`). No video file is committed.
 - After changing a command, an event or a type that crosses to the UI, run `pnpm check` and commit the regenerated `src/lib/bindings.ts`.
 - Timings, NVIDIA command names and the recordable-map list are constants, not settings.
 - Use the words in `GLOSSARY.md`.
@@ -72,6 +75,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 One line per area. Details live in each module's own doc comment.
 
 - `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
+- `crates/media/` is `recorder-media`: a video file's facts, decoding, the player and its sound clock, sound output, and small test videos. Start at `crates/media/src/lib.rs`.
 - `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.

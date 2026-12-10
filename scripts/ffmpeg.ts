@@ -1,4 +1,6 @@
 // Puts the pinned FFmpeg where the Rust build looks for it: `pnpm ffmpeg`.
+// With `run`, it then runs a command that can find FFmpeg's libraries:
+// `node scripts/ffmpeg.ts run cargo run -p recorder-app`.
 //
 // `.cargo/config.toml` points `FFMPEG_DIR` at `.ffmpeg` in the repo root.
 // This script makes `.ffmpeg` a link to an FFmpeg with `include/`, `lib/`
@@ -45,6 +47,16 @@ export const WINDOWS_BUILD = {
 };
 
 const link = path.join(import.meta.dirname, "..", ".ffmpeg");
+
+/**
+ * The environment with FFmpeg's `bin` folder first on the path. Windows
+ * finds a program's DLLs there; nothing else needs it.
+ */
+export function withFfmpegOnPath(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  // Windows spells the variable `Path`; keep whichever is set.
+  const key = Object.keys(env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+  return { ...env, [key]: [path.join(link, "bin"), env[key]].filter(Boolean).join(path.delimiter) };
+}
 
 /** Whether `ffmpeg -version` output is from the pinned release line. */
 export function isPinnedVersion(versionOutput: string): boolean {
@@ -114,7 +126,8 @@ async function windowsFolder(): Promise<string> {
 
 function macFolder(): string {
   const brew = (args: string[]) => spawnSync("brew", args, { encoding: "utf8" });
-  if (brew(["--version"]).status !== 0) fail("Homebrew is needed to set up FFmpeg: https://brew.sh");
+  if (brew(["--version"]).status !== 0)
+    fail("Homebrew is needed to set up FFmpeg: https://brew.sh");
   if (brew(["list", "--versions", "ffmpeg"]).status !== 0) {
     console.log("installing FFmpeg with Homebrew");
     if (spawnSync("brew", ["install", "ffmpeg"], { stdio: "inherit" }).status !== 0) {
@@ -138,4 +151,10 @@ if (import.meta.main) {
   if (process.platform === "win32") pointLinkAt(await windowsFolder());
   else if (process.platform === "darwin") pointLinkAt(macFolder());
   else fail("FFmpeg setup is written for Windows and macOS only");
+
+  const [mode, command, ...args] = process.argv.slice(2);
+  if (mode === "run" && command) {
+    const ran = spawnSync(command, args, { stdio: "inherit", env: withFfmpegOnPath(process.env) });
+    process.exit(ran.status ?? 1);
+  }
 }
