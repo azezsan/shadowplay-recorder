@@ -24,6 +24,9 @@ use recorder_core::settings::{Draft, Field, Refusal, RetentionRule, Settings};
 
 use crate::settings::{SaveError, SettingsStore};
 
+/// Shown on the page's tab.
+pub const PAGE: &str = "Settings";
+
 // Element ids. A field's refusal is shown in the element `<field>-error`.
 pub const FOLDER: &str = "recordings-folder";
 pub const CHOOSE_FOLDER: &str = "choose-recordings-folder";
@@ -551,8 +554,14 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::engine::EngineRequest;
+    use crate::pages::activity::Report;
     use crate::settings::testing::FakeStartWithWindows;
     use crate::window::PAGES;
+    use recorder_core::report::ReportSource;
+
+    /// The settings page's place in the row of tabs, from 0. Change it when
+    /// a page is put before it in `MainWindow::new`.
+    const SETTINGS_TAB: usize = 3;
 
     /// The app with its window on the settings page, a settings file in a
     /// temp folder, and the far end of what the engine thread would hear.
@@ -588,7 +597,17 @@ mod tests {
             };
             cx.update(|cx| {
                 gpui_kit::init(cx);
-                app::start(Status::idle(), received, None, store, false, cx);
+                let report = Report::new(
+                    ReportSource {
+                        log_folder: dir.path().join("logs"),
+                        settings_file: path.clone(),
+                        app_version: "1.2.3".into(),
+                        system_version: "a test".into(),
+                        profile_folder: None,
+                    },
+                    None,
+                );
+                app::start(Status::idle(), received, None, store, report, false, cx);
             });
             cx.run_until_parked();
             let fixture = Self {
@@ -598,8 +617,9 @@ mod tests {
                 windows,
                 dir,
             };
-            // The settings page is the second tab.
-            fixture.in_window(cx, |window, cx| window.within(PAGES).click(1usize, cx));
+            fixture.in_window(cx, |window, cx| {
+                window.within(PAGES).click(SETTINGS_TAB, cx);
+            });
             fixture
         }
 

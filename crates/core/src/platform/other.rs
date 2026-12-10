@@ -20,6 +20,10 @@ pub fn windows_folder() -> Option<String> {
     None
 }
 
+pub fn system_version() -> String {
+    format!("{} (not Windows)", std::env::consts::OS)
+}
+
 pub fn steam_root() -> Option<PathBuf> {
     None
 }

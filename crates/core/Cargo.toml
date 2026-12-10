@@ -17,6 +17,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ureq = { version = "3", default-features = false }
+# Writes the report. Only the one compression a report uses.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

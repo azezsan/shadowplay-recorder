@@ -15,6 +15,7 @@ pub mod overlay_setup;
 pub mod platform;
 pub mod recognise;
 pub mod recorder;
+pub mod report;
 pub mod retention;
 pub mod session;
 pub mod settings;

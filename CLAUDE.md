@@ -51,7 +51,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 - `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
 - `pnpm dev` runs the app with live reload.
-- `pnpm app:dev` runs the new app. Its activity is printed to the terminal.
+- `pnpm app:dev` runs the new app. Its activity is also printed to the terminal.
 - `pnpm format` formats everything.
 - `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
@@ -71,8 +71,8 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 One line per area. Details live in each module's own doc comment.
 
-- `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
-- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
+- `crates/app/` is `recorder-app`, the new app: the engine thread, the activity's logger, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks, the activity's log file, the report. Start at `crates/core/src/lib.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.

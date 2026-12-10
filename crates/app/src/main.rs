@@ -14,6 +14,8 @@
 //! file, `<config>/recorder-app/settings.json`; saving in the window writes
 //! it and hands the new settings to the engine thread.
 //!
+//! The activity's logger (`activity`) sends into the same channel.
+//!
 //! Nothing here may call Windows directly: that belongs in the core's
 //! `platform` module. This crate must build and run on macOS, where the
 //! engine stays idle.
@@ -21,6 +23,7 @@
 // Prevents an extra console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
 mod engine;
 mod pages;
@@ -31,14 +34,13 @@ mod window;
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
-use std::time::SystemTime;
 
 use async_channel::Sender;
 use gpui_kit::QuitMode;
-use recorder_core::activity::log_line;
 use recorder_core::engine::Status;
 use recorder_core::game::DEADLOCK;
 use recorder_core::platform;
+use recorder_core::report::ReportSource;
 use recorder_core::settings::Settings;
 use recorder_core::setup::default_recordings_folder;
 use recorder_core::single_instance::{self, Claim};
@@ -47,42 +49,28 @@ use recorder_core::tray::starts_hidden;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
+use crate::pages::activity::Report;
 use crate::settings::SettingsStore;
 use crate::tray::TrayAction;
 
 /// The app's own folder name inside the OS data folders. The app's name is
 /// not chosen yet, so nothing else may depend on this.
 const DATA_FOLDER: &str = "recorder-app";
+/// The folder inside the app's own that holds the activity's log files.
+const LOG_FOLDER: &str = "logs";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
 const SETTINGS_FILE: &str = "settings.json";
 
-/// Writes the activity to the terminal the app was started from. The
-/// window's activity list and the log file come with their own page.
-struct TerminalLog;
-
-impl log::Log for TerminalLog {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info && metadata.target().starts_with("recorder_")
-    }
-
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            let level = record.level().as_str().to_lowercase();
-            let line = log_line(SystemTime::now(), &level, &record.args().to_string());
-            eprintln!("{line}");
-        }
-    }
-
-    fn flush(&self) {}
-}
-
 fn main() -> ExitCode {
-    if log::set_logger(&TerminalLog).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
     let (events, received) = async_channel::unbounded();
+    let activity = activity::install(events.clone());
+    let data_folder = dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER));
+    let log_folder = data_folder.map(|folder| folder.join(LOG_FOLDER));
+    if let Some(folder) = &log_folder {
+        activity.write_to(folder);
+    }
 
     // Before anything else starts, so a second launch only hands over.
     let _first_copy = match claim_single_instance(&events) {
@@ -97,6 +85,16 @@ fn main() -> ExitCode {
         .as_deref()
         .map(load_settings)
         .unwrap_or_default();
+    let report = Report::new(
+        ReportSource {
+            log_folder: log_folder.unwrap_or_default(),
+            settings_file: settings_path.clone().unwrap_or_default(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            system_version: platform::system_version(),
+            profile_folder: dirs::home_dir(),
+        },
+        dirs::desktop_dir(),
+    );
     let hidden = starts_hidden(std::env::args(), false, false);
 
     gpui_kit::application()
@@ -130,7 +128,7 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            app::start(status, received, tray, settings, hidden, cx);
+            app::start(status, received, tray, settings, report, hidden, cx);
         });
     ExitCode::SUCCESS
 }

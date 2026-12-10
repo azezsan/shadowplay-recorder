@@ -1,7 +1,8 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
-//! foreground, locating Steam, reading a disk's free space, running a
-//! command with administrator rights, and the command Windows runs at login.
+//! foreground, locating Steam, naming the Windows version, reading a disk's
+//! free space, running a command with administrator rights, and the command
+//! Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -42,6 +43,12 @@ pub fn app_files(path: &str) -> AppFiles {
 /// Where Windows is installed, such as `C:\Windows`.
 pub fn windows_folder() -> Option<String> {
     imp::windows_folder()
+}
+
+/// The Windows version in words, such as
+/// `Windows 11 Professional 24H2 (build 26100.2314)`, for the report.
+pub fn system_version() -> String {
+    imp::system_version()
 }
 
 /// Where Steam is installed.
