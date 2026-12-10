@@ -15,7 +15,9 @@ use recorder_core::engine::Status;
 
 use crate::library::LibraryFiles;
 use crate::pages::activity::{self, ActivityPage, Report};
+use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
+use crate::pages::hotkeys::{self, HotkeysPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
@@ -73,6 +75,7 @@ impl MainWindow {
         cx: &mut App,
     ) -> Entity<Self> {
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
+        let capture_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         // Every page, in the order of the sidebar. A new page is one line
         // here.
@@ -96,9 +99,19 @@ impl MainWindow {
             Page::new(
                 settings::PAGE,
                 IconName::Settings,
-                cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
+                cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
             ),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
+            Page::new(
+                capture::PAGE,
+                IconName::Monitor,
+                cx.new(|cx| CapturePage::new(capture_settings, cx)),
+            ),
+            Page::new(
+                hotkeys::PAGE,
+                IconName::Keyboard,
+                cx.new(|cx| HotkeysPage::new(settings, window, cx)),
+            ),
         ];
         // A video asked for before the window opened is taken by the
         // player as it is made.

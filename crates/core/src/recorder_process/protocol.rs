@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::game::GameIdentity;
+use crate::sound::SoundSettings;
 
 /// What the app asks of the recorder process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,7 +34,38 @@ pub enum Command {
     Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+
+    // Recovery (#84).
+    /// Build the capture again: stop what records, finishing its file, then
+    /// let go of every encoder and writer so the next recording gets new
+    /// ones. A recording that was stopped for it is answered by
+    /// [`Event::Stopped`] or [`Event::StopFailed`] first; the rebuild itself
+    /// by [`Event::Rebuilt`] or [`Event::RebuildFailed`].
+    Rebuild,
+
+    /// The chosen apps: the apps to record instead of the full screen, by
+    /// executable name, at most [`MOST_APPS`]. None means the full screen.
+    /// The recorder process watches which of them is open and in front by
+    /// itself. Not answered; each change of capture is told with
+    /// [`Event::Capture`].
+    Apps { apps: Vec<String> },
+    // Hotkeys (#80).
+    /// Pause the recording, or let it go on, in the same file. Answered by
+    /// [`Event::Paused`] or [`Event::PauseFailed`].
+    Pause { paused: bool },
+
+    /// The sound rows to record from now on, and the game whose sound the
+    /// Game row records, by its executable name. Not answered. Levels and
+    /// mutes take effect at once, in a recording that is running too; the
+    /// number of sound tracks and their names are set when one starts.
+    Sound {
+        sound: SoundSettings,
+        game: Option<String>,
+    },
 }
+
+/// How many apps can be chosen to record instead of the full screen.
+pub const MOST_APPS: usize = 5;
 
 /// The game the recorder process is to capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +135,34 @@ pub enum Event {
         capture: Capture,
         /// A sentence for the activity, such as "the game cannot be opened".
         reason: String,
+        /// The screen is recorded because the game capture was given up
+        /// for this game, which is worth a notice (#84). Left out of the
+        /// message when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gave_up: bool,
+    },
+
+    // Recovery (#84).
+    /// The capture was built again and the next start gets new encoders.
+    Rebuilt,
+    /// The capture could not be built again. The process goes on as it
+    /// was; the app replaces it.
+    RebuildFailed {
+        reason: String,
+    },
+    /// The engine lost its graphics device: the driver was restarted or
+    /// replaced, or the card went away. Said once per loss, at any moment.
+    /// The app replaces the process once the driver has had time to settle.
+    DeviceLost,
+
+    // Hotkeys (#80).
+    /// The recording is paused now, or goes on.
+    Paused {
+        paused: bool,
+    },
+    /// The recording could not be paused or resumed; it is as it was.
+    PauseFailed {
+        reason: String,
     },
 }
 
@@ -114,6 +174,9 @@ pub enum Capture {
     Game,
     /// The main screen.
     Screen,
+
+    /// The window of a chosen app.
+    App,
 }
 
 /// Which engine a recorder process runs.
@@ -200,11 +263,44 @@ mod tests {
         let event = Event::Capture {
             capture: Capture::Screen,
             reason: "the game cannot be opened".into(),
+            gave_up: false,
         };
+        let gave_up =
+            "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"black\",\"gave_up\":true}";
+        assert_eq!(
+            decode::<Event>(gave_up),
+            Some(Event::Capture {
+                capture: Capture::Screen,
+                reason: "black".into(),
+                gave_up: true,
+            })
+        );
 
         assert_eq!(
             encode(&event),
             "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"the game cannot be opened\"}\n"
+        );
+    }
+
+    #[test]
+    fn the_chosen_apps_are_named_by_their_exes() {
+        let apps = Command::Apps {
+            apps: vec!["notepad.exe".into(), "Code.exe".into()],
+        };
+
+        assert_eq!(
+            encode(&apps),
+            "{\"command\":\"apps\",\"apps\":[\"notepad.exe\",\"Code.exe\"]}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&apps)), Some(apps));
+        assert_eq!(
+            encode(&Event::Capture {
+                capture: Capture::App,
+                reason: "the chosen app in front is recorded".into(),
+                gave_up: false,
+            }),
+            "{\"event\":\"capture\",\"capture\":\"app\",\
+             \"reason\":\"the chosen app in front is recorded\"}\n"
         );
     }
 
@@ -244,6 +340,19 @@ mod tests {
     }
 
     #[test]
+    fn the_recovery_messages_name_themselves() {
+        assert_eq!(encode(&Command::Rebuild), "{\"command\":\"rebuild\"}\n");
+        assert_eq!(encode(&Event::Rebuilt), "{\"event\":\"rebuilt\"}\n");
+        assert_eq!(encode(&Event::DeviceLost), "{\"event\":\"device_lost\"}\n");
+        assert_eq!(
+            decode::<Event>("{\"event\":\"rebuild_failed\",\"reason\":\"busy\"}"),
+            Some(Event::RebuildFailed {
+                reason: "busy".into()
+            })
+        );
+    }
+
+    #[test]
     fn a_line_that_is_no_message_is_skipped() {
         assert_eq!(decode::<Event>("info: loaded module win-capture\r\n"), None);
         assert_eq!(decode::<Event>("{\"event\":\"unheard_of\"}"), None);
@@ -255,5 +364,30 @@ mod tests {
 
         assert_eq!(video.frames_per_second, 60);
         assert_eq!(video.bitrate_kbps, 16_000);
+    }
+    #[test]
+    fn the_sound_rows_travel_with_the_game_they_are_for() {
+        let sound = Command::Sound {
+            sound: SoundSettings::default(),
+            game: Some("deadlock.exe".into()),
+        };
+
+        let line = encode(&sound);
+
+        assert!(line.starts_with("{\"command\":\"sound\",\"sound\":{\"rows\":["));
+        assert!(line.ends_with(",\"game\":\"deadlock.exe\"}\n"));
+        assert_eq!(decode::<Command>(&line), Some(sound));
+    }
+
+    #[test]
+    fn a_pause_says_which_way_and_is_answered_the_same_way() {
+        assert_eq!(
+            encode(&Command::Pause { paused: true }),
+            "{\"command\":\"pause\",\"paused\":true}\n"
+        );
+        assert_eq!(
+            encode(&Event::Paused { paused: false }),
+            "{\"event\":\"paused\",\"paused\":false}\n"
+        );
     }
 }

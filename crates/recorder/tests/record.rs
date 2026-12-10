@@ -54,6 +54,10 @@ fn three_seconds_of_the_screen_become_a_normal_mp4() {
     assert_eq!(facts.video_tracks, 1);
     assert!(facts.width > 0 && facts.height > 0);
     assert!(!facts.fragmented, "a clean stop leaves a normal MP4");
+    assert_eq!(
+        facts.audio_tracks, 5,
+        "the full mix and a track for each of the four standard sound rows"
+    );
     let seconds = facts.duration.expect("a normal MP4 states its length");
     assert!(
         (Duration::from_secs(2)..Duration::from_secs(6)).contains(&seconds),
@@ -127,6 +131,7 @@ fn a_followed_game_that_is_not_in_front_is_recorded_from_the_screen() {
         Some(Notice::Event(Event::Capture {
             capture: Capture::Screen,
             reason: "the game is not in front".into(),
+            gave_up: false,
         }))
     );
 }

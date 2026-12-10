@@ -45,6 +45,12 @@ pub enum AppEvent {
     GamesSeen(Vec<recorder_core::game::GameIdentity>),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
+    /// The notice for the Status page changed: the most important thing
+    /// wrong with recording, or nothing.
+    Notice(Option<recorder_core::notices::Notice>),
+    /// The capture notice changed: why the screen is recorded in place of
+    /// the chosen apps, or `None` when it no longer is.
+    CaptureNotice(Option<String>),
 }
 
 struct Shell {
@@ -172,6 +178,10 @@ fn handle(event: AppEvent, cx: &mut App) {
                 });
         }
         AppEvent::Quit => cx.quit(),
+        AppEvent::Notice(notice) => crate::pages::status::ShownNotice::set(notice, cx),
+        AppEvent::CaptureNotice(notice) => {
+            cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
     }
 }
 
@@ -259,7 +269,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::setup::{self, SUMMARY};
-    use crate::pages::status::{self, MATCH_ID, NO_MATCH, PHASE};
+    use crate::pages::status::{self, MATCH_ID, NO_MATCH, NOTICE, PHASE};
     use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
     use crate::pages::{games, library, settings};
 
@@ -428,6 +438,45 @@ pub(crate) mod tests {
 
         assert_eq!(shown(PHASE, cx), "Deadlock is running");
         assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
+    }
+
+    #[gpui_kit::test]
+    fn the_status_page_shows_the_notice_while_something_is_wrong(cx: &mut TestAppContext) {
+        use recorder_core::notices::Notice;
+        let events = start_app(false, cx);
+        open_page(status::PAGE, cx);
+        assert_eq!(try_shown(NOTICE, cx), None, "nothing is wrong yet");
+
+        let fallback = AppEvent::Notice(Some(Notice::EncoderFallback));
+        send(&events, fallback, cx);
+        assert_eq!(shown(NOTICE, cx), Notice::EncoderFallback.text());
+
+        let down = Notice::RecorderDown {
+            why: "The recorder process stopped by itself.".into(),
+        };
+        send(&events, AppEvent::Notice(Some(down)), cx);
+        assert_eq!(
+            shown(NOTICE, cx),
+            "Nothing can be recorded right now. The recorder process stopped by itself."
+        );
+
+        send(&events, AppEvent::Notice(None), cx);
+        assert_eq!(try_shown(NOTICE, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_from_before_the_window_opened_is_shown_in_it(cx: &mut TestAppContext) {
+        use recorder_core::notices::Notice;
+        let events = start_app(true, cx);
+        let other = Notice::OtherRecorder {
+            name: "Medal".into(),
+        };
+        send(&events, AppEvent::Notice(Some(other.clone())), cx);
+
+        send(&events, AppEvent::ShowWindow, cx);
+        open_page(status::PAGE, cx);
+
+        assert_eq!(shown(NOTICE, cx), other.text());
     }
 
     #[gpui_kit::test]

@@ -11,7 +11,8 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui_kit::Context;
-use recorder_core::game::{DEADLOCK, GameIdentity};
+use recorder_core::game::GameIdentity;
+use recorder_core::hotkeys::Hotkeys;
 use recorder_core::settings::{Draft, Refusal, Settings};
 use recorder_core::start_with_windows::StartWithWindows;
 
@@ -49,11 +50,28 @@ impl SettingsStore {
     /// Saves what the window holds. On a refusal or a failed write nothing
     /// changes: not the file, not the engine, not `saved`.
     pub fn save(&mut self, draft: &Draft, cx: &mut Context<Self>) -> Result<(), SaveError> {
-        let mut settings = draft
+        let settings = draft
             .check(&self.saved, self.disk_total)
             .map_err(SaveError::Refused)?;
-        // ShadowPlay saves each game's recordings in a folder of its own.
-        settings.use_game_subfolder(&DEADLOCK);
+        self.keep(settings, cx)
+    }
+
+    /// Saves changed hotkeys, leaving every other setting as it is saved.
+    /// The Hotkeys page checks a key before it gets here.
+    pub fn save_hotkeys(
+        &mut self,
+        hotkeys: Hotkeys,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveError> {
+        let settings = Settings {
+            hotkeys,
+            ..self.saved.clone()
+        };
+        self.keep(settings, cx)
+    }
+
+    /// Writes `settings` to the file and takes them into use.
+    fn keep(&mut self, settings: Settings, cx: &mut Context<Self>) -> Result<(), SaveError> {
         let path = self.path.as_deref().ok_or_else(|| {
             SaveError::Failed("The app has no folder to keep its settings in.".into())
         })?;

@@ -10,9 +10,12 @@
 //!   Windows only, and is the one place the bindings are used.
 //! - `stand_in` records nothing. It is the engine everywhere else.
 //! - `choice` holds the rules for which capture gives the picture, the
-//!   game capture or the screen, and `black` tells a black picture.
+//!   game capture, a chosen app's window or the screen, and `black` tells
+//!   a black picture.
 //! - `encoder` holds the rules for choosing and setting up a video encoder.
 //! - `obs_runtime` pins the OBS build that ships with the app.
+//! - `sound` holds the rules for recording sound: which capture feeds
+//!   which sound row and track, and what stands in for one that fails.
 //!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
@@ -21,9 +24,12 @@
 pub mod black;
 #[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
+mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+pub mod sound;
 pub mod stand_in;
 
 use std::io::{BufRead, Write};
@@ -35,6 +41,7 @@ use std::time::{Duration, Instant};
 use recorder_core::recorder_process::protocol::{
     self, Command, EngineKind, Event, FollowedGame, VideoSettings,
 };
+use recorder_core::sound::SoundSettings;
 
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
@@ -63,6 +70,36 @@ pub trait Engine {
     /// Returns what it has to tell the app.
     fn tick(&mut self) -> Vec<Event> {
         Vec::new()
+    }
+
+    /// The sound rows to record from now on, and the executable name of
+    /// the game the Game row is for. Levels and mutes apply at once. An
+    /// engine that records no sound has nothing to do.
+    fn sound(&mut self, _sound: SoundSettings, _game: Option<String>) {}
+
+    // Recovery (#84).
+    /// Builds the capture again: lets go of every encoder and file writer,
+    /// so the next recording gets new ones. Only called while nothing
+    /// records.
+    fn rebuild(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    /// Whether the graphics device was lost since this was last asked.
+    fn device_lost(&mut self) -> bool {
+        false
+    }
+
+    // Chosen apps (#86).
+    /// The apps to record instead of the full screen from now on, by exe
+    /// name. None means the full screen. An engine that only captures the
+    /// screen has nothing to do.
+    fn choose_apps(&mut self, _apps: Vec<String>) {}
+
+    // Hotkeys (#80).
+    /// Pauses the recording in progress, or lets it go on, in the same
+    /// file. Returns once that is so.
+    fn pause(&mut self, _paused: bool) -> Result<(), String> {
+        Err("this engine cannot pause a recording".into())
     }
 }
 
@@ -195,6 +232,37 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Shutdown => break,
+            // Recovery (#84).
+            Command::Rebuild => {
+                if let Some(file) = recording.take() {
+                    say(match engine.stop() {
+                        Ok(()) => Event::Stopped { file },
+                        Err(reason) => Event::StopFailed { reason },
+                    });
+                }
+                say(match engine.rebuild() {
+                    Ok(()) => Event::Rebuilt,
+                    Err(reason) => Event::RebuildFailed { reason },
+                });
+            }
+            Command::Apps { apps } => engine.choose_apps(apps),
+            // Hotkeys (#80).
+            Command::Pause { paused } => say(match &recording {
+                None => Event::PauseFailed {
+                    reason: "nothing is recording".into(),
+                },
+                Some(_) => match engine.pause(paused) {
+                    Ok(()) => Event::Paused { paused },
+                    Err(reason) => Event::PauseFailed { reason },
+                },
+            }),
+
+            Command::Sound { sound, game } => engine.sound(sound, game),
+        }
+        // Looked at after every command; the app asks for progress often
+        // enough that a loss is told within seconds.
+        if engine.device_lost() {
+            say(Event::DeviceLost);
         }
     }
     if recording.is_some()
@@ -242,6 +310,9 @@ mod tests {
         tells: VecDeque<Event>,
         /// What it says of the recording's frames, one answer a question.
         frames: Vec<Option<u64>>,
+        fails_to_rebuild: bool,
+        /// The graphics device was lost and nobody asked yet.
+        lost_its_device: bool,
     }
 
     impl Engine for FakeEngine {
@@ -289,6 +360,36 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
+            let muted = sound.rows.iter().filter(|row| row.muted).count();
+            self.asked
+                .borrow_mut()
+                .push(format!("sound for {game:?}, {muted} muted"));
+        }
+
+        fn rebuild(&mut self) -> Result<(), String> {
+            self.asked.borrow_mut().push("rebuild".into());
+            match self.fails_to_rebuild {
+                true => Err("the video would not reset".into()),
+                false => Ok(()),
+            }
+        }
+
+        fn device_lost(&mut self) -> bool {
+            std::mem::take(&mut self.lost_its_device)
+        }
+
+        fn choose_apps(&mut self, apps: Vec<String>) {
+            self.asked
+                .borrow_mut()
+                .push(format!("choose {}", apps.join(", ")));
+        }
+
+        fn pause(&mut self, paused: bool) -> Result<(), String> {
+            self.asked.borrow_mut().push(format!("pause {paused}"));
+            Ok(())
         }
     }
 
@@ -375,6 +476,77 @@ mod tests {
             })
             .collect();
         assert_eq!(frames, [Some(0), Some(0), Some(61), None, Some(0)]);
+    }
+
+    #[test]
+    fn a_rebuild_finishes_the_recording_first_and_the_next_start_works() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[start("a.mp4"), Command::Rebuild, start("b.mp4")]);
+
+        assert_eq!(
+            events[2..],
+            [
+                Event::Stopped {
+                    file: "a.mp4".into()
+                },
+                Event::Rebuilt,
+                Event::Started {
+                    file: "b.mp4".into(),
+                    encoder: "obs_nvenc_h264_tex".into(),
+                    hardware: true,
+                },
+            ]
+        );
+        assert_eq!(
+            asked.borrow()[..3],
+            ["start a.mp4 at 60", "stop", "rebuild"]
+        );
+    }
+
+    #[test]
+    fn a_rebuild_with_nothing_recording_only_rebuilds() {
+        let events = served(FakeEngine::default(), &[Command::Rebuild]);
+
+        assert_eq!(events[1..], [Event::Rebuilt]);
+    }
+
+    #[test]
+    fn a_rebuild_that_fails_says_why() {
+        let engine = FakeEngine {
+            fails_to_rebuild: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Rebuild]);
+
+        assert_eq!(
+            events[1..],
+            [Event::RebuildFailed {
+                reason: "the video would not reset".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn a_lost_graphics_device_is_told_once() {
+        let engine = FakeEngine {
+            lost_its_device: true,
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(engine, &[ask.clone(), ask]);
+
+        assert_eq!(
+            events[1..],
+            [
+                Event::Progress { frames: Some(0) },
+                Event::DeviceLost,
+                Event::Progress { frames: Some(0) },
+            ]
+        );
     }
 
     #[test]
@@ -495,10 +667,26 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_is_told_the_chosen_apps() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let apps = |apps: &[&str]| Command::Apps {
+            apps: apps.iter().map(|app| app.to_string()).collect(),
+        };
+
+        let events = served(engine, &[apps(&["notepad.exe", "Code.exe"]), apps(&[])]);
+
+        assert_eq!(*asked.borrow(), ["choose notepad.exe, Code.exe", "choose "]);
+        // Not answered.
+        assert_eq!(events, [ready()]);
+    }
+
+    #[test]
     fn what_the_engine_has_to_tell_is_said_between_commands() {
         let capture = |reason: &str| Event::Capture {
             capture: protocol::Capture::Screen,
             reason: reason.into(),
+            gave_up: false,
         };
         let engine = FakeEngine {
             tells: [
@@ -519,5 +707,66 @@ mod tests {
                 capture("no game is followed")
             ]
         );
+    }
+    #[test]
+    fn a_recording_is_paused_and_resumed_and_nothing_else_is() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let pause = |paused| Command::Pause { paused };
+
+        let events = served(
+            engine,
+            &[
+                pause(true),
+                start("a.mp4"),
+                pause(true),
+                pause(false),
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            events[1],
+            Event::PauseFailed {
+                reason: "nothing is recording".into()
+            }
+        );
+        assert_eq!(events[3], Event::Paused { paused: true });
+        assert_eq!(events[4], Event::Paused { paused: false });
+        assert_eq!(
+            *asked.borrow(),
+            ["start a.mp4 at 60", "pause true", "pause false", "stop"]
+        );
+    }
+
+    #[test]
+    fn the_engine_is_given_the_sound_rows_while_it_records() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let mut sound = SoundSettings::default();
+        sound.rows[1].muted = true;
+
+        let events = served(
+            engine,
+            &[
+                start("a.mp4"),
+                Command::Sound {
+                    sound,
+                    game: Some("deadlock.exe".into()),
+                },
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "start a.mp4 at 60",
+                "sound for Some(\"deadlock.exe\"), 1 muted",
+                "stop"
+            ]
+        );
+        // Not answered, and the recording went on.
+        assert_eq!(events.len(), 3);
     }
 }

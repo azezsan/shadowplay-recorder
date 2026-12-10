@@ -3,18 +3,20 @@
 //! what it relies on.
 //!
 //! The engine is set up once, when the process starts: the main screen, a
-//! game capture, the PC's sound and the default microphone in one scene.
-//! Each recording writes that scene into a file with the first video
-//! encoder that starts, in the order `encoder` gives.
+//! game capture and an app capture in one scene, which the sound captures
+//! join and leave as `capture_sound` decides. Each recording writes that
+//! scene into a file with the first video encoder that starts, in the order
+//! `encoder` gives, and with one sound track for the full mix and one for
+//! each sound row that has its own.
 //!
-//! The scene's picture is the screen's or the game capture's, never both.
-//! `choice` decides which; [`Picture`] only tells it what Windows and OBS
-//! say and shows or hides what it asks for, a few times a second.
+//! The scene's picture is the screen's, the game capture's or, while apps
+//! are chosen, the app capture's: one at a time. `choice` decides which;
+//! [`Picture`] only tells it what Windows and OBS say and shows or hides
+//! what it asks for, a few times a second.
 //!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
 
-use std::any::Any;
 use std::ffi::c_void;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -24,7 +26,8 @@ use std::time::{Duration, Instant};
 use libobs_simple::sources::windows::monitor_capture::MonitorCaptureSource;
 use libobs_simple::sources::windows::{
     GameCaptureSource, GameCaptureSourceBuilder, MonitorCaptureSourceBuilder,
-    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowPriority,
+    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowCaptureMethod,
+    ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
 };
 use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
@@ -38,27 +41,26 @@ use libobs_wrapper::enums::{ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout};
 use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::{ObsSceneItemRef, ObsSceneRef, SceneItemTrait};
 use libobs_wrapper::settings::PropertyValue;
-use libobs_wrapper::sources::ObsSourceBuilder;
+use libobs_wrapper::sources::{ObsSourceBuilder, ObsSourceTrait};
+use libobs_wrapper::sys::MAX_AUDIO_MIXES;
 use libobs_wrapper::utils::{ObsError, ObsPath, StartupInfo};
 use libobs_wrapper::{run_with_obs, sys};
 use recorder_core::platform;
 use recorder_core::recorder_process::protocol::{EngineKind, Event, FollowedGame, VideoSettings};
+use recorder_core::sound::SoundSettings;
 
 use crate::black;
+use crate::capture_sound::SoundSources;
 use crate::choice::{
-    Chooser, Front, Look, OVERLAY_PROCESSES, ScreenMethod, Seen, Target, Wanted, has_wrapper,
+    AppWindow, Chooser, Front, Look, OVERLAY_PROCESSES, ScreenMethod, Seen, Target, Wanted,
+    has_wrapper, reason, window_id,
 };
 use crate::encoder::{self, Value};
 use crate::{Engine, Started};
 
 /// OBS's writer for the hybrid MP4.
 const OUTPUT: &str = "mp4_output";
-/// OBS's sources for what the PC plays and for a microphone, and the device
-/// name that means "whichever Windows has as its default".
-const PC_SOUND: &str = "wasapi_output_capture";
-const MICROPHONE: &str = "wasapi_input_capture";
-const DEFAULT_DEVICE: &str = "default";
-/// The sound's bitrate, in kilobits a second.
+/// The bitrate of each sound track, in kilobits a second.
 const SOUND_KBPS: i64 = 192;
 /// How long a stopping recording may take to finish its file.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
@@ -71,19 +73,32 @@ const LOOKS_WITHOUT_A_FRAME: u8 = 3;
 pub struct Obs {
     context: ObsContext,
     frames_per_second: u32,
-    /// The scene and its sound. Held so they live as long as the engine.
-    _scene: Vec<Box<dyn Any>>,
+    /// The scene every recording is of.
+    scene: ObsSceneRef,
     picture: Picture,
+    /// The sound captures in the scene.
+    sound: SoundSources,
     /// One per video encoder tried so far. OBS keeps an output for as long
     /// as the engine runs, so each is built once and used again.
     pipelines: Vec<Pipeline>,
     /// The index in `pipelines` of the one recording now.
     recording: Option<usize>,
+    /// How many times the capture was built again. It goes into the names
+    /// of the encoders and writers, so a rebuild's are new ones.
+    rebuilds: u32,
 }
+
+/// Set when OBS says its graphics device went away, until the app is told.
+static DEVICE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What OBS's Direct3D code logs when the device was removed or reset
+/// (`gs_device::RebuildDevice`, `docs/apis/libobs.md`).
+const DEVICE_LOST_LINE: &str = "Device Remove/Reset";
 
 /// A video encoder wired to a file writer.
 struct Pipeline {
     kind: EncoderTypeInfo,
+    /// The kind of encoder its sound tracks are made with.
+    sound_kind: EncoderTypeInfo,
     encoder: std::sync::Arc<ObsVideoEncoder>,
     output: ObsOutputRef,
     /// Set when it would not start. It is left out until the process is
@@ -98,6 +113,9 @@ struct EngineLog;
 
 impl ObsLogger for EngineLog {
     fn log(&mut self, level: ObsLogLevel, message: String) {
+        if message.contains(DEVICE_LOST_LINE) {
+            DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         match level {
             ObsLogLevel::Error => log::error!("obs: {message}"),
             ObsLogLevel::Warning => log::warn!("obs: {message}"),
@@ -128,16 +146,10 @@ impl Obs {
         let mut scene = context
             .scene("recording", Some(0))
             .map_err(explain("no scene"))?;
-        let mut held: Vec<Box<dyn Any>> = Vec::new();
         let mut picture = Picture::new(&context, &mut scene)?;
-        for (kind, name) in [(PC_SOUND, "PC sound"), (MICROPHONE, "Microphone")] {
-            // A PC with no speakers or no microphone still records.
-            match sound(&context, &mut scene, kind, name) {
-                Ok(item) => held.push(item),
-                Err(e) => log::warn!("recording without {name}: {e}"),
-            }
-        }
-        held.push(Box::new(scene));
+        // The sound captures come with the first tick, and follow the
+        // sound rows once the app has sent them.
+        let sound = SoundSources::new(&context);
         // Once now, so the first recording does not begin on the method the
         // screen capture is made with.
         picture.tick();
@@ -145,10 +157,12 @@ impl Obs {
         Ok(Self {
             context,
             frames_per_second: video.frames_per_second,
-            _scene: held,
+            scene,
             picture,
+            sound,
             pipelines: Vec::new(),
             recording: None,
+            rebuilds: 0,
         })
     }
 
@@ -172,24 +186,33 @@ impl Obs {
             .ok_or(ObsError::NoAvailableEncoders)?;
         let mut sound_settings = sound_kind.default_settings_mut()?;
         sound_settings.set_int("bitrate", SOUND_KBPS)?;
+        // A stand-in for track 1, so the output is whole. Each start
+        // replaces it with the tracks of that recording.
         let sound_encoder = self.context.create_audio_encoder_for_mix(
             sound_kind,
-            format!("sound for {}", kind.id()),
+            format!("sound for {} #{}", kind.id(), self.rebuilds),
             Some(sound_settings),
             AudioMixIndex::new(0)?,
         )?;
-        let encoder =
-            self.context
-                .create_video_encoder(kind, format!("video with {}", kind.id()), None)?;
+        let encoder = self.context.create_video_encoder(
+            kind,
+            format!("video with {} #{}", kind.id(), self.rebuilds),
+            None,
+        )?;
         let output = self
             .context
-            .output_pipeline(&output_kind, format!("file with {}", kind.id()), None)
+            .output_pipeline(
+                &output_kind,
+                format!("file with {} #{}", kind.id(), self.rebuilds),
+                None,
+            )
             .video_encoder(encoder.clone())
             .audio_encoder_at_slot(AudioEncoderSlot::new(0)?, sound_encoder)
             .build()?
             .into_output();
         self.pipelines.push(Pipeline {
             kind: kind.clone(),
+            sound_kind: sound_kind.clone(),
             encoder,
             output,
             failed: false,
@@ -219,11 +242,49 @@ impl Obs {
             }
         }
         pipeline.encoder.update_settings(settings)?;
+        self.set_tracks(pipeline)?;
 
         let mut target: ObsData = self.context.data()?;
         target.set_string("path", file.to_string_lossy().as_ref())?;
         pipeline.output.update_settings(target)?;
         pipeline.output.start()
+    }
+}
+
+impl Obs {
+    /// Gives the pipeline one sound track for the full mix and one for
+    /// each sound row with a track of its own, as the rows are now. A
+    /// track's encoder carries the track's name, which OBS writes into the
+    /// file. Tracks of an earlier recording that are no longer wanted are
+    /// taken off.
+    fn set_tracks(&self, pipeline: &Pipeline) -> Result<(), ObsError> {
+        let names = self.sound.track_names();
+        log::info!("sound tracks: {names:?}");
+        for slot in 0..MAX_AUDIO_MIXES as usize {
+            let at = AudioEncoderSlot::new(slot)?;
+            let Some(name) = names.get(slot) else {
+                if pipeline
+                    .output
+                    .attached_audio_encoder_at_slot(at)?
+                    .is_some()
+                {
+                    pipeline.output.clear_audio_encoder_at_slot(at)?;
+                }
+                continue;
+            };
+            let mut settings = pipeline.sound_kind.default_settings_mut()?;
+            settings.set_int("bitrate", SOUND_KBPS)?;
+            // Track n reads mix n, which is where the sound rules send
+            // that track's captures.
+            let encoder = self.context.create_audio_encoder_for_mix(
+                &pipeline.sound_kind,
+                name.as_str(),
+                Some(settings),
+                AudioMixIndex::new(slot)?,
+            )?;
+            pipeline.output.set_audio_encoder_at_slot(encoder, at)?;
+        }
+        Ok(())
     }
 }
 
@@ -320,17 +381,59 @@ impl Engine for Obs {
             .map(|status| status.total_output_frames)
     }
 
+    // Hotkeys (#80).
+    /// OBS pauses the output: the encoders stop getting pictures and sound,
+    /// and the file goes on from the same point when it is resumed.
+    fn pause(&mut self, paused: bool) -> Result<(), String> {
+        let Some(index) = self.recording else {
+            return Err("nothing is recording".into());
+        };
+        let output = &self.pipelines[index].output;
+        match paused {
+            true => output.pause(),
+            false => output.unpause(),
+        }
+        .map_err(explain("the recording could not be paused or resumed"))
+    }
+
+    // Recovery (#84).
+    /// Forgets every encoder and writer, which also forgets which encoders
+    /// failed, and has OBS set its video up again. The bindings keep the
+    /// old ones until the process ends; they are no longer used.
+    fn rebuild(&mut self) -> Result<(), String> {
+        self.recording = None;
+        self.pipelines.clear();
+        self.rebuilds += 1;
+        self.context
+            .reset_video(video_info(self.frames_per_second))
+            .map_err(explain("OBS could not set its video up again"))
+    }
+
+    fn device_lost(&mut self) -> bool {
+        DEVICE_LOST.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn follow(&mut self, game: Option<FollowedGame>) {
         log::info!("following {game:?}");
         self.picture.chooser.follow(game);
     }
 
     fn tick(&mut self) -> Vec<Event> {
+        self.sound.tick(&self.context, &mut self.scene);
         self.picture.tick().into_iter().collect()
+    }
+
+    fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
+        self.sound.set(&self.context, &mut self.scene, sound, game);
+    }
+
+    fn choose_apps(&mut self, apps: Vec<String>) {
+        log::info!("the chosen apps are {apps:?}");
+        self.picture.chooser.choose_apps(&apps);
     }
 }
 
-/// The scene's two captures, and what chooses between them.
+/// The scene's captures, and what chooses between them.
 struct Picture {
     chooser: Chooser,
     /// The chooser's clock starts here.
@@ -340,12 +443,22 @@ struct Picture {
     screen_shown: bool,
     /// `None` when OBS would not make one. The screen is recorded then.
     game: Option<Game>,
+    /// `None` when OBS would not make one. The screen is recorded then.
+    app: Option<AppCapture>,
     looker: Looker,
     /// The look the chooser asked for last, for its next step.
     look: Option<Look>,
     /// The last game process whose surroundings were read, and what they
     /// were: a program that draws inside games, a wrapper beside the exe.
     weighed: Option<(u32, String, bool, bool)>,
+}
+
+/// OBS's window capture, for the chosen apps.
+struct AppCapture {
+    item: ObsSceneItemRef<WindowCaptureSource>,
+    /// The window the capture is aimed at, by Windows's number for it.
+    aimed: Option<u64>,
+    shown: bool,
 }
 
 struct Game {
@@ -364,6 +477,11 @@ impl Picture {
                 log::warn!("no game capture, so games are recorded from the screen: {e}")
             })
             .ok();
+        let app = app_capture(context, scene)
+            .inspect_err(|e| {
+                log::warn!("no app capture, so chosen apps are recorded from the screen: {e}")
+            })
+            .ok();
         Ok(Self {
             chooser: Chooser::new(),
             began: Instant::now(),
@@ -372,6 +490,7 @@ impl Picture {
             screen_method: ScreenMethod::GraphicsCapture,
             screen_shown: true,
             game,
+            app,
             looker: Looker::new(),
             look: None,
             weighed: None,
@@ -384,6 +503,12 @@ impl Picture {
             front: self.front(),
             hooked: self.game.as_ref().is_some_and(Game::has_the_game),
             look: self.look.take(),
+            // Every window is listed only while apps are chosen.
+            open: match self.chooser.has_apps() {
+                true => platform::open_windows(),
+                false => Vec::new(),
+            },
+            app_pictured: self.app.as_ref().is_some_and(AppCapture::has_a_picture),
         };
         let wanted = self.chooser.step(self.began.elapsed(), &seen);
         self.show(&wanted);
@@ -394,7 +519,8 @@ impl Picture {
             log::info!("capturing the {:?}: {}", news.capture, news.why);
             Event::Capture {
                 capture: news.capture,
-                reason: news.why.to_string(),
+                reason: reason(news.why, wanted.app.as_ref()),
+                gave_up: matches!(news.why, crate::choice::Why::GaveUp(_)),
             }
         })
     }
@@ -460,6 +586,13 @@ impl Picture {
             // Its hook stays loaded in the game.
             game.shown = set_visible(&game.item, false, game.shown);
         }
+        if let Some(app) = &mut self.app
+            && wanted.app.is_none()
+            && app.shown
+        {
+            // Hidden, OBS stops capturing the window.
+            app.shown = set_visible(&app.item, false, app.shown);
+        }
         if wanted.screen.is_none() && self.screen_shown {
             self.screen_shown = set_visible(&self.screen, false, self.screen_shown);
         }
@@ -494,6 +627,40 @@ impl Picture {
                 game.shown = set_visible(&game.item, true, game.shown);
             }
         }
+        if let (Some(app), Some(window)) = (&mut self.app, &wanted.app) {
+            // Aimed when the window changes, not when its title does: with
+            // the exe as priority OBS keeps to the window it has.
+            if app.aimed != Some(window.id) {
+                log::info!(
+                    "the app capture is aimed at {}",
+                    window_id(&window.title, &window.class, &window.exe)
+                );
+                app.aimed = Some(window.id);
+                if let Err(e) = app.aim(window) {
+                    log::warn!("the app capture could not be aimed: {e}");
+                }
+            }
+            if !app.shown {
+                app.shown = set_visible(&app.item, true, app.shown);
+            }
+        }
+    }
+}
+
+impl AppCapture {
+    /// Points the capture at `window`.
+    fn aim(&mut self, window: &AppWindow) -> Result<(), ObsError> {
+        self.item
+            .inner_source_mut()
+            .create_updater()?
+            .set_window_raw(window_id(&window.title, &window.class, &window.exe))
+            .update()
+    }
+
+    /// True while the capture shows and OBS has frames of the window: the
+    /// capture has a size then, and none while it has no window.
+    fn has_a_picture(&self) -> bool {
+        self.shown && width(self.item.inner_source()) > 0
     }
 }
 
@@ -510,15 +677,20 @@ impl Game {
     /// True while OBS's hook gives frames: the capture has a size then, and
     /// none before it attached or after it let go.
     fn has_the_game(&self) -> bool {
-        let source = self.item.inner_source();
-        let handle = source.__native_handle();
-        run_with_obs!(source.runtime(), (handle), move || unsafe {
-            // SAFETY: `handle` keeps the source alive through this call on
-            // OBS's own thread.
-            sys::obs_source_get_width(handle.raw_ptr_unchecked())
-        })
-        .is_ok_and(|width| width > 0)
+        width(self.item.inner_source()) > 0
     }
+}
+
+/// The width OBS reports for a source, or zero when it cannot be asked. A
+/// capture has no width while it has nothing to show.
+fn width(source: &impl ObsSourceTrait) -> u32 {
+    let handle = source.__native_handle();
+    run_with_obs!(source.runtime(), (handle), move || unsafe {
+        // SAFETY: `handle` keeps the source alive through this call on
+        // OBS's own thread.
+        sys::obs_source_get_width(handle.raw_ptr_unchecked())
+    })
+    .unwrap_or(0)
 }
 
 /// Shows or hides a scene item and returns whether it shows now: `shown`
@@ -567,6 +739,31 @@ fn game_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<Game, O
     // A game smaller than the screen fills it, keeping its shape.
     item.fit_source_to_screen()?;
     Ok(Game {
+        item,
+        aimed: None,
+        shown: false,
+    })
+}
+
+/// OBS's window capture, hidden and aimed at nothing. It captures a window
+/// only while it is shown and aimed.
+fn app_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<AppCapture, ObsError> {
+    let item = context
+        .source_builder::<WindowCaptureSourceBuilder, _>("App")?
+        // The window of the same exe whose title is nearest.
+        .set_priority(ObsWindowPriority::Executable)
+        // Windows Graphics Capture: it gets windows drawn by the graphics
+        // card, which the older way (BitBlt) shows black, and it gets a
+        // window that another one covers.
+        .set_capture_method(ObsWindowCaptureMethod::MethodWgc)
+        .set_cursor(true)
+        // The window's own content, without its title bar and borders.
+        .set_client_area(true)
+        .add_to_scene(scene)?;
+    item.set_visible(false)?;
+    // A window smaller than the screen fills it, keeping its shape.
+    item.fit_source_to_screen()?;
+    Ok(AppCapture {
         item,
         aimed: None,
         shown: false,
@@ -729,21 +926,6 @@ fn screen(
         .set_monitor(main)
         .add_to_scene(scene)
         .map_err(explain("the screen capture did not start"))
-}
-
-fn sound(
-    context: &ObsContext,
-    scene: &mut ObsSceneRef,
-    kind: &str,
-    name: &str,
-) -> Result<Box<dyn Any>, ObsError> {
-    let kind = context
-        .source_type(kind)?
-        .ok_or(ObsError::InvalidOperation(format!("OBS has no {kind}")))?;
-    let mut settings = kind.default_settings_mut()?;
-    settings.set_string("device_id", DEFAULT_DEVICE)?;
-    let source = context.create_source(&kind, name, Some(settings))?;
-    Ok(Box::new(scene.add(source)?))
 }
 
 /// Turns an error of the bindings into a sentence for the app.
