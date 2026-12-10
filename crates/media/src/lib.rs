@@ -15,6 +15,8 @@
 
 mod decoder;
 mod facts;
+mod player;
+mod sound_out;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
@@ -28,6 +30,8 @@ pub use decoder::{
     DecodeOptions, Decoded, Decoder, MAX_PICTURE_WIDTH, Picture, Sound, SoundFormat,
 };
 pub use facts::{Codec, Facts, FrameRate, PictureFacts, SoundTrack};
+pub use player::{Player, PlayerOptions, Readout, SoundFeed};
+pub use sound_out::SoundOut;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
