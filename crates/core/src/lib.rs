@@ -14,6 +14,7 @@ pub mod detector;
 pub mod engine;
 pub mod game;
 pub mod hotkeys;
+pub mod marks;
 pub mod mp4;
 pub mod overlay;
 pub mod overlay_setup;
