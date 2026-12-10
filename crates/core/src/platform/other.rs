@@ -48,6 +48,18 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
 
 pub fn keep_awake(_awake: bool) {}
 
+pub fn wakes_from_sleep() -> u32 {
+    0
+}
+
+pub fn game_bar_records_in_background() -> bool {
+    false
+}
+
+pub fn shadowplay_instant_replay_is_on() -> bool {
+    false
+}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {

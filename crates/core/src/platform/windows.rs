@@ -11,7 +11,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Power::{
-    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    PowerRegisterSuspendResumeNotification, SetThreadExecutionState,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
@@ -540,4 +541,68 @@ pub fn set_login_command(name: &str, command: Option<&str>) -> io::Result<()> {
         key.set_bytes(name, Type::Bytes, &STARTUP_APPROVED)?;
     }
     Ok(())
+}
+
+/// How many wakes from sleep Windows has told the app of.
+static WAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Called by Windows, on a thread of its own, for each power event.
+unsafe extern "system" fn power_event(_context: *const c_void, kind: u32, _: *const c_void) -> u32 {
+    // Sent on every wake, whether or not a person caused it.
+    if kind == windows::Win32::UI::WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC {
+        WAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    0
+}
+
+pub fn wakes_from_sleep() -> u32 {
+    use std::sync::Once;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        // Windows keeps the pointer for as long as the app runs.
+        let subscription = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(power_event),
+            Context: std::ptr::null_mut(),
+        }));
+        let mut registration: *mut c_void = std::ptr::null_mut();
+        // With DEVICE_NOTIFY_CALLBACK the "recipient" is the subscription.
+        let result = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_mut(subscription).cast()),
+                &mut registration,
+            )
+        };
+        if result.is_err() {
+            log::warn!("Windows will not say when the PC wakes from sleep: {result:?}");
+        }
+    });
+    WAKES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn game_bar_records_in_background() -> bool {
+    use windows_registry::CURRENT_USER;
+
+    let captures = CURRENT_USER.open("Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR");
+    let on = |name: &str| {
+        captures
+            .as_ref()
+            .ok()
+            .and_then(|key| key.get_u32(name).ok())
+    };
+    // Background recording is its own switch, under the switch for
+    // recording at all, which is on unless set otherwise.
+    on("HistoricalCaptureEnabled") == Some(1) && on("AppCaptureEnabled") != Some(0)
+}
+
+pub fn shadowplay_instant_replay_is_on() -> bool {
+    use windows_registry::CURRENT_USER;
+
+    CURRENT_USER
+        .open("Software\\NVIDIA Corporation\\Global\\ShadowPlay\\NVSPCAPS")
+        .and_then(|key| key.get_value("{1B1D3DAA-601D-49E5-8508-81736CA28C6D}"))
+        .is_ok_and(|value| value.first().is_some_and(|on| *on != 0))
 }

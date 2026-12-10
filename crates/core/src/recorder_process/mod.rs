@@ -258,7 +258,9 @@ impl RecorderProcess {
     fn wait_for(&mut self, timeout: Duration, what: &str) -> Result<Event, String> {
         match self.next(timeout) {
             // An answer to a question asked before this exchange began.
-            Some(Notice::Event(Event::Progress { .. })) => self.wait_for(timeout, what),
+            Some(Notice::Event(Event::Progress { .. } | Event::Rebuilt)) => {
+                self.wait_for(timeout, what)
+            }
             Some(Notice::Event(event)) => Ok(event),
             Some(Notice::Exited(code)) => Err(exited(code)),
             None => {
