@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -11,7 +12,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Power::{
-    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+    PowerRegisterSuspendResumeNotification, SetThreadExecutionState,
 };
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
@@ -24,13 +26,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE,
-    SetForegroundWindow, ShowWindow,
+    BringWindowToTop, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
+    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SetForegroundWindow,
+    ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
-use super::{DiskSpace, ElevationError};
+use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -155,6 +158,95 @@ pub fn process_can_be_opened(pid: u32) -> bool {
             Err(_) => false,
         }
     }
+}
+
+/// Notes every top-level window.
+unsafe extern "system" fn note_window(window: HWND, param: LPARAM) -> BOOL {
+    // SAFETY: `param` is the list passed to `EnumWindows` in `open_windows`,
+    // which outlives the enumeration.
+    let windows = unsafe { &mut *(param.0 as *mut Vec<HWND>) };
+    windows.push(window);
+    BOOL::from(true)
+}
+
+pub fn open_windows() -> Vec<OpenWindow> {
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only uses `windows` during this call.
+    let listed = unsafe { EnumWindows(Some(note_window), LPARAM(&raw mut windows as isize)) };
+    if listed.is_err() {
+        return Vec::new();
+    }
+    // The window in front, or the one a dialog in front belongs to.
+    // SAFETY: plain queries; no window in front yields a null handle.
+    let front = unsafe {
+        let front = GetForegroundWindow();
+        match front.is_invalid() {
+            true => front,
+            false => GetAncestor(front, GA_ROOTOWNER),
+        }
+    };
+    // Only looked up for a process whose path cannot be read.
+    let mut names: Option<Vec<(u32, String)>> = None;
+    let mut open = Vec::new();
+    for window in windows {
+        let mut pid = 0u32;
+        let mut title = [0u16; 512];
+        let mut class = [0u16; 256];
+        let mut cloaked = 0u32;
+        // SAFETY: plain queries on a window the enumeration gave; every
+        // buffer is writable for the size passed, and a window that has
+        // gone since yields zeroes.
+        let (title_len, class_len, minimised) = unsafe {
+            let shown = IsWindowVisible(window).as_bool()
+                && GetWindow(window, GW_OWNER).is_err()
+                && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+                && GetWindowThreadProcessId(window, Some(&mut pid)) != 0;
+            if !shown {
+                continue;
+            }
+            // A cloaked window is one Windows keeps hidden: a suspended
+            // Store app, or a window on another virtual desktop.
+            let _ = DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            (
+                GetWindowTextW(window, &mut title),
+                GetClassNameW(window, &mut class),
+                IsIconic(window).as_bool(),
+            )
+        };
+        let text = |buffer: &[u16], len: i32| {
+            String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0).min(buffer.len())])
+        };
+        let (title, class) = (text(&title, title_len), text(&class, class_len));
+        if cloaked != 0 || pid == 0 || title.trim().is_empty() || class.is_empty() {
+            continue;
+        }
+        let exe = match process_path(pid) {
+            Some(path) => path.rsplit('\\').next().map(str::to_string),
+            None => names
+                .get_or_insert_with(processes)
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, exe)| exe.clone()),
+        };
+        let Some(exe) = exe else {
+            continue;
+        };
+        open.push(OpenWindow {
+            id: window.0 as usize as u64,
+            pid,
+            exe,
+            title,
+            class,
+            minimised,
+            in_front: window == front,
+        });
+    }
+    open
 }
 
 pub fn app_files(path: &str) -> AppFiles {
@@ -578,4 +670,151 @@ pub fn set_login_command(name: &str, command: Option<&str>) -> io::Result<()> {
         key.set_bytes(name, Type::Bytes, &STARTUP_APPROVED)?;
     }
     Ok(())
+}
+
+/// How many wakes from sleep Windows has told the app of.
+static WAKES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Called by Windows, on a thread of its own, for each power event.
+unsafe extern "system" fn power_event(_context: *const c_void, kind: u32, _: *const c_void) -> u32 {
+    // Sent on every wake, whether or not a person caused it.
+    if kind == windows::Win32::UI::WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC {
+        WAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    0
+}
+
+pub fn wakes_from_sleep() -> u32 {
+    use std::sync::Once;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_CALLBACK;
+
+    static ASKED: Once = Once::new();
+    ASKED.call_once(|| {
+        // Windows keeps the pointer for as long as the app runs.
+        let subscription = Box::leak(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+            Callback: Some(power_event),
+            Context: std::ptr::null_mut(),
+        }));
+        let mut registration: *mut c_void = std::ptr::null_mut();
+        // With DEVICE_NOTIFY_CALLBACK the "recipient" is the subscription.
+        let result = unsafe {
+            PowerRegisterSuspendResumeNotification(
+                DEVICE_NOTIFY_CALLBACK,
+                HANDLE(std::ptr::from_mut(subscription).cast()),
+                &mut registration,
+            )
+        };
+        if result.is_err() {
+            log::warn!("Windows will not say when the PC wakes from sleep: {result:?}");
+        }
+    });
+    WAKES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn game_bar_records_in_background() -> bool {
+    use windows_registry::CURRENT_USER;
+
+    let captures = CURRENT_USER.open("Software\\Microsoft\\Windows\\CurrentVersion\\GameDVR");
+    let on = |name: &str| {
+        captures
+            .as_ref()
+            .ok()
+            .and_then(|key| key.get_u32(name).ok())
+    };
+    // Background recording is its own switch, under the switch for
+    // recording at all, which is on unless set otherwise.
+    on("HistoricalCaptureEnabled") == Some(1) && on("AppCaptureEnabled") != Some(0)
+}
+
+pub fn shadowplay_instant_replay_is_on() -> bool {
+    use windows_registry::CURRENT_USER;
+
+    CURRENT_USER
+        .open("Software\\NVIDIA Corporation\\Global\\ShadowPlay\\NVSPCAPS")
+        .and_then(|key| key.get_value("{1B1D3DAA-601D-49E5-8508-81736CA28C6D}"))
+        .is_ok_and(|value| value.first().is_some_and(|on| *on != 0))
+}
+
+pub fn local_now() -> super::LocalTime {
+    // SAFETY: takes nothing and returns the time by value.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    super::LocalTime {
+        year: now.wYear.into(),
+        month: now.wMonth.into(),
+        day: now.wDay.into(),
+        hour: now.wHour.into(),
+        minute: now.wMinute.into(),
+        second: now.wSecond.into(),
+    }
+}
+
+/// Whether the key or mouse button is down, whichever program has the
+/// keyboard. Windows hides the keys from a program that is not run as
+/// administrator while one that is has the keyboard; a registered hotkey is
+/// still reported then.
+pub fn key_is_down(virtual_key: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    // SAFETY: takes a key code only. The top bit says the key is down.
+    unsafe { GetAsyncKeyState(i32::from(virtual_key)) < 0 }
+}
+
+/// Registers a hotkey for the calling thread, with no window: Windows posts
+/// its presses to the thread's own message queue, where `pressed_hotkeys`
+/// reads them. A key held down is reported once.
+pub fn register_hotkey(id: i32, key: crate::hotkeys::Key) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    };
+
+    let mut held = MOD_NOREPEAT;
+    for (is_held, modifier) in [
+        (key.ctrl, MOD_CONTROL),
+        (key.alt, MOD_ALT),
+        (key.shift, MOD_SHIFT),
+        (key.win, MOD_WIN),
+    ] {
+        if is_held {
+            held |= modifier;
+        }
+    }
+    // SAFETY: takes values only.
+    unsafe { RegisterHotKey(None, id, held, u32::from(key.code.virtual_key())) }.is_ok()
+}
+
+pub fn unregister_hotkey(id: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+
+    // SAFETY: takes values only. Failing means it was not registered.
+    let _ = unsafe { UnregisterHotKey(None, id) };
+}
+
+/// The ids of the calling thread's registered hotkeys pressed since the
+/// last call.
+pub fn pressed_hotkeys() -> Vec<i32> {
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
+
+    // A window of -1 asks for the thread's own messages only, which is
+    // where a hotkey registered without a window is posted.
+    let own_messages = HWND(-1isize as *mut c_void);
+    let mut pressed = Vec::new();
+    let mut message = MSG::default();
+    // SAFETY: `message` is a valid place to write one message, and nothing
+    // is kept of it after the call.
+    while unsafe {
+        PeekMessageW(
+            &mut message,
+            Some(own_messages),
+            WM_HOTKEY,
+            WM_HOTKEY,
+            PM_REMOVE,
+        )
+    }
+    .as_bool()
+    {
+        // A hotkey message carries its id as the first parameter.
+        pressed.push(i32::try_from(message.wParam.0).unwrap_or(0));
+    }
+    pressed
 }

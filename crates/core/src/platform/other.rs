@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{DiskSpace, ElevationError};
+use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 
 pub fn is_process_running(_name: &str) -> bool {
@@ -18,6 +18,10 @@ pub fn front_window_class() -> Option<(u32, String)> {
 
 pub fn process_can_be_opened(_pid: u32) -> bool {
     false
+}
+
+pub fn open_windows() -> Vec<OpenWindow> {
+    Vec::new()
 }
 
 pub fn app_files(_path: &str) -> AppFiles {
@@ -60,6 +64,18 @@ pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
 
 pub fn keep_awake(_awake: bool) {}
 
+pub fn wakes_from_sleep() -> u32 {
+    0
+}
+
+pub fn game_bar_records_in_background() -> bool {
+    false
+}
+
+pub fn shadowplay_instant_replay_is_on() -> bool {
+    false
+}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {
@@ -75,4 +91,35 @@ fn not_windows() -> io::Error {
         io::ErrorKind::Unsupported,
         "starting at login is only available on Windows",
     )
+}
+
+pub fn local_now() -> super::LocalTime {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (year, month, day) = crate::activity::civil_date(seconds / 86_400);
+    let of_day = seconds % 86_400;
+    let part = |value: u64| u32::try_from(value).unwrap_or(0);
+    super::LocalTime {
+        year: part(year),
+        month: part(month),
+        day: part(day),
+        hour: part(of_day / 3600),
+        minute: part(of_day / 60 % 60),
+        second: part(of_day % 60),
+    }
+}
+
+pub fn key_is_down(_virtual_key: u16) -> bool {
+    false
+}
+
+pub fn register_hotkey(_id: i32, _key: crate::hotkeys::Key) -> bool {
+    false
+}
+
+pub fn unregister_hotkey(_id: i32) {}
+
+pub fn pressed_hotkeys() -> Vec<i32> {
+    Vec::new()
 }

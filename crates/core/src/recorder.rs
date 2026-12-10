@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::game::GameIdentity;
+use crate::platform::LocalTime;
 use crate::settings::Settings;
 use crate::test_recording::TestRecordingError;
 
@@ -128,6 +129,18 @@ pub trait Recorder {
     /// checklist, and returns the file it recorded. Blocks for the test's
     /// length. Only called while nothing is recording.
     fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError>;
+
+    /// Pauses the recording in progress, or lets it go on, in the same
+    /// file. Returns whether the recorder took it; one that cannot pause
+    /// (see `capabilities`) never does.
+    fn set_paused(&mut self, _paused: bool) -> bool {
+        false
+    }
+
+    /// Whether the recording in progress is paused.
+    fn is_paused(&self) -> bool {
+        false
+    }
 }
 
 /// How many recordings of one match are told apart by a number.
@@ -144,6 +157,27 @@ pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {
         log::warn!("match id {match_id:?} gives an empty file name; leaving the file as is");
         return None;
     }
+    rename_to_free(recording, &name)
+}
+
+/// Names a recording started by hand after what it shows and when it began,
+/// as in `Deadlock 2026-12-10 14.03.22.mp4`. `game` is the game running at
+/// the time; with none the name starts with `Recording`. Returns the new
+/// path, or `None` if the file keeps its old name.
+pub fn name_recording_by_hand(
+    recording: &Path,
+    game: Option<&str>,
+    began: LocalTime,
+) -> Option<PathBuf> {
+    let subject = game.map(sanitize).filter(|game| !game.is_empty());
+    let subject = subject.unwrap_or_else(|| "Recording".into());
+    rename_to_free(recording, &format!("{subject} {}", began.for_file_name()))
+}
+
+/// Renames `recording` to `name`, keeping its extension and folder, with a
+/// number after the name if a file has it already.
+fn rename_to_free(recording: &Path, name: &str) -> Option<PathBuf> {
+    let (name, match_id) = (name.to_string(), name);
     let named = |name: String| match recording.extension() {
         Some(ext) => recording.with_file_name(format!("{name}.{}", ext.to_string_lossy())),
         None => recording.with_file_name(name),
@@ -159,7 +193,7 @@ pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {
                 .map(|part| named(format!("{name} ({part})")))
                 .find(|target| !target.exists());
             let Some(free) = free else {
-                log::warn!("match {match_id} has {MOST_PARTS} recordings; leaving {recording:?}");
+                log::warn!("{match_id} has {MOST_PARTS} recordings; leaving {recording:?}");
                 return None;
             };
             free
@@ -206,6 +240,8 @@ pub(crate) mod testing {
     pub enum Call {
         Start,
         Stop,
+        Pause,
+        Resume,
     }
 
     /// A recorder for the engine and session tests. A recording it starts is
@@ -227,6 +263,7 @@ pub(crate) mod testing {
         pub following: Option<String>,
         /// How often `tick` was called.
         pub ticks: u32,
+        pub paused: bool,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -247,6 +284,7 @@ pub(crate) mod testing {
                 checks: &[],
                 following: None,
                 ticks: 0,
+                paused: false,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -319,8 +357,23 @@ pub(crate) mod testing {
             self.ticks += 1;
         }
 
+        fn set_paused(&mut self, paused: bool) -> bool {
+            if !self.capabilities.pause || self.state != StartState::Started {
+                return false;
+            }
+            self.paused = paused;
+            self.calls
+                .push(if paused { Call::Pause } else { Call::Resume });
+            true
+        }
+
+        fn is_paused(&self) -> bool {
+            self.paused
+        }
+
         fn stop(&mut self) -> bool {
             self.state = StartState::Failed;
+            self.paused = false;
             self.finished = self.in_progress.take();
             if self.finished.is_some() {
                 self.calls.push(Call::Stop);
@@ -373,6 +426,36 @@ mod tests {
             assert_eq!(named, dir.path().join(expected));
         }
         assert_eq!(fs::read(dir.path().join("81038409.mp4")).unwrap(), b"first");
+    }
+
+    #[test]
+    fn a_recording_by_hand_is_named_after_the_game_and_when_it_began() {
+        let dir = tempfile::tempdir().unwrap();
+        let began = LocalTime {
+            year: 2026,
+            month: 12,
+            day: 10,
+            hour: 14,
+            minute: 3,
+            second: 22,
+        };
+        let names = [
+            (Some("Deadlock"), "Deadlock 2026-12-10 14.03.22.mp4"),
+            (None, "Recording 2026-12-10 14.03.22.mp4"),
+            (Some("Deadlock"), "Deadlock 2026-12-10 14.03.22 (2).mp4"),
+            (
+                Some("Half-Life: Alyx"),
+                "Half-Life_ Alyx 2026-12-10 14.03.22.mp4",
+            ),
+        ];
+        for (game, expected) in names {
+            let recording = dir.path().join("recording-1.mp4");
+            fs::write(&recording, b"x").unwrap();
+
+            let named = name_recording_by_hand(&recording, game, began).unwrap();
+
+            assert_eq!(named, dir.path().join(expected));
+        }
     }
 
     #[test]

@@ -19,6 +19,9 @@
 //! The library's index and thumbnail cache live in the app's data folder
 //! (`library`); the library page works on them.
 //!
+//! A fourth thread hears the hotkeys (`hotkeys`) and hands each press to
+//! the engine thread, as the tray does for its recording items.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -31,6 +34,7 @@
 mod activity;
 mod app;
 mod engine;
+mod hotkeys;
 mod library;
 mod pages;
 mod settings;
@@ -70,6 +74,9 @@ use crate::tray::TrayAction;
 const DATA_FOLDER: &str = "recorder-app";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
+/// The file in the data folder that remembers which other recorders the
+/// user was told about, so each is told once ever.
+const TOLD_FILE: &str = "other-recorders-told.txt";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
@@ -131,8 +138,20 @@ fn main() -> ExitCode {
                 Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
                 None => LibraryFiles::in_memory(),
             };
-            let engine = engine::spawn(settings.clone(), library.clone(), events.clone());
+            let told_file =
+                dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
+            let marks_file = dirs::data_local_dir()
+                .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
+            let engine = engine::spawn(
+                settings.clone(),
+                told_file,
+                marks_file,
+                library.clone(),
+                events.clone(),
+            );
+            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
             pages::test_recording::install(engine.clone(), cx);
+            pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
                 saved: settings,
@@ -152,6 +171,10 @@ fn main() -> ExitCode {
                         Ok(()) => return,
                         Err(_) => AppEvent::Quit,
                     },
+                    TrayAction::Act(action) => {
+                        let _ = engine.send(EngineRequest::Act(action));
+                        return;
+                    }
                 };
                 let _ = events.send_blocking(event);
             })

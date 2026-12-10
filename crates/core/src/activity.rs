@@ -112,7 +112,7 @@ pub fn date_and_time(time: SystemTime) -> String {
 
 /// The year, month and day of a count of days since 1970-01-01, by Howard
 /// Hinnant's `civil_from_days`.
-fn civil_date(days: u64) -> (u64, u64, u64) {
+pub(crate) fn civil_date(days: u64) -> (u64, u64, u64) {
     let z = days + 719_468;
     let era = z / 146_097;
     let day_of_era = z % 146_097;

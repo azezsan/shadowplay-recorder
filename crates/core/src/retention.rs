@@ -388,11 +388,17 @@ mod tests {
     #[test]
     fn the_automatic_reserve_follows_the_largest_match_recording() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(automatic_reserve(dir.path(), Scope::Folder), STARTING_RESERVE);
+        assert_eq!(
+            automatic_reserve(dir.path(), Scope::Folder),
+            STARTING_RESERVE
+        );
 
         // A test recording is no guide to how large a match gets.
         video(dir.path(), "DefaultShadowPlay.mp4", 1, 1);
-        assert_eq!(automatic_reserve(dir.path(), Scope::Folder), STARTING_RESERVE);
+        assert_eq!(
+            automatic_reserve(dir.path(), Scope::Folder),
+            STARTING_RESERVE
+        );
 
         video(dir.path(), "81038409.mp4", 4, 2);
         video(dir.path(), "81038410.mp4", 2, 1);
