@@ -19,6 +19,9 @@
 //! The library's index and thumbnail cache live in the app's data folder
 //! (`library`); the library page works on them.
 //!
+//! A fourth thread hears the hotkeys (`hotkeys`) and hands each press to
+//! the engine thread, as the tray does for its recording items.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -31,6 +34,7 @@
 mod activity;
 mod app;
 mod engine;
+mod hotkeys;
 mod library;
 mod pages;
 mod settings;
@@ -132,7 +136,10 @@ fn main() -> ExitCode {
             let status = Status::idle();
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
-            let engine = engine::spawn(settings.clone(), told_file, events.clone());
+            let marks_file = dirs::data_local_dir()
+                .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
+            let engine = engine::spawn(settings.clone(), told_file, marks_file, events.clone());
+            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
             pages::test_recording::install(engine.clone(), cx);
             pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
@@ -154,6 +161,10 @@ fn main() -> ExitCode {
                         Ok(()) => return,
                         Err(_) => AppEvent::Quit,
                     },
+                    TrayAction::Act(action) => {
+                        let _ = engine.send(EngineRequest::Act(action));
+                        return;
+                    }
                 };
                 let _ = events.send_blocking(event);
             })

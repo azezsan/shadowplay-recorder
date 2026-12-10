@@ -17,6 +17,7 @@ use crate::library::LibraryFiles;
 use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
+use crate::pages::hotkeys::{self, HotkeysPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::player::{self, PlayerPage};
 use crate::pages::settings::{self, SettingsPage};
@@ -99,7 +100,7 @@ impl MainWindow {
             Page::new(
                 settings::PAGE,
                 IconName::Settings,
-                cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
+                cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
             ),
             Page::new(player::PAGE, IconName::Play, cx.new(PlayerPage::new)),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
@@ -107,6 +108,11 @@ impl MainWindow {
                 capture::PAGE,
                 IconName::Monitor,
                 cx.new(|cx| CapturePage::new(capture_settings, cx)),
+            ),
+            Page::new(
+                hotkeys::PAGE,
+                IconName::Keyboard,
+                cx.new(|cx| HotkeysPage::new(settings, window, cx)),
             ),
         ];
         // Asking for a video to be played brings the player page forward,

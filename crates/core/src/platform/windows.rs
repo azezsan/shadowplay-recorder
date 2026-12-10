@@ -739,3 +739,86 @@ pub fn shadowplay_instant_replay_is_on() -> bool {
         .and_then(|key| key.get_value("{1B1D3DAA-601D-49E5-8508-81736CA28C6D}"))
         .is_ok_and(|value| value.first().is_some_and(|on| *on != 0))
 }
+
+pub fn local_now() -> super::LocalTime {
+    // SAFETY: takes nothing and returns the time by value.
+    let now = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    super::LocalTime {
+        year: now.wYear.into(),
+        month: now.wMonth.into(),
+        day: now.wDay.into(),
+        hour: now.wHour.into(),
+        minute: now.wMinute.into(),
+        second: now.wSecond.into(),
+    }
+}
+
+/// Whether the key or mouse button is down, whichever program has the
+/// keyboard. Windows hides the keys from a program that is not run as
+/// administrator while one that is has the keyboard; a registered hotkey is
+/// still reported then.
+pub fn key_is_down(virtual_key: u16) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    // SAFETY: takes a key code only. The top bit says the key is down.
+    unsafe { GetAsyncKeyState(i32::from(virtual_key)) < 0 }
+}
+
+/// Registers a hotkey for the calling thread, with no window: Windows posts
+/// its presses to the thread's own message queue, where `pressed_hotkeys`
+/// reads them. A key held down is reported once.
+pub fn register_hotkey(id: i32, key: crate::hotkeys::Key) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey,
+    };
+
+    let mut held = MOD_NOREPEAT;
+    for (is_held, modifier) in [
+        (key.ctrl, MOD_CONTROL),
+        (key.alt, MOD_ALT),
+        (key.shift, MOD_SHIFT),
+        (key.win, MOD_WIN),
+    ] {
+        if is_held {
+            held |= modifier;
+        }
+    }
+    // SAFETY: takes values only.
+    unsafe { RegisterHotKey(None, id, held, u32::from(key.code.virtual_key())) }.is_ok()
+}
+
+pub fn unregister_hotkey(id: i32) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+
+    // SAFETY: takes values only. Failing means it was not registered.
+    let _ = unsafe { UnregisterHotKey(None, id) };
+}
+
+/// The ids of the calling thread's registered hotkeys pressed since the
+/// last call.
+pub fn pressed_hotkeys() -> Vec<i32> {
+    use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_HOTKEY};
+
+    // A window of -1 asks for the thread's own messages only, which is
+    // where a hotkey registered without a window is posted.
+    let own_messages = HWND(-1isize as *mut c_void);
+    let mut pressed = Vec::new();
+    let mut message = MSG::default();
+    // SAFETY: `message` is a valid place to write one message, and nothing
+    // is kept of it after the call.
+    while unsafe {
+        PeekMessageW(
+            &mut message,
+            Some(own_messages),
+            WM_HOTKEY,
+            WM_HOTKEY,
+            PM_REMOVE,
+        )
+    }
+    .as_bool()
+    {
+        // A hotkey message carries its id as the first parameter.
+        pressed.push(i32::try_from(message.wParam.0).unwrap_or(0));
+    }
+    pressed
+}

@@ -709,7 +709,7 @@ mod tests {
                 .try_iter()
                 .filter_map(|request| match request {
                     EngineRequest::ApplySettings(settings) => Some(settings),
-                    EngineRequest::Quit | EngineRequest::TestRecording(_) => None,
+                    _ => None,
                 })
                 .collect()
         }

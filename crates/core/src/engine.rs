@@ -10,6 +10,10 @@
 //! OS access goes through [`Host`] and recording through a [`Recorder`], so
 //! the whole loop is tested with fakes. The app that builds the engine hands
 //! it the recorder to use.
+//!
+//! Between steps the shell hands over what a hotkey or the tray asked for
+//! (`Engine::act`): starting or stopping a recording by hand, pausing it,
+//! marking the moment. The rules for those are the session's.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -18,6 +22,7 @@ use serde::Serialize;
 
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
+use crate::hotkeys::Action;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
 use crate::recorder::{Recorder, RecorderCheck};
@@ -25,7 +30,7 @@ use crate::retention::{GIB, ReserveOutcome};
 use crate::session::{GameWindow, Phase, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
-use crate::{platform, retention, setup};
+use crate::{marks, platform, retention, setup};
 
 /// How often `step` should be called.
 pub const STEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -227,6 +232,8 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     /// Fill the disk's last check.
     storage: Option<Storage>,
     warned_disk_unreadable: bool,
+    /// Where marked moments are kept; `None` keeps none.
+    marks_file: Option<PathBuf>,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -259,6 +266,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             next_reserve_check: Duration::ZERO,
             storage: None,
             warned_disk_unreadable: false,
+            marks_file: None,
         };
         engine.apply_settings(Settings::default());
         engine
@@ -327,14 +335,76 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     }
 
     fn status_with(&self, test_recording_running: bool) -> Status {
-        Status {
+        // A recording by hand is not the match's, even during one.
+        let match_id = match self.session.is_by_hand() {
+            true => None,
+            false => self.session.match_id().map(str::to_string),
+        };
+        let mut status = Status {
             storage: self.storage.clone(),
             ..Status::new(
                 self.game_name(),
                 self.session.phase(),
-                self.session.match_id().map(str::to_string),
+                match_id,
                 test_recording_running,
             )
+        };
+        if self.session.is_by_hand() {
+            // Not the game's either: it may be of the desktop.
+            status.label = match status.phase {
+                Phase::Starting => "Starting the recording",
+                _ => "Recording",
+            }
+            .to_string();
+        }
+        if self.session.is_paused() {
+            status.label.push_str(", paused");
+        }
+        status
+    }
+
+    /// Keeps marked moments in this file from now on (see `marks`).
+    pub fn keep_marks_in(&mut self, file: PathBuf) {
+        self.marks_file = Some(file);
+    }
+
+    /// Does what a hotkey or the tray asked for, between two steps. `now`
+    /// and `wall` are as for `step`.
+    pub fn act(&mut self, action: Action, now: Duration, wall: SystemTime) {
+        match action {
+            Action::Record => {
+                self.take_up_folder();
+                if self.folder.is_none() {
+                    log::warn!("no recordings folder is set; nothing is recorded");
+                    return;
+                }
+                self.session.toggle_recording(now, wall);
+                // Make room before a recording starts.
+                if self.session.phase() == Phase::Starting {
+                    self.next_reserve_check = now;
+                }
+            }
+            Action::PauseRecording => self.session.toggle_pause(now),
+            Action::Mark => self.session.mark(now),
+            Action::SaveClip
+            | Action::PauseInstantReplay
+            | Action::Screenshot
+            | Action::QuickClip => {
+                log::info!("\"{}\" is not part of the app yet", action.name());
+            }
+        }
+        self.keep_marks();
+    }
+
+    /// Writes down the marks of the recordings saved since the last call.
+    fn keep_marks(&mut self) {
+        for saved in self.session.take_saved() {
+            let Some(file) = &self.marks_file else {
+                continue;
+            };
+            if let Err(e) = marks::add(file, &saved.file, &saved.marks) {
+                log::warn!("could not keep the recording's marked moments: {e}");
+            }
         }
     }
 
@@ -401,6 +471,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             log::info!("quitting: saving what is in progress");
         }
         self.session.end_now();
+        self.keep_marks();
     }
 
     /// The game being followed.
@@ -604,6 +675,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         self.keep_reserve(now);
         self.session.tick(now);
+        self.keep_marks();
         // A match may have just ended.
         self.take_up_folder();
 
@@ -1831,5 +1903,111 @@ mod tests {
         };
         f.engine.recorder_mut().test_failure = Some(failure.clone());
         assert_eq!(f.engine.test_recording(|_| {}), Err(failure));
+    }
+
+    #[test]
+    fn the_record_key_starts_and_stops_a_recording_with_no_game_running() {
+        let mut f = Fixture::new(true);
+        f.run(2);
+
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        let status = f.run(3);
+
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(status.label, "Recording");
+        assert!(!status.test_recording_allowed);
+
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
+        assert_eq!(f.engine.status().phase, Phase::Idle);
+        let saved: Vec<_> = fs::read_dir(&f.recordings).unwrap().collect();
+        assert_eq!(saved.len(), 1, "one named recording");
+    }
+
+    #[test]
+    fn the_record_key_records_nothing_without_a_recordings_folder() {
+        let mut f = Fixture::new(false);
+        f.run(2);
+
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+
+        assert_eq!(f.calls(), []);
+        assert_eq!(f.run(2).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_recording_by_hand_outlasts_a_match_and_is_not_called_the_match_s() {
+        let mut f = Fixture::new(true);
+        f.running.set(true);
+        f.run(4);
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        f.run(3);
+
+        f.write_log("Lobby 5 for Match 77 created\n[Client] Map: \"start\"\n");
+        let status = f.run(3);
+        assert_eq!(status.label, "Recording");
+        assert_eq!(status.match_id, None);
+        f.write_log("Lobby 5 for Match 77 destroyed\n");
+        f.run(5);
+        f.running.set(false);
+        let status = f.run(10);
+
+        assert_eq!(f.calls(), [Call::Start], "nothing cut it");
+        assert_eq!(status.phase, Phase::Recording);
+    }
+
+    #[test]
+    fn the_status_says_when_the_recording_is_paused() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.pause = true;
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        f.run(3);
+
+        f.engine
+            .act(Action::PauseRecording, f.now, SystemTime::now());
+        assert_eq!(f.run(1).label, "Recording, paused");
+
+        f.engine
+            .act(Action::PauseRecording, f.now, SystemTime::now());
+        assert_eq!(f.run(1).label, "Recording");
+        assert_eq!(f.calls(), [Call::Start, Call::Pause, Call::Resume]);
+    }
+
+    #[test]
+    fn a_marked_moment_is_stored_for_the_recording_once_it_is_saved() {
+        let mut f = Fixture::new(true);
+        let marks_file = f.recordings.parent().unwrap().join(marks::FILE);
+        f.engine.keep_marks_in(marks_file.clone());
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        // The fake recorder's recording runs from the second step on.
+        f.run(12);
+
+        f.engine.act(Action::Mark, f.now, SystemTime::now());
+        f.run(5);
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+
+        let saved = fs::read_dir(&f.recordings)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            marks::of(&marks_file, &saved.path()),
+            [Duration::from_secs(10)]
+        );
+    }
+
+    #[test]
+    fn an_action_the_app_cannot_do_yet_changes_nothing() {
+        let mut f = Fixture::new(true);
+        f.run(2);
+
+        for action in [Action::SaveClip, Action::Screenshot, Action::Mark] {
+            f.engine.act(action, f.now, SystemTime::now());
+        }
+
+        assert_eq!(f.calls(), []);
+        assert_eq!(f.run(1).phase, Phase::Idle);
     }
 }
