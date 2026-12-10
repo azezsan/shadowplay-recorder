@@ -16,6 +16,9 @@
 //!
 //! The activity's logger (`activity`) sends into the same channel.
 //!
+//! The library's index and thumbnail cache live in the app's data folder
+//! (`library`); the library page works on them.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -28,6 +31,7 @@
 mod activity;
 mod app;
 mod engine;
+mod library;
 mod pages;
 mod settings;
 mod site_window;
@@ -56,6 +60,7 @@ use recorder_site_window::Placement;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
+use crate::library::LibraryFiles;
 use crate::pages::activity::Report;
 use crate::settings::SettingsStore;
 use crate::tray::TrayAction;
@@ -149,7 +154,13 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            app::start(status, received, tray, settings, report, hidden, cx);
+            let library = match dirs::data_local_dir() {
+                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
+                None => LibraryFiles::in_memory(),
+            };
+            app::start(
+                status, received, tray, settings, library, report, hidden, cx,
+            );
             if let Some(data_folder) = dirs::data_local_dir() {
                 site_window::init(data_folder.join(DATA_FOLDER), cx);
                 if let Some((site, address)) = site_window::asked_for(std::env::args()) {

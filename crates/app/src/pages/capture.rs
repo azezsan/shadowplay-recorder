@@ -2,7 +2,7 @@
 //! screen, which is the game in front or the main screen, or up to five
 //! chosen apps, picked from those that are open.
 //!
-//! A change is saved the moment it is made, through the [`SettingsStore`],
+//! A change is saved the moment it is made, with `SettingsStore::change`,
 //! so the recorder takes it up at once. The page also shows the capture
 //! notice: why the screen is recorded when apps were chosen.
 //!
@@ -19,9 +19,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, div};
 use recorder_core::platform::{self, OpenWindow};
 use recorder_core::recorder_process::protocol::MOST_APPS;
-use recorder_core::settings::{CaptureMode, Draft};
+use recorder_core::settings::{CaptureMode, Settings};
 
-use crate::settings::{SaveError, SettingsStore};
+use crate::settings::SettingsStore;
 
 /// Shown on the page's tab.
 pub const PAGE: &str = "Capture";
@@ -127,18 +127,9 @@ impl CapturePage {
     }
 
     /// Makes one change to the saved settings and saves them.
-    fn change(&mut self, change: impl FnOnce(&mut Draft), cx: &mut Context<Self>) {
-        let mut draft = Draft::of(&self.store.read(cx).saved);
-        change(&mut draft);
-        let saved = self.store.update(cx, |store, cx| store.save(&draft, cx));
-        self.message = match saved {
-            Ok(()) => None,
-            Err(SaveError::Refused(refusals)) => refusals
-                .into_iter()
-                .next()
-                .map(|refusal| refusal.message.into()),
-            Err(SaveError::Failed(message)) => Some(message.into()),
-        };
+    fn change(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let saved = self.store.update(cx, |store, cx| store.change(change, cx));
+        self.message = saved.err().map(SharedString::from);
         cx.notify();
     }
 
@@ -146,18 +137,18 @@ impl CapturePage {
         if mode == CaptureMode::Apps {
             self.look(cx);
         }
-        self.change(|draft| draft.capture_mode = mode, cx);
+        self.change(|settings| settings.capture_mode = mode, cx);
     }
 
     fn add(&mut self, exe: String, cx: &mut Context<Self>) {
         if self.store.read(cx).saved.chosen_apps.len() >= MOST_APPS {
             return;
         }
-        self.change(|draft| draft.chosen_apps.push(exe), cx);
+        self.change(|settings| settings.chosen_apps.push(exe), cx);
     }
 
     fn remove(&mut self, exe: &str, cx: &mut Context<Self>) {
-        self.change(|draft| draft.chosen_apps.retain(|app| app != exe), cx);
+        self.change(|settings| settings.chosen_apps.retain(|app| app != exe), cx);
     }
 }
 
@@ -231,12 +222,10 @@ impl Render for CapturePage {
                             .on_click(cx.listener(move |page, _, _, cx| page.remove(&exe, cx))),
                     )
             }))
-            .children(chosen_hint.map(|hint| {
-                Label::new(hint)
-                    .id(CHOSEN_HINT)
-                    .text_sm()
-                    .text_color(muted)
-            }));
+            .children(
+                chosen_hint
+                    .map(|hint| Label::new(hint).id(CHOSEN_HINT).text_sm().text_color(muted)),
+            );
 
         let open_apps = v_flex()
             .gap_2()
@@ -267,9 +256,7 @@ impl Render for CapturePage {
                             .label("Add")
                             .outline()
                             .disabled(full)
-                            .on_click(
-                                cx.listener(move |page, _, _, cx| page.add(exe.clone(), cx)),
-                            ),
+                            .on_click(cx.listener(move |page, _, _, cx| page.add(exe.clone(), cx))),
                     )
             }));
 
@@ -305,12 +292,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver};
 
-    use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{ElementId, TestAppContext, WindowOptions};
-    use recorder_core::settings::Settings;
-
     use super::*;
     use crate::engine::EngineRequest;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, TestAppContext, WindowOptions};
 
     fn window(id: u64, exe: &str, title: &str) -> OpenWindow {
         OpenWindow {
@@ -550,8 +535,12 @@ mod tests {
     #[gpui_kit::test]
     fn refresh_lists_the_apps_open_now(cx: &mut TestAppContext) {
         let f = Fixture::in_apps_mode(&[], cx);
-        f.open.borrow_mut().retain(|window| window.exe == "notepad.exe");
-        f.open.borrow_mut().push(window(9, "mspaint.exe", "Untitled"));
+        f.open
+            .borrow_mut()
+            .retain(|window| window.exe == "notepad.exe");
+        f.open
+            .borrow_mut()
+            .push(window(9, "mspaint.exe", "Untitled"));
         assert_eq!(f.rows(OPEN_APP, cx).len(), 3);
 
         f.click(REFRESH, cx);

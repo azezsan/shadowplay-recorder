@@ -626,9 +626,7 @@ impl Chooser {
         });
 
         let pictured = seen.app_pictured
-            && window.is_some_and(|window| {
-                !window.minimised && Some(window.id) == self.apps.aimed
-            });
+            && window.is_some_and(|window| !window.minimised && Some(window.id) == self.apps.aimed);
         self.apps.aimed = window.map(|window| window.id);
         if pictured {
             self.apps.missing_since = None;
@@ -675,9 +673,11 @@ impl Chooser {
             screen,
             game: None,
             look: ask,
-            news: news.filter(|news| self.told != Some(*news)).inspect(|news| {
-                self.told = Some(*news);
-            }),
+            news: news
+                .filter(|news| self.told != Some(*news))
+                .inspect(|news| {
+                    self.told = Some(*news);
+                }),
             app: window.cloned(),
         }
     }

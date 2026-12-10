@@ -180,3 +180,31 @@ fn seeking_continues_from_the_picture_shown_at_that_time() {
         assert!(shows(&picture, COLOURS[0]), "{codec:?}");
     }
 }
+
+#[test]
+fn a_still_is_the_picture_on_show_at_a_time_no_wider_than_asked() {
+    let video = TestVideo {
+        width: 640,
+        height: 360,
+        ..TestVideo::new(TestCodec::H264)
+    };
+    let file = video.make();
+    let media = recorder_media::open(file.path()).unwrap();
+
+    let first = media.still(Duration::ZERO, 320).unwrap();
+    let second = media.still(Duration::from_millis(1500), 320).unwrap();
+
+    assert_eq!((first.width, first.height), (320, 180));
+    assert!(shows(&first, COLOURS[0]));
+    assert!(shows(&second, COLOURS[1]));
+}
+
+#[test]
+fn a_still_past_the_end_is_the_last_picture() {
+    let file = TestVideo::new(TestCodec::H264).make();
+    let media = recorder_media::open(file.path()).unwrap();
+
+    let still = media.still(Duration::from_secs(60), 320).unwrap();
+
+    assert!(shows(&still, COLOURS[1]));
+}

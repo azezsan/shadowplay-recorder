@@ -3,6 +3,8 @@
 
 pub mod activity;
 pub mod capture;
+pub mod games;
+pub mod library;
 pub mod player;
 pub mod settings;
 pub mod setup;

@@ -58,6 +58,10 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
 }
 
+pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
+    false
+}
+
 pub fn keep_awake(_awake: bool) {}
 
 pub fn hide_console(_process: &mut std::process::Command) {}

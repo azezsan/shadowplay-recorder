@@ -34,7 +34,7 @@ The piece that turns one game's own signals into match events. Deadlock's is the
 _Avoid_: Profile, plugin
 
 **Play session**:
-One run of a game, from the game starting to the game closing. A game without a detector gets one recording per play session.
+One run of a game without a detector, from the game being in front to the game closing or a second game taking its place. Alt+Tab away and back does not end it. It gets one recording.
 _Avoid_: Game session, run
 
 **Phase**:
@@ -141,6 +141,22 @@ _Avoid_: Headroom, buffer
 **Library**:
 Every recording, clip, screenshot and export under the recordings folder, as the app lists them.
 _Avoid_: Gallery, collection
+
+**Item**:
+One file of the library: a recording, a clip, a screenshot or an export.
+_Avoid_: Entry, media, asset
+
+**Index**:
+The SQLite file in the app's data folder that caches what is slow to read from an item's file and holds what only the app knows about it. The folder is the truth; the index can be deleted.
+_Avoid_: Database, catalogue
+
+**Thumbnail**:
+The small picture on an item's card, made by the app from the file and cached in the app's data folder.
+_Avoid_: Preview, poster
+
+**Card**:
+One item as the library page shows it: its thumbnail, title, when it was made and its size.
+_Avoid_: Tile, cell
 
 **Kept**:
 The mark on a library item that stops every retention rule from deleting or counting it.

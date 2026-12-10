@@ -766,7 +766,10 @@ fn working_name(folder: &Path) -> PathBuf {
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     /// Pause, instant replay and screenshots come with later work.
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        Capabilities {
+            play_sessions: true,
+            ..Capabilities::default()
+        }
     }
 
     fn setup_checks(&self) -> &'static [RecorderCheck] {

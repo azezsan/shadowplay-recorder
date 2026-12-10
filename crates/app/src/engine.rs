@@ -85,6 +85,10 @@ fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<En
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
+        let seen = engine.take_seen_games();
+        if !seen.is_empty() {
+            let _ = events.send_blocking(AppEvent::GamesSeen(seen));
+        }
         if engine.recorder().capture_notice() != capture_notice.as_deref() {
             capture_notice = engine.recorder().capture_notice().map(str::to_string);
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
