@@ -139,6 +139,24 @@ _Avoid_: Pinned, favourite, protected
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
 
+### Playing
+
+**Picture**:
+One still image of a video, as decoded for the window.
+_Avoid_: Image, still
+
+**Sound track**:
+One stream of sound inside a video file. A recording can hold several, such as the game and the microphone.
+_Avoid_: Audio stream, channel
+
+**Sound clock**:
+The time of the sound being heard right now. It decides which picture is on screen: the picture follows the sound, never the other way round.
+_Avoid_: Audio clock, master clock
+
+**Readout**:
+The player's own figures, off unless switched on: pictures shown, pictures dropped, processor and memory use.
+_Avoid_: Stats, debug overlay, HUD
+
 ### Posting
 
 **Site**:

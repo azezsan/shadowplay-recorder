@@ -3,11 +3,12 @@
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Entity, Window, div};
+use gpui_kit::{AnyView, App, Context, Entity, Subscription, Window, div};
 use recorder_core::activity::Recent;
 use recorder_core::engine::Status;
 
 use crate::pages::activity::{self, ActivityPage, Report};
+use crate::pages::player::{self, PlayerPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
@@ -37,6 +38,7 @@ pub struct MainWindow {
     pages: Vec<Page>,
     /// The position in `pages` of the page shown.
     shown: usize,
+    _video_asked_for: Subscription,
 }
 
 impl MainWindow {
@@ -49,6 +51,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
+        // Read before the player page is made, which takes the video.
+        let video = player::asked(cx);
+        let video_waiting = video.read(cx).is_waiting();
         // Every page, in the order of the tabs. A new page is one line here.
         let pages = vec![
             Page::new(
@@ -65,8 +70,20 @@ impl MainWindow {
                 cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
             ),
             Page::new(test_recording::PAGE, cx.new(|_| TestRecordingPage::new())),
+            Page::new(player::PAGE, cx.new(PlayerPage::new)),
         ];
-        cx.new(|_| Self { pages, shown: 0 })
+        // Asking for a video to be played brings the player page forward,
+        // also when it was asked for before the window opened.
+        let player_page = pages.iter().position(|page| page.name == player::PAGE);
+        let shown = player_page.filter(|_| video_waiting).unwrap_or(0);
+        cx.new(|cx| Self {
+            pages,
+            shown,
+            _video_asked_for: cx.observe(&video, move |window: &mut Self, _, cx| {
+                window.shown = player_page.unwrap_or(window.shown);
+                cx.notify();
+            }),
+        })
     }
 }
 

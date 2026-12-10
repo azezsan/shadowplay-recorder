@@ -23,6 +23,9 @@ jobs:
     env:
       GITLEAKS_VERSION: 8.30.1
       GH_TOKEN: ${{ github.token }}
+      # The FFmpeg bindings are generated with libclang, which the runner
+      # has as part of LLVM.
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
       OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
@@ -50,6 +53,12 @@ jobs:
           # Not unzip: some Windows runner images ship without it.
           7z x -y -bso0 "$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" "-o$RUNNER_TEMP/gitleaks"
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+      # `pnpm check` fetches the pinned FFmpeg into this folder if it is
+      # not there. The script holds the pin, so its hash is the key.
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
       - run: pnpm check
 
   app:
@@ -62,6 +71,7 @@ jobs:
       run:
         shell: bash
     env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
       OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
@@ -75,6 +85,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: app-release
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
+      # The pack step below takes FFmpeg's libraries from `$FFMPEG_DIR/bin`.
+      - name: Fetch the pinned FFmpeg
+        run: |
+          node scripts/ffmpeg.ts
+          echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg" >> "$GITHUB_ENV"
       # The OBS runtime the recorder process's build script downloads. See
       # crates/recorder/build.rs.
       - uses: actions/cache@v4
@@ -82,10 +101,16 @@ jobs:
           path: ${{ runner.temp }}/obs-runtime
           key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
       - run: cargo build --release --locked -p recorder-app -p recorder-process
+      # The app loads FFmpeg's libraries from its own folder.
+      - name: Put the app and FFmpeg's libraries in one folder
+        run: |
+          mkdir recorder-app
+          cp target/release/recorder-app.exe recorder-app/
+          cp .ffmpeg/bin/{avcodec,avformat,avutil,swresample,swscale}-*.dll recorder-app/
       - uses: actions/upload-artifact@v7
         with:
           name: recorder-app-windows
-          path: target/release/recorder-app.exe
+          path: recorder-app/
           if-no-files-found: error
       - uses: actions/setup-dotnet@v6
         with:
@@ -93,10 +118,8 @@ jobs:
       - name: Install Velopack's packer
         run: dotnet tool install --global vpk --version "$(node scripts/app-package.ts vpk-version)"
       # No earlier release is fetched, so no small update package is made.
-      # `--no-ffmpeg` goes once the build fetches the pinned FFmpeg and sets
-      # FFMPEG_DIR; see release-app.yml.
       - name: Pack the Setup
-        run: node scripts/app-package.ts pack --no-previous --no-ffmpeg
+        run: node scripts/app-package.ts pack --no-previous
       - uses: actions/upload-artifact@v7
         with:
           name: recorder-app-setup

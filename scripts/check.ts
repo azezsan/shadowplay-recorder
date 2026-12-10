@@ -3,10 +3,13 @@
 
 import { spawnSync } from "node:child_process";
 import process from "node:process";
+import { withFfmpegOnPath } from "./ffmpeg.ts";
 
 const onWindows = process.platform === "win32";
 
 const steps: [name: string, command: string][] = [
+  // First: the Rust build links FFmpeg, and the tests make videos with it.
+  ["FFmpeg is set up", "node scripts/ffmpeg.ts"],
   // Generators first: the UI bundle is embedded by the Rust build, and a
   // debug build of the app regenerates the TypeScript bindings.
   ["build the UI", "pnpm ui:build"],
@@ -39,7 +42,9 @@ const steps: [name: string, command: string][] = [
 
 for (const [name, command] of steps) {
   console.log(`\n── ${name}: ${command}`);
-  const result = spawnSync(command, { stdio: "inherit", shell: true });
+  // On Windows the test programs load FFmpeg's DLLs from the path.
+  const env = withFfmpegOnPath(process.env);
+  const result = spawnSync(command, { stdio: "inherit", shell: true, env });
   if (result.status !== 0) {
     console.error(`\n✗ ${name} failed`);
     process.exit(result.status ?? 1);
