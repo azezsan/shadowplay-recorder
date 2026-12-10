@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -10,8 +11,8 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW,
-    RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
@@ -279,6 +280,53 @@ pub fn steam_root() -> Option<PathBuf> {
     path.is_dir().then_some(path)
 }
 
+/// Where Windows keeps its own edition, release and build.
+const WINDOWS_VERSION_KEY: PCWSTR = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+
+fn windows_version_text(name: PCWSTR) -> String {
+    let mut buffer = [0u16; 256];
+    let mut bytes = size_of_val(&buffer) as u32;
+    // SAFETY: `buffer` is writable for `bytes` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            WINDOWS_VERSION_KEY,
+            name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            Some(&mut bytes),
+        )
+    };
+    if status.is_err() {
+        return String::new();
+    }
+    text(&buffer)
+}
+
+pub fn system_version() -> String {
+    let mut revision = 0u32;
+    let mut bytes = size_of_val(&revision) as u32;
+    // SAFETY: `revision` is writable for `bytes` bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            WINDOWS_VERSION_KEY,
+            w!("UBR"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut revision).cast::<c_void>()),
+            Some(&mut bytes),
+        )
+    };
+    crate::report::windows_version(
+        &windows_version_text(w!("EditionID")),
+        &windows_version_text(w!("DisplayVersion")),
+        &windows_version_text(w!("CurrentBuild")),
+        status.is_ok().then_some(revision),
+    )
+}
+
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     let path = wide(path);
     let (mut free, mut total) = (0u64, 0u64);
@@ -409,4 +457,64 @@ pub fn focus_process(name: &str) -> bool {
         }
         GetForegroundWindow() == window
     }
+}
+
+/// The commands Windows runs when this user logs in, by name.
+const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+/// Task Manager's startup list: a value here can switch a `Run` entry off
+/// without removing it.
+const STARTUP_APPROVED_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// What Task Manager writes for an entry that is switched on.
+const STARTUP_APPROVED: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// `Ok(None)` when the key or value a registry call asked for is not there.
+fn if_present<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
+    // ERROR_FILE_NOT_FOUND as an HRESULT.
+    const NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.code().0 == NOT_FOUND => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn login_command(name: &str) -> io::Result<Option<String>> {
+    use windows_registry::CURRENT_USER;
+
+    let run = CURRENT_USER
+        .open(RUN_KEY)
+        .and_then(|key| key.get_string(name));
+    let Some(command) = if_present(run)? else {
+        return Ok(None);
+    };
+    let approved = CURRENT_USER
+        .open(STARTUP_APPROVED_KEY)
+        .and_then(|key| key.get_value(name));
+    // Switched on unless Task Manager wrote a time it was switched off at,
+    // which is the last eight bytes.
+    let switched_off = if_present(approved)?.is_some_and(|value| {
+        let bytes: &[u8] = &value;
+        bytes.len() >= 8 && bytes[bytes.len() - 8..].iter().any(|&byte| byte != 0)
+    });
+    Ok((!switched_off).then_some(command))
+}
+
+pub fn set_login_command(name: &str, command: Option<&str>) -> io::Result<()> {
+    use windows_registry::{CURRENT_USER, Type};
+
+    let Some(command) = command else {
+        let removed = CURRENT_USER
+            .options()
+            .write()
+            .open(RUN_KEY)
+            .and_then(|key| key.remove_value(name));
+        return if_present(removed).map(|_| ());
+    };
+    CURRENT_USER.create(RUN_KEY)?.set_string(name, command)?;
+    let approved = CURRENT_USER.options().write().open(STARTUP_APPROVED_KEY);
+    if let Some(key) = if_present(approved)? {
+        key.set_bytes(name, Type::Bytes, &STARTUP_APPROVED)?;
+    }
+    Ok(())
 }

@@ -162,8 +162,54 @@ pub fn has_console_log_option(
     answer
 }
 
+/// Steam installs on disk for tests, here and in the setup checklist's.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// A Steam install whose second library holds Deadlock.
+    pub fn steam_with_deadlock(dir: &Path) -> (PathBuf, PathBuf) {
+        let steam = dir.join("Steam");
+        let library = dir.join("Library");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+        fs::create_dir_all(library.join("steamapps")).unwrap();
+        let escaped = library.to_string_lossy().replace('\\', r"\\");
+        fs::write(
+            steam.join("steamapps").join("libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{escaped}" }} }}"#,
+                steam.to_string_lossy().replace('\\', r"\\")
+            ),
+        )
+        .unwrap();
+        fs::write(
+            library.join("steamapps").join("appmanifest_1422450.acf"),
+            "",
+        )
+        .unwrap();
+        (steam, library)
+    }
+
+    pub fn write_launch_options(steam: &Path, user: &str, options: &str) {
+        let config = steam.join("userdata").join(user).join("config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("localconfig.vdf"),
+            format!(
+                r#""UserLocalConfigStore" {{ "Software" {{ "valve" {{ "Steam" {{ "apps" {{
+                    "730" {{ "LaunchOptions" "-novid" }}
+                    "1422450" {{ "LaunchOptions" "{options}" }}
+                }} }} }} }} }}"#
+            ),
+        )
+        .unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::{steam_with_deadlock, write_launch_options};
     use super::*;
     use crate::detector::deadlock::CONSOLE_LOG;
     use crate::game::DEADLOCK;
@@ -190,29 +236,6 @@ mod tests {
         assert_eq!(parse_vdf(r#""a" }"#), None, "stray brace");
     }
 
-    /// A Steam install whose second library holds Deadlock.
-    fn steam_with_deadlock(dir: &Path) -> (PathBuf, PathBuf) {
-        let steam = dir.join("Steam");
-        let library = dir.join("Library");
-        fs::create_dir_all(steam.join("steamapps")).unwrap();
-        fs::create_dir_all(library.join("steamapps")).unwrap();
-        let escaped = library.to_string_lossy().replace('\\', r"\\");
-        fs::write(
-            steam.join("steamapps").join("libraryfolders.vdf"),
-            format!(
-                r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{escaped}" }} }}"#,
-                steam.to_string_lossy().replace('\\', r"\\")
-            ),
-        )
-        .unwrap();
-        fs::write(
-            library.join("steamapps").join("appmanifest_1422450.acf"),
-            "",
-        )
-        .unwrap();
-        (steam, library)
-    }
-
     #[test]
     fn finds_the_console_log_in_another_library() {
         let dir = tempfile::tempdir().unwrap();
@@ -229,21 +252,6 @@ mod tests {
         );
         fs::remove_file(library.join("steamapps").join("appmanifest_1422450.acf")).unwrap();
         assert_eq!(console_log_path(&steam, &DEADLOCK, &CONSOLE_LOG), None);
-    }
-
-    fn write_launch_options(steam: &Path, user: &str, options: &str) {
-        let config = steam.join("userdata").join(user).join("config");
-        fs::create_dir_all(&config).unwrap();
-        fs::write(
-            config.join("localconfig.vdf"),
-            format!(
-                r#""UserLocalConfigStore" {{ "Software" {{ "valve" {{ "Steam" {{ "apps" {{
-                    "730" {{ "LaunchOptions" "-novid" }}
-                    "1422450" {{ "LaunchOptions" "{options}" }}
-                }} }} }} }} }}"#
-            ),
-        )
-        .unwrap();
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::{DiskSpace, ElevationError};
@@ -17,6 +18,10 @@ pub fn app_files(_path: &str) -> AppFiles {
 
 pub fn windows_folder() -> Option<String> {
     None
+}
+
+pub fn system_version() -> String {
+    format!("{} (not Windows)", std::env::consts::OS)
 }
 
 pub fn steam_root() -> Option<PathBuf> {
@@ -39,4 +44,19 @@ pub fn is_foreground(_name: &str) -> bool {
 
 pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
+}
+
+pub fn login_command(_name: &str) -> io::Result<Option<String>> {
+    Err(not_windows())
+}
+
+pub fn set_login_command(_name: &str, _command: Option<&str>) -> io::Result<()> {
+    Err(not_windows())
+}
+
+fn not_windows() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "starting at login is only available on Windows",
+    )
 }

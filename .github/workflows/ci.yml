@@ -40,12 +40,14 @@ jobs:
         run: |
           gh release download "v$GITLEAKS_VERSION" --repo gitleaks/gitleaks \
             --pattern "gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" --dir "$RUNNER_TEMP"
-          unzip -q "$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" -d "$RUNNER_TEMP/gitleaks"
+          # Not unzip: some Windows runner images ship without it.
+          7z x -y -bso0 "$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" "-o$RUNNER_TEMP/gitleaks"
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
       - run: pnpm check
 
   app:
-    # The new GPUI app, built for the one platform it ships on. The owner
+    # The new GPUI app, built and packed for the one platform it ships on,
+    # as the release workflow does it but without publishing. The owner
     # downloads the artifact to try a change on a real PC. Not a required
     # check: `check` already builds, lints and tests the crate.
     runs-on: windows-latest
@@ -54,6 +56,9 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
@@ -63,4 +68,19 @@ jobs:
         with:
           name: recorder-app-windows
           path: target/release/recorder-app.exe
+          if-no-files-found: error
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Velopack's packer
+        run: dotnet tool install --global vpk --version "$(node scripts/app-package.ts vpk-version)"
+      # No earlier release is fetched, so no small update package is made.
+      # `--no-ffmpeg` goes once the build fetches the pinned FFmpeg and sets
+      # FFMPEG_DIR; see release-app.yml.
+      - name: Pack the Setup
+        run: node scripts/app-package.ts pack --no-previous --no-ffmpeg
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recorder-app-setup
+          path: target/app-package/releases/*-Setup.exe
           if-no-files-found: error
