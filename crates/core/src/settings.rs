@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::game::GameIdentity;
+use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
 
 /// The longest stop delay the app honours.
@@ -24,6 +25,17 @@ pub enum RetentionRule {
     SizeCap,
     /// Let recordings use the whole disk except the free-space reserve.
     FillDisk,
+}
+
+/// What a recording is a picture of, for the built-in recorder.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureMode {
+    /// The game in front, or the main screen.
+    #[default]
+    FullScreen,
+    /// The chosen apps' windows. With none chosen it is the full screen.
+    Apps,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -46,6 +58,11 @@ pub struct Settings {
     /// Console log location, set only when it could not be found through
     /// Steam.
     pub console_log: Option<String>,
+
+    pub capture_mode: CaptureMode,
+    /// The chosen apps, by executable name, at most [`MOST_APPS`]. Kept
+    /// while the full screen is recorded, for switching back.
+    pub chosen_apps: Vec<String>,
 }
 
 impl Default for Settings {
@@ -59,6 +76,8 @@ impl Default for Settings {
             stop_delay_seconds: 10,
             focus_on_match_start: true,
             console_log: None,
+            capture_mode: CaptureMode::FullScreen,
+            chosen_apps: Vec::new(),
         }
     }
 }
@@ -80,7 +99,18 @@ impl Settings {
         if blank(&self.console_log) {
             self.console_log = None;
         }
+        self.chosen_apps = distinct_apps(&self.chosen_apps);
+        self.chosen_apps.truncate(MOST_APPS);
         self
+    }
+
+    /// The apps to record instead of the full screen. None while the full
+    /// screen is what is recorded.
+    pub fn apps_to_record(&self) -> &[String] {
+        match self.capture_mode {
+            CaptureMode::FullScreen => &[],
+            CaptureMode::Apps => &self.chosen_apps,
+        }
     }
 
     /// ShadowPlay saves each game's recordings in a subfolder named after
@@ -221,6 +251,7 @@ pub enum Field {
     MaxSizeGb,
     ReserveGb,
     StopDelaySeconds,
+    ChosenApps,
 }
 
 /// Why a value in the window was not accepted. The message is a sentence
@@ -246,6 +277,8 @@ pub struct Draft {
     pub stop_delay_seconds: String,
     pub focus_on_match_start: bool,
     pub console_log: Option<String>,
+    pub capture_mode: CaptureMode,
+    pub chosen_apps: Vec<String>,
 }
 
 impl Draft {
@@ -259,6 +292,8 @@ impl Draft {
             stop_delay_seconds: settings.stop_delay_seconds.to_string(),
             focus_on_match_start: settings.focus_on_match_start,
             console_log: settings.console_log.clone(),
+            capture_mode: settings.capture_mode,
+            chosen_apps: settings.chosen_apps.clone(),
         }
     }
 
@@ -305,6 +340,10 @@ impl Draft {
                 saved.stop_delay_seconds
             }
         };
+        let chosen_apps = distinct_apps(&self.chosen_apps);
+        if chosen_apps.len() > MOST_APPS {
+            refuse(Field::ChosenApps, "Choose at most five apps.");
+        }
 
         let settings = Settings {
             recordings_folder: self.recordings_folder.clone(),
@@ -315,6 +354,8 @@ impl Draft {
             stop_delay_seconds,
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+            capture_mode: self.capture_mode,
+            chosen_apps,
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -326,6 +367,18 @@ impl Draft {
             Err(refusals)
         }
     }
+}
+
+/// The apps named in `apps`, each once. Windows does not tell `Code.exe`
+/// from `code.exe`, so neither does this.
+fn distinct_apps(apps: &[String]) -> Vec<String> {
+    let mut distinct: Vec<String> = Vec::new();
+    for app in apps.iter().map(|app| app.trim()) {
+        if !app.is_empty() && !distinct.iter().any(|had| had.eq_ignore_ascii_case(app)) {
+            distinct.push(app.to_string());
+        }
+    }
+    distinct
 }
 
 /// A typed size in GB the app can honour: a number, 1 or more.
@@ -365,11 +418,78 @@ mod tests {
             stop_delay_seconds: 45,
             focus_on_match_start: false,
             console_log: Some(r"D:\console.log".into()),
+            capture_mode: CaptureMode::Apps,
+            chosen_apps: vec!["notepad.exe".into(), "Code.exe".into()],
         };
         let draft = Draft::of(&settings);
         assert_eq!(draft.max_size_gb, "120.5");
         assert_eq!(draft.reserve_gb, "30");
         assert_eq!(draft.check(&Settings::default(), no_disk), Ok(settings));
+    }
+
+    #[test]
+    fn the_chosen_apps_are_recorded_only_in_apps_mode() {
+        let mut settings = Settings {
+            chosen_apps: vec!["notepad.exe".into()],
+            ..Settings::default()
+        };
+        assert_eq!(settings.apps_to_record(), [] as [String; 0]);
+
+        settings.capture_mode = CaptureMode::Apps;
+        assert_eq!(settings.apps_to_record(), ["notepad.exe"]);
+    }
+
+    #[test]
+    fn an_app_is_chosen_once_whatever_the_case_of_its_letters() {
+        let draft = Draft {
+            chosen_apps: vec![
+                "Code.exe".into(),
+                " code.EXE ".into(),
+                "".into(),
+                "notepad.exe".into(),
+            ],
+            ..Draft::of(&Settings::default())
+        };
+
+        let settings = draft.check(&Settings::default(), no_disk).unwrap();
+
+        assert_eq!(settings.chosen_apps, ["Code.exe", "notepad.exe"]);
+    }
+
+    #[test]
+    fn a_sixth_chosen_app_is_refused() {
+        let apps = |count: usize| (1..=count).map(|n| format!("app{n}.exe")).collect();
+        let five = Draft {
+            chosen_apps: apps(5),
+            ..Draft::of(&Settings::default())
+        };
+        let six = Draft {
+            chosen_apps: apps(6),
+            ..Draft::of(&Settings::default())
+        };
+
+        assert!(five.check(&Settings::default(), no_disk).is_ok());
+        assert_eq!(
+            refusals(&six),
+            [(Field::ChosenApps, "Choose at most five apps.".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_settings_file_with_too_many_apps_keeps_the_first_five() {
+        let file = tempfile::tempdir().unwrap().path().join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"captureMode":"apps","chosenApps":["a.exe","b.exe","c.exe","d.exe","e.exe","f.exe"]}"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load(&file);
+
+        assert_eq!(settings.capture_mode, CaptureMode::Apps);
+        assert_eq!(settings.chosen_apps.len(), 5);
+        assert_eq!(settings.chosen_apps.last().unwrap(), "e.exe");
     }
 
     #[test]

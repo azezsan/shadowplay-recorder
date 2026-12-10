@@ -20,12 +20,22 @@
 //! - A picture is looked at ([`crate::black`]) and a black one is not
 //!   trusted: the screen changes to its other method, and a game whose
 //!   picture is black while the screen has one is recorded from the screen.
+//!
+//! With chosen apps (item 11) none of that applies. The picture is then the
+//! window of one chosen app, from OBS's window capture:
+//!
+//! - The chosen app in front is recorded. With none in front it is the
+//!   last one recorded, while it is open.
+//! - After [`NO_APP_PICTURE`] without a picture from a chosen app the
+//!   screen is recorded instead, and the reason is told. The app capture
+//!   stays aimed, and takes the picture back when it has one.
+//! - With no app chosen everything is as if apps had never been heard of.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::time::Duration;
 
-use recorder_core::recorder_process::protocol::{Capture, FollowedGame};
+use recorder_core::recorder_process::protocol::{Capture, FollowedGame, MOST_APPS};
 
 /// How long another window must stay in front before it takes the capture.
 pub const TAKE_OVER: Duration = Duration::from_secs(3);
@@ -75,6 +85,9 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(10);
 pub const COMPARE_AFTER: Duration = Duration::from_secs(2);
 /// How many processes are remembered. More than anyone starts in a day.
 const REMEMBERED: usize = 32;
+/// How long the chosen apps may give no picture before the screen is
+/// recorded instead.
+pub const NO_APP_PICTURE: Duration = Duration::from_secs(2);
 
 /// How OBS captures a screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +146,35 @@ pub struct Seen {
     pub hooked: bool,
     /// The look the last step asked for, if it asked.
     pub look: Option<Look>,
+    /// The windows that are open, whosever they are. Only read while apps
+    /// are chosen.
+    pub open: Vec<AppWindow>,
+    /// OBS says the app capture has a picture.
+    pub app_pictured: bool,
+}
+
+/// An app's window, as Windows lists it: one with a title and no owner,
+/// the kind Alt+Tab shows.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppWindow {
+    /// Windows's own number for the window, which tells two windows of one
+    /// app apart.
+    pub id: u64,
+    pub pid: u32,
+    /// The exe's file name.
+    pub exe: String,
+    pub title: String,
+    pub class: String,
+    pub minimised: bool,
+    /// It is the window in front, or a dialog of its is.
+    pub in_front: bool,
+}
+
+impl AppWindow {
+    /// OBS's name for the window, as its `window` setting takes it.
+    pub fn window_id(&self) -> String {
+        window_id(&self.title, &self.class, &self.exe)
+    }
 }
 
 /// The window the game capture is aimed at.
@@ -166,6 +208,9 @@ pub struct Wanted {
     pub look: bool,
     /// Set when what gives the picture, or the reason, changed.
     pub news: Option<News>,
+    /// The app capture, aimed at this window of a chosen app. With `screen`
+    /// it has no picture and the screen stands in for it.
+    pub app: Option<AppWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +235,18 @@ pub enum Why {
     /// The game's picture is black and the screen is being looked at.
     Comparing,
     GaveUp(GaveUp),
+
+    /// The chosen app in front is recorded.
+    AppInFront,
+    /// No chosen app is in front, so the last one recorded still is.
+    LastApp,
+    /// The screen, because no chosen app is in front and the last one
+    /// recorded is not open.
+    NoApp,
+    /// The screen, because the chosen app is minimised.
+    AppMinimised,
+    /// The screen, because the chosen app's window gave no picture.
+    AppNoPicture,
 }
 
 /// Why a game is recorded from the screen for as long as its process lives.
@@ -218,7 +275,24 @@ impl fmt::Display for Why {
                 "the game capture gave a black picture while the screen had one"
             }
             Self::GaveUp(GaveUp::NoPicture) => "the game capture gave no picture for a minute",
+            Self::AppInFront => "the chosen app in front is recorded",
+            Self::LastApp => "no chosen app is in front, so the last one recorded still is",
+            Self::NoApp => "no chosen app is in front and the last one recorded is not open",
+            Self::AppMinimised => "the chosen app is minimised",
+            Self::AppNoPicture => "the chosen app gave no picture for two seconds",
         })
+    }
+}
+
+/// The reason as the app is told it: `why`, and the app it is about.
+pub fn reason(why: Why, app: Option<&AppWindow>) -> String {
+    let about_an_app = matches!(
+        why,
+        Why::AppInFront | Why::LastApp | Why::AppMinimised | Why::AppNoPicture
+    );
+    match app.filter(|_| about_an_app) {
+        Some(app) => format!("{why} ({})", app.exe),
+        None => why.to_string(),
     }
 }
 
@@ -352,8 +426,23 @@ struct Screen {
     switches: u8,
 }
 
+/// The chosen apps, and how recording them stands.
+#[derive(Debug, Default)]
+struct Apps {
+    /// Their exes' names, in lower case.
+    chosen: Vec<String>,
+    /// The process of the app that last gave the picture.
+    recorded: Option<Key>,
+    /// The window the last step aimed the app capture at. A picture only
+    /// counts when it is this window's.
+    aimed: Option<u64>,
+    /// Since when no chosen app gives a picture.
+    missing_since: Option<Duration>,
+}
+
 #[derive(Debug)]
 pub struct Chooser {
+    apps: Apps,
     game: Option<FollowedGame>,
     /// The process whose window is in front, and since when.
     candidate: Option<Key>,
@@ -377,6 +466,7 @@ impl Default for Chooser {
 impl Chooser {
     pub fn new() -> Self {
         Self {
+            apps: Apps::default(),
             game: None,
             candidate: None,
             candidate_since: Duration::ZERO,
@@ -400,10 +490,35 @@ impl Chooser {
         self.game = game;
     }
 
-    /// True if a game is followed. Without one the window in front does
-    /// not matter and need not be looked up.
+    /// True if a game is followed and no app is chosen. Otherwise the
+    /// window in front does not matter and need not be looked up.
     pub fn is_following(&self) -> bool {
-        self.game.is_some()
+        self.game.is_some() && !self.has_apps()
+    }
+
+    /// The apps to record instead of the full screen, by exe name. The
+    /// first [`MOST_APPS`] count. None means the full screen again.
+    pub fn choose_apps(&mut self, apps: &[String]) {
+        let mut chosen: Vec<String> = Vec::new();
+        for app in apps.iter().map(|app| app.trim().to_lowercase()) {
+            if !app.is_empty() && !chosen.contains(&app) && chosen.len() < MOST_APPS {
+                chosen.push(app);
+            }
+        }
+        if chosen != self.apps.chosen {
+            // An app that is still chosen goes on being recorded.
+            let recorded = self.apps.recorded.take();
+            self.apps = Apps {
+                recorded: recorded.filter(|(_, exe)| chosen.contains(exe)),
+                chosen,
+                ..Apps::default()
+            };
+        }
+    }
+
+    /// True if apps are chosen. The open windows are only needed then.
+    pub fn has_apps(&self) -> bool {
+        !self.apps.chosen.is_empty()
     }
 
     /// True if `exe` is the followed game's.
@@ -422,6 +537,9 @@ impl Chooser {
     /// Takes in what the recorder sees at `now`, a time on any steady
     /// clock, and says what should be showing.
     pub fn step(&mut self, now: Duration, seen: &Seen) -> Wanted {
+        if self.has_apps() {
+            return self.step_apps(now, seen);
+        }
         self.settle(now, seen.front.as_ref());
         let look = self.asked.take().zip(seen.look);
 
@@ -491,6 +609,96 @@ impl Chooser {
                 self.told = Some(news);
                 news
             }),
+            app: None,
+        }
+    }
+
+    /// A step while apps are chosen. The game capture is not used: a game
+    /// that is to be recorded this way is chosen like any other app.
+    fn step_apps(&mut self, now: Duration, seen: &Seen) -> Wanted {
+        let look = self.asked.take().zip(seen.look);
+        if let Some(left) = self.current.take() {
+            self.leave(now, &left);
+        }
+        self.holder = None;
+        self.candidate = None;
+
+        let process_of = |window: &AppWindow| (window.pid, window.exe.to_lowercase());
+        let windows: Vec<&AppWindow> = seen
+            .open
+            .iter()
+            // OBS reads a window without a class as no window at all.
+            .filter(|window| !window.class.is_empty())
+            .filter(|window| self.apps.chosen.contains(&window.exe.to_lowercase()))
+            .collect();
+        let in_front = windows.iter().find(|window| window.in_front).copied();
+        // The chosen app in front, or else the last one recorded.
+        let window = in_front.or_else(|| {
+            let recorded = self.apps.recorded.as_ref()?;
+            let mut own = windows
+                .iter()
+                .filter(|window| process_of(window) == *recorded);
+            // The window that was being recorded, while it is open.
+            own.clone()
+                .find(|window| Some(window.id) == self.apps.aimed)
+                .or_else(|| own.next())
+                .copied()
+        });
+
+        let pictured = seen.app_pictured
+            && window.is_some_and(|window| {
+                !window.minimised && Some(window.id) == self.apps.aimed
+            });
+        self.apps.aimed = window.map(|window| window.id);
+        if pictured {
+            self.apps.missing_since = None;
+            self.apps.recorded = window.map(process_of);
+        }
+        let missing_for = match pictured {
+            true => Duration::ZERO,
+            false => now.saturating_sub(*self.apps.missing_since.get_or_insert(now)),
+        };
+
+        let mut ask = false;
+        let screen = if !pictured && missing_for >= NO_APP_PICTURE {
+            let look = match &look {
+                Some((Subject::Screen, look)) => Some(*look),
+                _ => None,
+            };
+            Some(self.screen.show(now, false, look, &mut ask))
+        } else {
+            self.screen.shown = false;
+            None
+        };
+        self.asked = ask.then_some(Subject::Screen);
+
+        // While a picture is only being waited for there is nothing to tell.
+        let news = match (pictured, screen, window) {
+            (true, ..) => Some(News {
+                capture: Capture::App,
+                why: match in_front {
+                    Some(_) => Why::AppInFront,
+                    None => Why::LastApp,
+                },
+            }),
+            (false, None, _) => None,
+            (false, Some(_), window) => Some(News {
+                capture: Capture::Screen,
+                why: match window {
+                    None => Why::NoApp,
+                    Some(window) if window.minimised => Why::AppMinimised,
+                    Some(_) => Why::AppNoPicture,
+                },
+            }),
+        };
+        Wanted {
+            screen,
+            game: None,
+            look: ask,
+            news: news.filter(|news| self.told != Some(*news)).inspect(|news| {
+                self.told = Some(*news);
+            }),
+            app: window.cloned(),
         }
     }
 
@@ -788,6 +996,7 @@ mod tests {
                 front: self.front.clone(),
                 hooked: self.hooked,
                 look: self.look.take(),
+                ..Seen::default()
             };
             let wanted = self.chooser.step(self.now, &seen);
             assert!(
@@ -1282,5 +1491,459 @@ mod tests {
             window_id("Tomb Raider: Legend #1", "TR:7", "tr.exe"),
             "Tomb Raider#3A Legend #221:TR#3A7:tr.exe"
         );
+    }
+
+    const NOTEPAD: &str = "notepad.exe";
+    const EDITOR: &str = "Code.exe";
+    const BROWSER: &str = "firefox.exe";
+
+    /// A desk of open windows, and OBS's app capture doing what a window
+    /// capture does: it has a picture a step after it is aimed at a window
+    /// that is open, not minimised and gives one.
+    struct Desk {
+        chooser: Chooser,
+        now: Duration,
+        open: Vec<AppWindow>,
+        /// Windows that give no picture, by exe.
+        dark: HashSet<&'static str>,
+        aimed: Option<u64>,
+        pictured: bool,
+        look: Option<Look>,
+        wanted: Option<Wanted>,
+        news: Vec<(Capture, Why)>,
+        screen_was_shown: bool,
+    }
+
+    impl Desk {
+        /// The notepad, the editor and the browser are open, the browser in
+        /// front.
+        fn new(chosen: &[&str]) -> Self {
+            let window = |id: u64, exe: &str| AppWindow {
+                id,
+                pid: 10 + id as u32,
+                exe: exe.into(),
+                title: format!("A document - {exe}"),
+                class: "Window".into(),
+                minimised: false,
+                in_front: exe == BROWSER,
+            };
+            let mut chooser = Chooser::new();
+            chooser.choose_apps(&chosen.iter().map(|app| app.to_string()).collect::<Vec<_>>());
+            Self {
+                chooser,
+                now: Duration::ZERO,
+                open: vec![window(1, NOTEPAD), window(2, EDITOR), window(3, BROWSER)],
+                dark: HashSet::new(),
+                aimed: None,
+                pictured: false,
+                look: None,
+                wanted: None,
+                news: Vec::new(),
+                screen_was_shown: false,
+            }
+        }
+
+        fn front(&mut self, exe: &str) {
+            for window in &mut self.open {
+                window.in_front = window.exe == exe;
+                window.minimised &= !window.in_front;
+            }
+        }
+
+        fn step(&mut self) {
+            let seen = Seen {
+                open: self.open.clone(),
+                app_pictured: self.pictured,
+                look: self.look.take(),
+                ..Seen::default()
+            };
+            let wanted = self.chooser.step(self.now, &seen);
+            let aim = wanted.app.as_ref().map(|window| window.id);
+            assert_eq!(wanted.game, None, "the game capture is used");
+            assert!(
+                !(self.pictured && aim == self.aimed && wanted.screen.is_some()),
+                "the screen and the app are both recorded at {:?}",
+                self.now
+            );
+
+            self.pictured = aim.is_some()
+                && aim == self.aimed
+                && self.open.iter().any(|window| {
+                    Some(window.id) == aim
+                        && !window.minimised
+                        && !self.dark.contains(window.exe.as_str())
+                });
+            self.aimed = aim;
+            if wanted.look {
+                self.look = Some(Look::Lit);
+            }
+            if let Some(news) = wanted.news {
+                self.news.push((news.capture, news.why));
+            }
+            self.screen_was_shown |= wanted.screen.is_some();
+            self.wanted = Some(wanted);
+            self.now += STEP;
+        }
+
+        fn run_for(&mut self, seconds: f32) {
+            let until = self.now + secs(seconds);
+            while self.now < until {
+                self.step();
+            }
+        }
+
+        /// What gives the picture now: the screen, an app's exe, or nothing.
+        fn records(&self) -> String {
+            let wanted = self.wanted.as_ref().unwrap();
+            match (&wanted.screen, &wanted.app) {
+                (Some(_), _) => "the screen".into(),
+                (None, Some(app)) if self.pictured => app.exe.clone(),
+                _ => "nothing".into(),
+            }
+        }
+    }
+
+    /// What happens on a desk, in order.
+    enum Then {
+        Front(&'static str),
+        Close(&'static str),
+        Minimise(&'static str),
+        /// The app's window gives no picture from now on, or gives one again.
+        Dark(&'static str),
+        Lit(&'static str),
+        Wait(f32),
+    }
+
+    #[test]
+    fn the_chosen_app_in_front_is_recorded_or_else_the_last_one_recorded() {
+        use Then::*;
+        struct Case {
+            name: &'static str,
+            chosen: &'static [&'static str],
+            then: &'static [Then],
+            records: &'static str,
+            why: Option<Why>,
+        }
+        let both = &[NOTEPAD, EDITOR];
+        let cases = [
+            Case {
+                name: "the chosen app in front is recorded",
+                chosen: both,
+                then: &[Front(NOTEPAD), Wait(1.0)],
+                records: NOTEPAD,
+                why: Some(Why::AppInFront),
+            },
+            Case {
+                name: "another chosen app in front takes over",
+                chosen: both,
+                then: &[Front(NOTEPAD), Wait(1.0), Front(EDITOR), Wait(1.0)],
+                records: EDITOR,
+                why: Some(Why::AppInFront),
+            },
+            Case {
+                name: "an app that is not chosen in front changes nothing",
+                chosen: both,
+                then: &[Front(NOTEPAD), Wait(1.0), Front(BROWSER), Wait(30.0)],
+                records: NOTEPAD,
+                why: Some(Why::LastApp),
+            },
+            Case {
+                name: "it is the last one recorded, not the first one chosen",
+                chosen: both,
+                then: &[
+                    Front(NOTEPAD),
+                    Wait(1.0),
+                    Front(EDITOR),
+                    Wait(1.0),
+                    Front(BROWSER),
+                    Wait(30.0),
+                ],
+                records: EDITOR,
+                why: Some(Why::LastApp),
+            },
+            Case {
+                name: "an exe is the same app in any case of letters",
+                chosen: &["NOTEPAD.EXE"],
+                then: &[Front(NOTEPAD), Wait(1.0)],
+                records: NOTEPAD,
+                why: Some(Why::AppInFront),
+            },
+            Case {
+                name: "with no chosen app recorded yet there is no picture for two seconds",
+                chosen: both,
+                then: &[Wait(2.0)],
+                records: "nothing",
+                why: None,
+            },
+            Case {
+                name: "and then the screen is recorded instead",
+                chosen: both,
+                then: &[Wait(2.25)],
+                records: "the screen",
+                why: Some(Why::NoApp),
+            },
+            Case {
+                name: "the last one recorded was closed: nothing for two seconds",
+                chosen: both,
+                then: &[
+                    Front(NOTEPAD),
+                    Wait(1.0),
+                    Front(BROWSER),
+                    Wait(1.0),
+                    Close(NOTEPAD),
+                    Wait(2.0),
+                ],
+                records: "nothing",
+                why: Some(Why::LastApp),
+            },
+            Case {
+                name: "and then the screen, though another chosen app is open",
+                chosen: both,
+                then: &[
+                    Front(NOTEPAD),
+                    Wait(1.0),
+                    Front(BROWSER),
+                    Wait(1.0),
+                    Close(NOTEPAD),
+                    Wait(2.25),
+                ],
+                records: "the screen",
+                why: Some(Why::NoApp),
+            },
+            Case {
+                name: "a chosen app in front that gives no picture: nothing for two seconds",
+                chosen: both,
+                then: &[Dark(NOTEPAD), Front(NOTEPAD), Wait(2.0)],
+                records: "nothing",
+                why: None,
+            },
+            Case {
+                name: "and then the screen",
+                chosen: both,
+                then: &[Dark(NOTEPAD), Front(NOTEPAD), Wait(2.25)],
+                records: "the screen",
+                why: Some(Why::AppNoPicture),
+            },
+            Case {
+                name: "an app whose picture comes back takes it back from the screen",
+                chosen: both,
+                then: &[
+                    Dark(NOTEPAD),
+                    Front(NOTEPAD),
+                    Wait(20.0),
+                    Lit(NOTEPAD),
+                    Wait(1.0),
+                ],
+                records: NOTEPAD,
+                why: Some(Why::AppInFront),
+            },
+            Case {
+                name: "the last one recorded was minimised",
+                chosen: both,
+                then: &[
+                    Front(NOTEPAD),
+                    Wait(1.0),
+                    Front(BROWSER),
+                    Minimise(NOTEPAD),
+                    Wait(2.25),
+                ],
+                records: "the screen",
+                why: Some(Why::AppMinimised),
+            },
+            Case {
+                name: "a chosen app that comes in front takes the picture from the screen",
+                chosen: both,
+                then: &[Wait(10.0), Front(EDITOR), Wait(1.0)],
+                records: EDITOR,
+                why: Some(Why::AppInFront),
+            },
+            Case {
+                name: "a chosen app is recorded the same when another one is closed",
+                chosen: both,
+                then: &[Front(NOTEPAD), Wait(1.0), Close(EDITOR), Wait(10.0)],
+                records: NOTEPAD,
+                why: Some(Why::AppInFront),
+            },
+        ];
+        for case in cases {
+            let mut desk = Desk::new(case.chosen);
+            for then in case.then {
+                match *then {
+                    Front(exe) => desk.front(exe),
+                    Close(exe) => desk.open.retain(|window| window.exe != exe),
+                    Minimise(exe) => {
+                        for window in desk.open.iter_mut().filter(|window| window.exe == exe) {
+                            window.minimised = true;
+                        }
+                    }
+                    Dark(exe) => {
+                        desk.dark.insert(exe);
+                    }
+                    Lit(exe) => {
+                        desk.dark.remove(exe);
+                    }
+                    Wait(seconds) => desk.run_for(seconds),
+                }
+            }
+
+            assert_eq!(desk.records(), case.records, "{}", case.name);
+            assert_eq!(
+                desk.news.last().map(|news| news.1),
+                case.why,
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    #[test]
+    fn going_from_one_chosen_app_to_another_never_shows_the_screen() {
+        let mut desk = Desk::new(&[NOTEPAD, EDITOR]);
+        for exe in [NOTEPAD, EDITOR, NOTEPAD, BROWSER, EDITOR] {
+            desk.front(exe);
+            desk.run_for(1.5);
+        }
+
+        assert!(!desk.screen_was_shown);
+        assert_eq!(desk.records(), EDITOR);
+    }
+
+    #[test]
+    fn the_app_capture_stays_aimed_while_the_screen_stands_in() {
+        let mut desk = Desk::new(&[NOTEPAD]);
+        desk.dark.insert(NOTEPAD);
+        desk.front(NOTEPAD);
+
+        desk.run_for(10.0);
+
+        let wanted = desk.wanted.clone().unwrap();
+        assert_eq!(wanted.screen, Some(ScreenMethod::Duplication));
+        assert_eq!(wanted.app.map(|app| app.exe), Some(NOTEPAD.to_string()));
+        assert_eq!(desk.news, [(Capture::Screen, Why::AppNoPicture)]);
+    }
+
+    #[test]
+    fn of_two_windows_of_one_app_the_one_in_front_is_recorded() {
+        let mut desk = Desk::new(&[NOTEPAD]);
+        let second = AppWindow {
+            id: 9,
+            title: "Another document".into(),
+            ..desk.open[0].clone()
+        };
+        desk.open.push(second);
+        desk.front(NOTEPAD);
+        desk.open[0].in_front = false;
+        desk.run_for(1.0);
+        assert_eq!(desk.aimed, Some(9));
+
+        // Behind another app, it is still that window and not the first.
+        desk.open[3].in_front = false;
+        desk.open[2].in_front = true;
+        desk.run_for(5.0);
+
+        assert_eq!(desk.aimed, Some(9));
+        assert_eq!(desk.records(), NOTEPAD);
+    }
+
+    #[test]
+    fn at_most_five_apps_are_chosen() {
+        let apps = ["a.exe", "b.exe", "c.exe", "d.exe", "e.exe", BROWSER];
+        let mut desk = Desk::new(&apps);
+
+        // The sixth is in front and is not recorded.
+        desk.run_for(5.0);
+
+        assert_eq!(desk.records(), "the screen");
+        assert_eq!(desk.news, [(Capture::Screen, Why::NoApp)]);
+    }
+
+    #[test]
+    fn a_followed_game_is_not_captured_from_inside_while_apps_are_chosen() {
+        let mut chooser = Chooser::new();
+        chooser.follow(Some(FollowedGame {
+            process: GAME.into(),
+            sure: true,
+        }));
+        chooser.choose_apps(&[NOTEPAD.to_string()]);
+        // The window in front need not even be looked up.
+        assert!(!chooser.is_following());
+
+        let mut news = Vec::new();
+        for step in 0..120 {
+            let seen = Seen {
+                front: Some(game_window(100)),
+                ..Seen::default()
+            };
+            let wanted = chooser.step(STEP * step, &seen);
+            assert_eq!(wanted.game, None);
+            news.extend(wanted.news.map(|news| (news.capture, news.why)));
+        }
+
+        assert_eq!(news, [(Capture::Screen, Why::NoApp)]);
+    }
+
+    #[test]
+    fn with_no_app_chosen_everything_is_as_in_full_screen() {
+        let mut pc = Pc::new(true);
+        pc.chooser.choose_apps(&[]);
+        assert!(!pc.chooser.has_apps());
+
+        pc.run_until(5.0);
+
+        assert_eq!(
+            pc.news,
+            [
+                (Capture::Screen, Why::NotInFront),
+                (Capture::Screen, Why::Attaching),
+                (Capture::Game, Why::Hooked),
+            ]
+        );
+    }
+
+    #[test]
+    fn taking_the_chosen_apps_away_goes_back_to_full_screen() {
+        let mut desk = Desk::new(&[NOTEPAD]);
+        desk.front(NOTEPAD);
+        desk.run_for(5.0);
+        assert_eq!(desk.records(), NOTEPAD);
+
+        desk.chooser.choose_apps(&[]);
+        desk.step();
+
+        let wanted = desk.wanted.clone().unwrap();
+        assert_eq!(wanted.app, None);
+        assert_eq!(wanted.screen, Some(ScreenMethod::Duplication));
+        assert_eq!(desk.news.last(), Some(&(Capture::Screen, Why::NoGame)));
+    }
+
+    #[test]
+    fn choosing_one_more_app_does_not_disturb_the_one_recorded() {
+        let mut desk = Desk::new(&[NOTEPAD]);
+        desk.front(NOTEPAD);
+        desk.run_for(5.0);
+        desk.front(BROWSER);
+        desk.run_for(5.0);
+
+        desk.chooser
+            .choose_apps(&[NOTEPAD.to_string(), EDITOR.to_string()]);
+        desk.run_for(5.0);
+
+        assert_eq!(desk.records(), NOTEPAD);
+        assert!(!desk.screen_was_shown);
+    }
+
+    #[test]
+    fn the_reason_names_the_app_it_is_about() {
+        let notepad = Desk::new(&[]).open.remove(0);
+
+        assert_eq!(
+            reason(Why::AppNoPicture, Some(&notepad)),
+            "the chosen app gave no picture for two seconds (notepad.exe)"
+        );
+        assert_eq!(
+            reason(Why::NoApp, Some(&notepad)),
+            "no chosen app is in front and the last one recorded is not open"
+        );
+        assert_eq!(reason(Why::NoGame, None), "no game is followed");
     }
 }

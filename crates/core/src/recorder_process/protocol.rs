@@ -33,7 +33,17 @@ pub enum Command {
     Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+
+    /// The chosen apps: the apps to record instead of the full screen, by
+    /// executable name, at most [`MOST_APPS`]. None means the full screen.
+    /// The recorder process watches which of them is open and in front by
+    /// itself. Not answered; each change of capture is told with
+    /// [`Event::Capture`].
+    Apps { apps: Vec<String> },
 }
+
+/// How many apps can be chosen to record instead of the full screen.
+pub const MOST_APPS: usize = 5;
 
 /// The game the recorder process is to capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +124,9 @@ pub enum Capture {
     Game,
     /// The main screen.
     Screen,
+
+    /// The window of a chosen app.
+    App,
 }
 
 /// Which engine a recorder process runs.
@@ -205,6 +218,27 @@ mod tests {
         assert_eq!(
             encode(&event),
             "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"the game cannot be opened\"}\n"
+        );
+    }
+
+    #[test]
+    fn the_chosen_apps_are_named_by_their_exes() {
+        let apps = Command::Apps {
+            apps: vec!["notepad.exe".into(), "Code.exe".into()],
+        };
+
+        assert_eq!(
+            encode(&apps),
+            "{\"command\":\"apps\",\"apps\":[\"notepad.exe\",\"Code.exe\"]}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&apps)), Some(apps));
+        assert_eq!(
+            encode(&Event::Capture {
+                capture: Capture::App,
+                reason: "the chosen app in front is recorded".into(),
+            }),
+            "{\"event\":\"capture\",\"capture\":\"app\",\
+             \"reason\":\"the chosen app in front is recorded\"}\n"
         );
     }
 

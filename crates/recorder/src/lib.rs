@@ -64,6 +64,10 @@ pub trait Engine {
     fn tick(&mut self) -> Vec<Event> {
         Vec::new()
     }
+    /// The apps to record instead of the full screen from now on, by exe
+    /// name. None means the full screen. An engine that only captures the
+    /// screen has nothing to do.
+    fn choose_apps(&mut self, _apps: Vec<String>) {}
 }
 
 /// Where commands come from, a line each.
@@ -195,6 +199,7 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Shutdown => break,
+            Command::Apps { apps } => engine.choose_apps(apps),
         }
     }
     if recording.is_some()
@@ -289,6 +294,12 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn choose_apps(&mut self, apps: Vec<String>) {
+            self.asked
+                .borrow_mut()
+                .push(format!("choose {}", apps.join(", ")));
         }
     }
 
@@ -490,6 +501,21 @@ mod tests {
         );
 
         assert_eq!(*asked.borrow(), ["follow deadlock.exe", "follow nothing"]);
+        // Not answered.
+        assert_eq!(events, [ready()]);
+    }
+
+    #[test]
+    fn the_engine_is_told_the_chosen_apps() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let apps = |apps: &[&str]| Command::Apps {
+            apps: apps.iter().map(|app| app.to_string()).collect(),
+        };
+
+        let events = served(engine, &[apps(&["notepad.exe", "Code.exe"]), apps(&[])]);
+
+        assert_eq!(*asked.borrow(), ["choose notepad.exe, Code.exe", "choose "]);
         // Not answered.
         assert_eq!(events, [ready()]);
     }
