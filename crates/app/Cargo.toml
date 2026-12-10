@@ -17,7 +17,9 @@ dirs = "6"
 # GPUI Kit pins the GPUI it is built on to an exact version, so pinning the
 # Kit pins GPUI. See docs/apis/gpui.md before raising it.
 gpui-kit = "=0.13.0"
-image = { version = "0.25", default-features = false, features = ["png"] }
+# The tray icon, and the library's thumbnails: screenshots are read with it
+# and every thumbnail is cached as a JPEG.
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 log = "0.4"
 recorder-core = { path = "../core" }
 recorder-media = { path = "../media" }

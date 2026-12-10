@@ -17,6 +17,7 @@ use recorder_core::activity::{Entry, Recent};
 use recorder_core::engine::Status;
 use recorder_core::setup::Check;
 
+use crate::library::LibraryFiles;
 use crate::pages::activity::Report;
 use crate::pages::setup::Checklist;
 use crate::settings::SettingsStore;
@@ -52,6 +53,7 @@ struct Shell {
     window: WindowSlot,
     tray: Option<Tray>,
     settings: Entity<SettingsStore>,
+    library: LibraryFiles,
 }
 
 impl Global for Shell {}
@@ -70,6 +72,7 @@ pub fn start(
     events: Receiver<AppEvent>,
     tray: Option<Tray>,
     settings: SettingsStore,
+    library: LibraryFiles,
     report: Report,
     hidden: bool,
     cx: &mut App,
@@ -87,6 +90,7 @@ pub fn start(
         window: WindowSlot::Closed,
         tray,
         settings,
+        library,
     });
     cx.on_window_closed(|cx, closed| {
         let shell = cx.global_mut::<Shell>();
@@ -179,20 +183,21 @@ pub fn show_window(cx: &mut App) {
 
 fn open_window(cx: &mut App) {
     let shell = cx.global::<Shell>();
-    let (status, checklist, activity, report, settings) = (
+    let (status, checklist, activity, report, settings, library) = (
         shell.status.clone(),
         shell.checklist.clone(),
         shell.activity.clone(),
         shell.report.clone(),
         shell.settings.clone(),
+        shell.library.clone(),
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(460.), px(720.)),
+            size(px(window::SIZE.0), px(window::SIZE.1)),
             cx,
         ))),
-        window_min_size: Some(size(px(400.), px(520.))),
+        window_min_size: Some(size(px(window::LEAST_SIZE.0), px(window::LEAST_SIZE.1))),
         titlebar: Some(TitlebarOptions {
             title: Some(window::TITLE.into()),
             ..TitlebarOptions::default()
@@ -200,7 +205,9 @@ fn open_window(cx: &mut App) {
         ..WindowOptions::default()
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| {
-        MainWindow::new(status, checklist, activity, report, settings, window, cx)
+        MainWindow::new(
+            status, checklist, activity, report, settings, library, window, cx,
+        )
     });
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
@@ -239,7 +246,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::setup::{self, SUMMARY};
-    use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
+    use crate::pages::status::{self, MATCH_ID, NO_MATCH, PHASE};
+    use crate::pages::{library, player, settings, test_recording};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -258,19 +266,40 @@ pub(crate) mod tests {
         hidden: bool,
         cx: &mut TestAppContext,
     ) -> Sender<AppEvent> {
+        let settings = SettingsStore::detached(Default::default());
+        start_app_with(settings, LibraryFiles::in_memory(), folder, hidden, cx)
+    }
+
+    /// Starts the app with these settings and library files. The report,
+    /// if one is saved, goes into `desktop`.
+    pub(crate) fn start_app_with(
+        settings: SettingsStore,
+        library: LibraryFiles,
+        desktop: Option<&Path>,
+        hidden: bool,
+        cx: &mut TestAppContext,
+    ) -> Sender<AppEvent> {
         let (events, received) = async_channel::unbounded();
         let source = ReportSource {
-            log_folder: folder.map(|f| f.join("logs")).unwrap_or_default(),
-            settings_file: folder.map(|f| f.join("settings.json")).unwrap_or_default(),
+            log_folder: desktop.map(|f| f.join("logs")).unwrap_or_default(),
+            settings_file: desktop.map(|f| f.join("settings.json")).unwrap_or_default(),
             app_version: "1.2.3".into(),
             system_version: "a test".into(),
             profile_folder: None,
         };
-        let report = Report::new(source, folder.map(Path::to_path_buf));
+        let report = Report::new(source, desktop.map(Path::to_path_buf));
         cx.update(|cx| {
             gpui_kit::init(cx);
-            let settings = SettingsStore::detached(Default::default());
-            start(Status::idle(), received, None, settings, report, hidden, cx);
+            start(
+                Status::idle(),
+                received,
+                None,
+                settings,
+                library,
+                report,
+                hidden,
+                cx,
+            );
         });
         cx.run_until_parked();
         events
@@ -330,15 +359,11 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    /// Clicks the tab named `page`.
-    fn open_page(page: &str, cx: &mut TestAppContext) {
+    /// Brings `page` forward by a click on its name in the sidebar.
+    pub(crate) fn open_page(page: &str, cx: &mut TestAppContext) {
         let window = cx.windows()[0];
         cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            let mut tabs = window.within(window::PAGES);
-            let tab = tabs.find_by_label(page);
-            let id = tab.path().last().unwrap().clone();
-            tabs.click(id, cx);
+            window::testing::open_page(page, window, cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -364,6 +389,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_window_shows_the_phase_in_words_and_no_match_while_idle(cx: &mut TestAppContext) {
         start_app(false, cx);
+        open_page(status::PAGE, cx);
 
         assert_eq!(shown(PHASE, cx), "Waiting for a game");
         assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
@@ -372,6 +398,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn the_window_follows_the_status_as_it_changes(cx: &mut TestAppContext) {
         let events = start_app(false, cx);
+        open_page(status::PAGE, cx);
 
         let recording = status(Phase::Recording, Some("81038409"));
         send(&events, AppEvent::Status(recording), cx);
@@ -426,6 +453,7 @@ pub(crate) mod tests {
         );
 
         send(&events, AppEvent::ShowWindow, cx);
+        open_page(status::PAGE, cx);
 
         assert_eq!(shown(PHASE, cx), "Recording match 81038409");
     }
@@ -591,5 +619,56 @@ pub(crate) mod tests {
         open_page(setup::PAGE, cx);
 
         assert_eq!(shown(SUMMARY, cx), "Ready to record");
+    }
+
+    #[gpui_kit::test]
+    fn the_window_opens_on_the_library(cx: &mut TestAppContext) {
+        start_app(false, cx);
+
+        assert_eq!(shown(library::MESSAGE, cx), library::NO_FOLDER);
+    }
+
+    #[gpui_kit::test]
+    fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
+        start_app(false, cx);
+        // The recorder page is blank without something to record with.
+        let recorder = test_recording::TestRecorder::new(|| Err("not in a test".into()));
+        cx.update(|cx| cx.set_global(recorder));
+        // Each page, by its name in the sidebar and something only it shows.
+        let pages: [(&str, &str); 7] = [
+            (status::PAGE, PHASE),
+            (setup::PAGE, SUMMARY),
+            (activity::PAGE, NO_ACTIVITY),
+            (settings::PAGE, settings::SAVE),
+            (test_recording::PAGE, test_recording::RECORD),
+            (player::PAGE, player::PROMPT),
+            (library::PAGE, library::MESSAGE),
+        ];
+
+        for (page, sign) in pages {
+            open_page(page, cx);
+
+            let window = cx.windows()[0];
+            let reached = cx
+                .update_window(window, |_, window, cx| {
+                    window.render_frame(cx);
+                    window.try_find(sign).is_some_and(|sign| sign.visible())
+                })
+                .unwrap();
+            assert!(reached, "the {page} page is not shown");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn every_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
+        start_app(false, cx);
+        let window = cx.windows()[0];
+        let (width, height) = window::LEAST_SIZE;
+        cx.simulate_window_resize(window, size(px(width), px(height)));
+
+        // The last page in the sidebar is the one a narrow window hid.
+        open_page(player::PAGE, cx);
+
+        assert_eq!(shown(player::PROMPT, cx), "Choose a video to play");
     }
 }
