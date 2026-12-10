@@ -67,6 +67,9 @@ pub enum TestRecordingError {
     NoRecordingAppeared { folder: String },
     /// A recording started but the stop failed, so it may still be running.
     StopFailed { recording: String, detail: String },
+    /// The built-in recorder could not make the recording. `detail` is a
+    /// sentence saying why.
+    RecorderFailed { detail: String },
 }
 
 /// The phases in which a test recording may run.

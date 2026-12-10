@@ -204,7 +204,9 @@ impl RecorderProcess {
             self.start()
                 .map_err(|e| format!("The recorder process could not be started: {e}"))?;
             match self.wait_for(READY_WITHIN, "to be ready")? {
-                Event::Ready { engine, version } => {
+                Event::Ready {
+                    engine, version, ..
+                } => {
                     log::info!("the recorder process is ready ({engine:?} {version})");
                     if engine == EngineKind::StandIn {
                         self.stand_in = true;
@@ -255,6 +257,8 @@ impl RecorderProcess {
     /// The next event, or why there is none.
     fn wait_for(&mut self, timeout: Duration, what: &str) -> Result<Event, String> {
         match self.next(timeout) {
+            // An answer to a question asked before this exchange began.
+            Some(Notice::Event(Event::Progress { .. })) => self.wait_for(timeout, what),
             Some(Notice::Event(event)) => Ok(event),
             Some(Notice::Exited(code)) => Err(exited(code)),
             None => {
@@ -281,7 +285,9 @@ impl RecorderProcess {
         }
     }
 
-    fn kill(&mut self) {
+    /// Ends the process at once, whatever it is doing. A recording in
+    /// progress keeps the fragments written so far.
+    pub fn kill(&mut self) {
         if let Some(mut running) = self.running.take() {
             let _ = running.child.kill();
             let _ = running.child.wait();

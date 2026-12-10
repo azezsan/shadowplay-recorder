@@ -46,6 +46,9 @@ pub struct Capabilities {
 pub enum RecorderCheck {
     /// The NVIDIA overlay is reachable through its debug port.
     Overlay,
+    /// The built-in recorder is ready: its process runs OBS's engine and
+    /// the engine found a video encoder.
+    BuiltIn,
 }
 
 /// How far a recording asked for with [`Recorder::start`] has got.

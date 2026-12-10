@@ -30,4 +30,12 @@ impl Engine for StandIn {
     fn stop(&mut self) -> Result<(), String> {
         Ok(())
     }
+
+    fn encoders(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn frames(&mut self) -> Option<u64> {
+        Some(0)
+    }
 }

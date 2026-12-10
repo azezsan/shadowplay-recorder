@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::built_in::Readiness;
 use crate::detector::deadlock::{self, CONSOLE_LOG};
 use crate::game::GameIdentity;
 use crate::overlay::{Overlay, Probe};
@@ -128,17 +129,21 @@ impl Check {
 pub const CONSOLE_LOG_CHECK: &str = "console-log";
 /// The [`Check::id`] of the recordings-folder check.
 pub const RECORDINGS_FOLDER_CHECK: &str = "recordings-folder";
+/// The [`Check::id`] of the built-in recorder's check.
+pub const RECORDER_CHECK: &str = "recorder";
 
 /// The folder suggested for recordings, inside the user's Videos folder.
 const SUGGESTED_FOLDER: &str = "Recordings";
 
 /// Checks the setup now and puts each check into words. `recorder_checks`
-/// are the checks the recorder in use needs, and `videos` is the user's
-/// Videos folder, where a recordings folder is suggested.
+/// are the checks the recorder in use needs, `recorder` is how ready the
+/// built-in recorder is when that is the recorder, and `videos` is the
+/// user's Videos folder, where a recordings folder is suggested.
 pub fn checklist(
     settings: &Settings,
     game: &GameIdentity,
     recorder_checks: &[RecorderCheck],
+    recorder: &Readiness,
     videos: Option<&Path>,
 ) -> Vec<Check> {
     let steam_root = platform::steam_root();
@@ -146,6 +151,7 @@ pub fn checklist(
         settings,
         game,
         recorder_checks,
+        recorder,
         steam_root.as_deref(),
         videos,
     )
@@ -155,6 +161,7 @@ fn checklist_from(
     settings: &Settings,
     game: &GameIdentity,
     recorder_checks: &[RecorderCheck],
+    recorder: &Readiness,
     steam_root: Option<&Path>,
     videos: Option<&Path>,
 ) -> Vec<Check> {
@@ -166,8 +173,39 @@ fn checklist_from(
         // Explained and repaired only in the Tauri window. ShadowPlay goes
         // when the built-in recorder arrives, and its check with it.
         RecorderCheck::Overlay => None,
+        RecorderCheck::BuiltIn => Some(explain_recorder(recorder)),
     }));
     checks
+}
+
+fn explain_recorder(readiness: &Readiness) -> Check {
+    let id = RECORDER_CHECK;
+    match readiness {
+        Readiness::Ready => Check::ready(id, "The recorder is ready".into()),
+        Readiness::Starting => Check::missing(
+            id,
+            "The recorder is starting".into(),
+            "This takes a few seconds.".into(),
+        ),
+        Readiness::NoEncoder => Check::missing(
+            id,
+            "The recorder found no video encoder".into(),
+            "Update your graphics card's driver, then restart the app.".into(),
+        ),
+        Readiness::StandIn => Check::missing(
+            id,
+            "The recorder cannot record on this system".into(),
+            "This is the stand-in recorder, which records nothing. Recording needs Windows."
+                .into(),
+        ),
+        Readiness::Failed(why) => Check::missing(
+            id,
+            "The recorder is not running".into(),
+            format!(
+                "{why} The app keeps trying to start it. If this stays, install the app again."
+            ),
+        ),
+    }
 }
 
 fn explain_console_log(state: ConsoleLogState, game: &GameIdentity) -> Check {
@@ -375,7 +413,7 @@ mod tests {
         let mut settings = settings_with_folder(dir.path());
         settings.console_log = Some(log.to_string_lossy().into());
 
-        let checks = checklist_from(&settings, &DEADLOCK, &[], None, None);
+        let checks = checklist_from(&settings, &DEADLOCK, &[], &Readiness::Ready, None, None);
 
         assert_eq!(
             checks.iter().map(|check| check.id).collect::<Vec<_>>(),
@@ -387,7 +425,7 @@ mod tests {
             assert!(check.steps.is_empty());
         }
 
-        let checks = checklist_from(&Settings::default(), &DEADLOCK, &[], None, None);
+        let checks = checklist_from(&Settings::default(), &DEADLOCK, &[], &Readiness::Ready, None, None);
 
         assert!(checks.iter().all(|check| !check.ready), "{checks:?}");
     }
@@ -397,7 +435,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::default();
         let console_log = |steam: &Path| {
-            let checks = checklist_from(&settings, &DEADLOCK, &[], Some(steam), None);
+            let checks = checklist_from(&settings, &DEADLOCK, &[], &Readiness::Ready, Some(steam), None);
             find(&checks, CONSOLE_LOG_CHECK).clone()
         };
 
@@ -435,7 +473,7 @@ mod tests {
         let videos = Path::new("Users").join("me").join("Videos");
         let suggested = videos.join("Recordings").display().to_string();
         let folder = |settings: &Settings, videos: Option<&Path>| {
-            let checks = checklist_from(settings, &DEADLOCK, &[], None, videos);
+            let checks = checklist_from(settings, &DEADLOCK, &[], &Readiness::Ready, None, videos);
             find(&checks, RECORDINGS_FOLDER_CHECK).clone()
         };
 
@@ -490,11 +528,65 @@ mod tests {
             &Settings::default(),
             &DEADLOCK,
             &[RecorderCheck::Overlay],
+            &Readiness::Ready,
             None,
             None,
         );
 
         assert_eq!(checks.len(), 2, "{checks:?}");
+    }
+
+    /// The built-in recorder's check when the recorder is `readiness`.
+    fn recorder_check(readiness: Readiness) -> Check {
+        let checks = checklist_from(
+            &Settings::default(),
+            &DEADLOCK,
+            &[RecorderCheck::BuiltIn],
+            &readiness,
+            None,
+            None,
+        );
+        assert_eq!(checks.len(), 3, "{checks:?}");
+        checks.into_iter().find(|c| c.id == RECORDER_CHECK).unwrap()
+    }
+
+    #[test]
+    fn the_built_in_recorder_s_check_is_ready_when_the_recorder_is() {
+        let check = recorder_check(Readiness::Ready);
+
+        assert!(check.ready);
+        assert_eq!(check.title, "The recorder is ready");
+        assert_eq!(check.help, None);
+    }
+
+    #[test]
+    fn a_recorder_that_is_not_ready_says_why_and_what_to_do() {
+        let starting = recorder_check(Readiness::Starting);
+        assert!(!starting.ready);
+        assert_eq!(starting.title, "The recorder is starting");
+
+        let no_encoder = recorder_check(Readiness::NoEncoder);
+        assert!(!no_encoder.ready);
+        assert_eq!(no_encoder.title, "The recorder found no video encoder");
+        assert_eq!(
+            no_encoder.help.as_deref(),
+            Some("Update your graphics card's driver, then restart the app.")
+        );
+
+        let failed = recorder_check(Readiness::Failed(
+            "The recorder's engine did not start: obs.dll is missing".into(),
+        ));
+        assert!(!failed.ready);
+        assert_eq!(failed.title, "The recorder is not running");
+        assert_eq!(
+            failed.help.as_deref(),
+            Some(
+                "The recorder's engine did not start: obs.dll is missing The app keeps trying \
+                 to start it. If this stays, install the app again."
+            )
+        );
+
+        assert!(!recorder_check(Readiness::StandIn).ready);
     }
 
     #[test]
