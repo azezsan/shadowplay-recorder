@@ -201,7 +201,7 @@ fn progress_is_answered_with_no_frames_while_nothing_records() {
 
 #[test]
 fn the_built_in_recorder_starts_the_process_and_knows_a_stand_in() {
-    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc);
+    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc::default());
     assert_eq!(recorder.readiness(), Readiness::Starting);
 
     let begun = Instant::now();

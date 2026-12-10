@@ -526,11 +526,9 @@ mod tests {
         let file = f.put("a.mp4");
         fs::remove_file(&file).unwrap();
 
-        assert_eq!(
-            recycle(&f.bin, std::slice::from_ref(&file)).gone,
-            [file.clone()]
-        );
-        assert_eq!(delete_permanently(std::slice::from_ref(&file)).gone, [file]);
+        let files = [file];
+        assert_eq!(recycle(&f.bin, &files).gone, files);
+        assert_eq!(delete_permanently(&files).gone, files);
     }
 
     #[test]

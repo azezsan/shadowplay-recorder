@@ -38,7 +38,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -64,6 +64,14 @@ const MIGRATIONS: &[&str] = &[
 
 pub struct Index {
     db: Connection,
+}
+
+/// How a row names its file: the path spelt one way, so that a path put
+/// together with `/` and the same path as a scan gives it (with `\\` on
+/// Windows) are one row.
+fn row_path(path: &Path) -> String {
+    let spelt: PathBuf = path.components().collect();
+    spelt.to_string_lossy().into_owned()
 }
 
 /// What a row holds beside its path.
@@ -132,7 +140,7 @@ impl Index {
         let mut items: Vec<Item> = files
             .into_iter()
             .map(|file| {
-                let row = rows.remove(file.path.to_string_lossy().as_ref());
+                let row = rows.remove(&row_path(&file.path));
                 let made_as = row.as_ref().and_then(|row| row.made_as);
                 Item {
                     kind: match made_as {
@@ -188,8 +196,8 @@ impl Index {
         }
         let mut listed = HashMap::new();
         for file in files {
-            let path = file.path.to_string_lossy();
-            let Some((path, mut row)) = rows.remove_entry(path.as_ref()) else {
+            let path = row_path(&file.path);
+            let Some((path, mut row)) = rows.remove_entry(&path) else {
                 continue;
             };
             let (size, modified) = (file.size as i64, millis(file.modified));
@@ -222,7 +230,7 @@ impl Index {
              ON CONFLICT (path) DO UPDATE SET size = ?2, modified = ?3, read = 1,
                 length = ?4, width = ?5, height = ?6",
             params![
-                item.path.to_string_lossy(),
+                row_path(&item.path),
                 item.size as i64,
                 millis(item.modified),
                 facts.length.map(|length| length.as_millis() as i64),
@@ -248,7 +256,7 @@ impl Index {
         let stored = self.db.execute(
             "INSERT INTO items (path, size, modified, made_as) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (path) DO UPDATE SET made_as = ?4",
-            params![file.to_string_lossy(), size, modified, kind.word()],
+            params![row_path(file), size, modified, kind.word()],
         );
         if let Err(e) = stored {
             log::warn!("the library's index could not be written: {e}");
@@ -264,12 +272,7 @@ impl Index {
         let stored = self.db.execute(
             "INSERT INTO items (path, size, modified, kept) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (path) DO UPDATE SET kept = ?4",
-            params![
-                file.to_string_lossy(),
-                facts.len() as i64,
-                millis(modified),
-                kept
-            ],
+            params![row_path(file), facts.len() as i64, millis(modified), kept],
         );
         stored.map(drop).map_err(|e| e.to_string())
     }
@@ -280,7 +283,7 @@ impl Index {
     pub fn moved(&mut self, from: &Path, to: &Path) {
         let moved = self.db.execute(
             "UPDATE OR REPLACE items SET path = ?2 WHERE path = ?1",
-            params![from.to_string_lossy(), to.to_string_lossy()],
+            params![row_path(from), row_path(to)],
         );
         if let Err(e) = moved {
             log::warn!("the library's index could not be written: {e}");
@@ -293,7 +296,7 @@ impl Index {
             .db
             .query_row(
                 "SELECT made_as FROM items WHERE path = ?1",
-                [file.to_string_lossy()],
+                [row_path(file)],
                 |row| row.get(0),
             )
             .optional()
@@ -306,7 +309,6 @@ impl Index {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use tempfile::TempDir;
 
@@ -389,7 +391,9 @@ mod tests {
         let old = f.put("Deadlock/old.mp4", b"1");
         f.put("Deadlock/new.mp4", b"22");
         let long_ago = SystemTime::now() - Duration::from_secs(3600);
-        fs::File::open(old).unwrap().set_modified(long_ago).unwrap();
+        // Windows changes a file's times only through a handle that may write.
+        let old = fs::OpenOptions::new().write(true).open(old).unwrap();
+        old.set_modified(long_ago).unwrap();
 
         let items = f.list();
 

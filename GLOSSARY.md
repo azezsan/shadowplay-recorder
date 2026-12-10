@@ -74,6 +74,17 @@ _Avoid_: Hook capture, injection
 The picture of the main screen. The built-in recorder uses it whenever the game capture does not have the game.
 _Avoid_: Desktop capture, display capture, monitor capture
 
+**Chosen app**:
+An app the user picked to be recorded instead of the full screen. Up to five can be chosen. The one in front is recorded, or else the last one recorded while it is open.
+_Avoid_: Selected app, target app, window source
+
+**App capture**:
+The picture of one chosen app's window. The built-in recorder uses it while apps are chosen, and the screen capture stands in after two seconds without a picture from it.
+_Avoid_: Window capture (that is OBS's word for the source)
+
+**Capture notice**:
+The sentence that says why the screen is recorded in place of the chosen apps. It shows on the capture page and in the activity while that is so.
+
 **Attach**:
 What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
 _Avoid_: Hook (as a verb), inject
@@ -93,6 +104,14 @@ _Avoid_: Capture, snapshot
 **Look-back**:
 Watching the recording in progress in a small window over the game, without stopping the recording.
 _Avoid_: Rewind, review
+
+**Recording by hand**:
+A recording the player started with the record key or the tray. No match rule stops it: only the player does, or the recorder when the disk fills up.
+_Avoid_: Manual recording, forced recording
+
+**Mark**:
+A moment in a recording that the player marked while it was being recorded, kept as how far into the video it is.
+_Avoid_: Bookmark, marker, tag
 
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
@@ -124,6 +143,27 @@ The retention rule that lets recordings use the whole disk holding the recording
 **Free-space reserve**:
 The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
 _Avoid_: Headroom, buffer
+
+### Recovery
+
+**Notice**:
+One sentence on the Status page saying what is wrong with recording right now. Several things can be wrong at once; only the most important notice shows.
+_Avoid_: Alert, warning, banner, toast
+
+**Stall**:
+Ten seconds with no new encoded picture, while a recording starts or runs.
+_Avoid_: Freeze, hang
+
+**Rebuild**:
+The recorder process letting go of its encoders and file writers and making new ones, without ending. It is the first answer to a stall; replacing the recorder process is the next.
+_Avoid_: Reset, reinitialise
+
+**Error state**:
+What recording is in after rebuilds and a new recorder process did not end the stalls. Recording is then tried again every 5 minutes.
+
+**Other recorder**:
+Another program on the PC that records games by itself, such as ShadowPlay's Instant Replay or Game Bar's background recording. The user is told about each one once.
+_Avoid_: Competing recorder, conflict
 
 ### Library
 
@@ -233,6 +273,14 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 
 **Setup checklist**:
 The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
+
+**Action**:
+Something the player asks for with a hotkey or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
+_Avoid_: Command, shortcut
+
+**Hotkey**:
+The key, with what is held with it, that does an action while a game is in front. Each action has one or none.
+_Avoid_: Shortcut, keybind, binding
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.
