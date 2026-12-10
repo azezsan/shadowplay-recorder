@@ -15,7 +15,7 @@ use recorder_core::settings::Settings;
 
 use crate::settings::SettingsStore;
 
-/// Shown on the page's tab.
+/// The page's name in the sidebar.
 pub const PAGE: &str = "Games";
 
 // Element ids.
@@ -141,9 +141,9 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::engine::EngineRequest;
+    use crate::library::LibraryFiles;
     use crate::pages::activity::Report;
     use crate::settings::testing::FakeStartWithWindows;
-    use crate::window::PAGES;
 
     /// The games page in the app's window, over a settings file in a
     /// temporary folder. `events` stands in for the engine thread.
@@ -178,19 +178,20 @@ mod tests {
                     profile_folder: None,
                 };
                 let report = Report::new(source, None);
-                app::start(Status::idle(), received, None, store, report, false, cx);
+                let library = LibraryFiles::in_memory();
+                app::start(
+                    Status::idle(),
+                    received,
+                    None,
+                    store,
+                    library,
+                    report,
+                    false,
+                    cx,
+                );
             });
             cx.run_until_parked();
-            let window = cx.windows()[0];
-            cx.update_window(window, |_, window, cx| {
-                window.render_frame(cx);
-                let mut tabs = window.within(PAGES);
-                let tab = tabs.find_by_label(PAGE);
-                let id = tab.path().last().unwrap().clone();
-                tabs.click(id, cx);
-            })
-            .unwrap();
-            cx.run_until_parked();
+            app::tests::open_page(PAGE, cx);
             Self {
                 path,
                 engine,

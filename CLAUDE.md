@@ -67,6 +67,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 - The new app's tests drive it through its event channel and, as a person would, through clicks and typing in GPUI's test context, and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
 - Media tests make their videos with FFmpeg when they run (`recorder_media::testing`). No video file is committed.
+- The library is tested over temporary folders: the core's scan, index and listing by themselves, and the page through the app's window.
 - After changing a command, an event or a type that crosses to the UI, run `pnpm check` and commit the regenerated `src/lib/bindings.ts`.
 - Timings, NVIDIA command names and the recordable-map list are constants, not settings.
 - Use the words in `GLOSSARY.md`.
@@ -75,10 +76,10 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 One line per area. Details live in each module's own doc comment.
 
-- `crates/app/` is `recorder-app`, the new app: the engine thread, the activity's logger, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
-- `crates/media/` is `recorder-media`: a video file's facts, decoding, the player and its sound clock, sound output, and small test videos. Start at `crates/media/src/lib.rs`.
+- `crates/app/` is `recorder-app`, the new app: the engine thread, the activity's logger, the tray, the window with its sidebar and pages, and the making of the library's thumbnails. Start at `crates/app/src/main.rs`.
+- `crates/media/` is `recorder-media`: a video file's facts, decoding, one still picture for a thumbnail, the player and its sound clock, sound output, and small test videos. Start at `crates/media/src/lib.rs`.
 - `crates/recorder/` is `recorder-process`, the recorder process: the child exe that hosts OBS's engine, its stand-in, the rules for which capture gives the picture (game capture or screen), and the build script that places the OBS runtime. Start at `crates/recorder/src/lib.rs`, and read `docs/apis/libobs.md` first.
-- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface with the built-in recorder (the new app's) and the ShadowPlay recorder (today's app's) behind it, the overlay client, the app's side of the recorder process, recordings, setup checks, the activity's log file, the report, and the site browser (step lists and the driver that runs them). Start at `crates/core/src/lib.rs`.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface with the built-in recorder (the new app's) and the ShadowPlay recorder (today's app's) behind it, the overlay client, the app's side of the recorder process, recordings, setup checks, the activity's log file, the report, the site browser (step lists and the driver that runs them), and the library (the scan of the recordings folder, its SQLite index, the listing a page shows, the thumbnail cache and the folder watch; `docs/apis/sqlite.md`, `docs/apis/folder-watching.md`). Start at `crates/core/src/lib.rs`.
 - `crates/site-window/` is `recorder-site-window`: the web page in a site window, its lockdown, and how a driver on another thread reaches it. No GPUI. Start at `crates/site-window/src/lib.rs` and `docs/apis/webview2.md`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.

@@ -104,6 +104,36 @@ impl Media {
     pub fn decoder(&self, options: DecodeOptions) -> Result<Decoder, Error> {
         Decoder::open(self.path().to_path_buf(), options)
     }
+
+    /// The one picture on show at `at`, at most `max_width` wide: what a
+    /// thumbnail is made from. A time past the end gives the last picture.
+    /// Decoded on the processor, which starts sooner than the graphics
+    /// card does for a single picture.
+    pub fn still(&self, at: Duration, max_width: u32) -> Result<Picture, Error> {
+        let mut decoder = self.decoder(DecodeOptions {
+            max_width,
+            hardware: false,
+            ..DecodeOptions::default()
+        })?;
+        let one_picture = self
+            .facts()
+            .picture
+            .as_ref()
+            .map(|picture| picture.frame_rate.frame_time())
+            .unwrap_or_default();
+        let last = self.facts().length.saturating_sub(one_picture);
+        // The start is tried last: a file whose length is wrong still has
+        // a first picture.
+        for at in [at.min(last), Duration::ZERO] {
+            decoder.seek(at)?;
+            while let Some(decoded) = decoder.next()? {
+                if let Decoded::Picture(picture) = decoded {
+                    return Ok(picture);
+                }
+            }
+        }
+        Err(Error::new("could not read a picture", "the video has none"))
+    }
 }
 
 pub struct Decoder {
