@@ -292,6 +292,20 @@ impl Engine for Obs {
             .ok()
             .map(|status| status.total_output_frames)
     }
+
+    /// OBS pauses the output: the encoders stop getting pictures and sound,
+    /// and the file goes on from the same point when it is resumed.
+    fn pause(&mut self, paused: bool) -> Result<(), String> {
+        let Some(index) = self.recording else {
+            return Err("nothing is recording".into());
+        };
+        let output = &self.pipelines[index].output;
+        match paused {
+            true => output.pause(),
+            false => output.unpause(),
+        }
+        .map_err(explain("the recording could not be paused or resumed"))
+    }
 }
 
 /// The main screen at its own size, `frames_per_second` times a second.

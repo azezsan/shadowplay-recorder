@@ -25,6 +25,10 @@ pub enum Command {
     Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+
+    /// Pause the recording, or let it go on, in the same file. Answered by
+    /// [`Event::Paused`] or [`Event::PauseFailed`].
+    Pause { paused: bool },
 }
 
 /// What the recorder process tells the app.
@@ -68,6 +72,15 @@ pub enum Event {
     /// when the engine cannot tell.
     Progress {
         frames: Option<u64>,
+    },
+
+    /// The recording is paused now, or goes on.
+    Paused {
+        paused: bool,
+    },
+    /// The recording could not be paused or resumed; it is as it was.
+    PauseFailed {
+        reason: String,
     },
 }
 
@@ -180,5 +193,16 @@ mod tests {
 
         assert_eq!(video.frames_per_second, 60);
         assert_eq!(video.bitrate_kbps, 16_000);
+    }
+    #[test]
+    fn a_pause_says_which_way_and_is_answered_the_same_way() {
+        assert_eq!(
+            encode(&Command::Pause { paused: true }),
+            "{\"command\":\"pause\",\"paused\":true}\n"
+        );
+        assert_eq!(
+            encode(&Event::Paused { paused: false }),
+            "{\"event\":\"paused\",\"paused\":false}\n"
+        );
     }
 }

@@ -18,7 +18,10 @@
 //! - Under 1 GB free on the recordings disk nothing is started, and a
 //!   recording is stopped cleanly. Under 10 GB the activity warns, at most
 //!   every 6 hours. The disk is looked at every 5 s while recording.
-//! - The PC is kept awake while a recording runs.
+//! - The PC is kept awake while a recording runs, and not while it is
+//!   paused.
+//! - A paused recording gets no new picture; that is not a stall. The disk
+//!   is still looked at.
 //!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
@@ -233,6 +236,8 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// The time of the last tick or poll.
     now: Duration,
     last_test: Option<ShortRecording>,
+    /// The running recording is paused.
+    paused: bool,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -267,6 +272,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             warned_space_at: None,
             now: Duration::ZERO,
             last_test: None,
+            paused: false,
         }
     }
 
@@ -423,6 +429,30 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     *stopping = false;
                 }
             }
+            Notice::Event(Event::Paused { .. }) => {}
+            Notice::Event(Event::PauseFailed { reason }) => {
+                // Taken as going on: if it is in fact still paused, the
+                // watch for new pictures ends it and what there is is kept.
+                log::warn!("the recording could not be paused or resumed: {reason}");
+                self.set_paused_now(false);
+            }
+        }
+    }
+
+    /// Notes whether the running recording is paused. Pictures are expected
+    /// again from the moment it goes on.
+    fn set_paused_now(&mut self, paused: bool) {
+        let now = self.now;
+        let Recording::Running {
+            last_picture_at, ..
+        } = &mut self.recording
+        else {
+            return;
+        };
+        *last_picture_at = now;
+        if self.paused != paused {
+            self.paused = paused;
+            self.pc.keep_awake(!paused);
         }
     }
 
@@ -575,6 +605,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         else {
             return;
         };
+        if self.paused {
+            *last_picture_at = now;
+        }
         if now.saturating_sub(*last_picture_at) >= NO_PICTURE_FOR {
             log::warn!(
                 "the recording got no new picture for {} s",
@@ -693,9 +726,26 @@ fn working_name(folder: &Path) -> PathBuf {
 }
 
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
-    /// Pause, instant replay and screenshots come with later work.
+    /// Instant replay and screenshots come with later work.
     fn capabilities(&self) -> Capabilities {
-        Capabilities::default()
+        Capabilities {
+            pause: true,
+            ..Capabilities::default()
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) -> bool {
+        if !matches!(self.recording, Recording::Running { .. })
+            || self.link.send(&Command::Pause { paused }).is_err()
+        {
+            return false;
+        }
+        self.set_paused_now(paused);
+        true
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused && matches!(self.recording, Recording::Running { .. })
     }
 
     fn setup_checks(&self) -> &'static [RecorderCheck] {
@@ -713,6 +763,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     fn start(&mut self, _since: SystemTime, now: Duration) {
         self.now = now;
         self.stopped = None;
+        self.paused = false;
         if !self.has_room() {
             log::warn!("not recording: the recordings disk has no room");
             self.recording = Recording::Idle;
@@ -856,6 +907,7 @@ mod tests {
         recording: Option<PathBuf>,
         answers_stop: bool,
         short: Result<ShortRecording, String>,
+        pause_fails: bool,
     }
 
     #[derive(Clone)]
@@ -934,6 +986,12 @@ mod tests {
                     },
                 }),
                 Command::Shutdown => None,
+                Command::Pause { paused } => Some(match wire.pause_fails {
+                    true => Event::PauseFailed {
+                        reason: "the output would not pause".into(),
+                    },
+                    false => Event::Paused { paused: *paused },
+                }),
             };
             wire.notices.extend(answer.map(Notice::Event));
             Ok(())
@@ -1014,6 +1072,7 @@ mod tests {
                 recording: None,
                 answers_stop: true,
                 short: Err("not set up".into()),
+                pause_fails: false,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
@@ -1567,5 +1626,87 @@ mod tests {
 
         assert_eq!(f.wire.borrow().started, 2);
         assert_eq!(f.recorder.readiness(), Readiness::Ready);
+    }
+    #[test]
+    fn a_paused_recording_is_not_taken_for_one_that_stalled() {
+        let mut f = Fixture::new();
+        f.record();
+        assert!(f.recorder.capabilities().pause);
+
+        assert!(f.recorder.set_paused(true));
+        assert!(f.recorder.is_paused());
+        // No new picture for a minute.
+        assert_eq!(f.run(60), StartState::Started);
+        assert_eq!(f.wire.borrow().kills, 0);
+
+        assert!(f.recorder.set_paused(false));
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.run_recording(20), StartState::Started);
+        assert_eq!(f.sent(&Command::Pause { paused: true }), 1);
+        assert_eq!(f.sent(&Command::Pause { paused: false }), 1);
+        assert_eq!(f.files().len(), 1, "one file all along");
+    }
+
+    #[test]
+    fn a_resumed_recording_that_gets_no_picture_has_stalled() {
+        let mut f = Fixture::new();
+        f.record();
+        f.recorder.set_paused(true);
+        f.run(60);
+
+        f.recorder.set_paused(false);
+
+        assert_eq!(f.run(9), StartState::Started);
+        assert_eq!(f.run(2), StartState::Failed);
+    }
+
+    #[test]
+    fn the_pc_may_sleep_while_a_recording_is_paused() {
+        let mut f = Fixture::new();
+        f.record();
+
+        f.recorder.set_paused(true);
+        f.run(2);
+        f.recorder.set_paused(false);
+        f.run_recording(2);
+        f.recorder.stop();
+
+        assert_eq!(f.disk.borrow().awake, [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_paused_recording_is_still_stopped_when_the_disk_fills_up() {
+        let mut f = Fixture::new();
+        f.record();
+        f.recorder.set_paused(true);
+
+        f.disk.borrow_mut().free = Some(GIB / 2);
+
+        assert_eq!(f.run(6), StartState::Failed);
+        assert_eq!(f.sent(&Command::Stop), 1);
+        assert!(!f.recorder.is_paused());
+    }
+
+    #[test]
+    fn a_pause_the_engine_refuses_leaves_the_recording_going() {
+        let mut f = Fixture::new();
+        f.record();
+        f.wire.borrow_mut().pause_fails = true;
+
+        f.recorder.set_paused(true);
+        f.run_recording(1);
+
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.run_recording(20), StartState::Started);
+    }
+
+    #[test]
+    fn nothing_is_paused_while_nothing_records() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        assert!(!f.recorder.set_paused(true));
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.sent(&Command::Pause { paused: true }), 0);
     }
 }
