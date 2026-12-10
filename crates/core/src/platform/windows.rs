@@ -16,8 +16,8 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -120,6 +120,22 @@ pub fn front_app() -> Option<FrontApp> {
         path,
         window_title: (!title.trim().is_empty()).then_some(title),
     })
+}
+
+pub fn process_can_be_opened(pid: u32) -> bool {
+    // The rights OBS's game capture asks for (`open_target_process` in its
+    // `game-capture.c`): more than `process_path` needs, so a game run as
+    // administrator has a path and still cannot be opened.
+    // SAFETY: the handle is closed before returning.
+    unsafe {
+        match OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(process) => {
+                let _ = CloseHandle(process);
+                true
+            }
+            Err(_) => false,
+        }
+    }
 }
 
 pub fn app_files(path: &str) -> AppFiles {

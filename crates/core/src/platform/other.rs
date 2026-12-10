@@ -12,6 +12,10 @@ pub fn front_app() -> Option<FrontApp> {
     None
 }
 
+pub fn process_can_be_opened(_pid: u32) -> bool {
+    false
+}
+
 pub fn app_files(_path: &str) -> AppFiles {
     AppFiles::default()
 }
