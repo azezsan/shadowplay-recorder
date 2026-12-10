@@ -16,6 +16,7 @@ pub mod engine;
 pub mod game;
 pub mod library;
 pub mod mp4;
+pub mod notices;
 pub mod overlay;
 pub mod overlay_setup;
 pub mod platform;

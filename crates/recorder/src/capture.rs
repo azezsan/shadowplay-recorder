@@ -79,7 +79,16 @@ pub struct Obs {
     pipelines: Vec<Pipeline>,
     /// The index in `pipelines` of the one recording now.
     recording: Option<usize>,
+    /// How many times the capture was built again. It goes into the names
+    /// of the encoders and writers, so a rebuild's are new ones.
+    rebuilds: u32,
 }
+
+/// Set when OBS says its graphics device went away, until the app is told.
+static DEVICE_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// What OBS's Direct3D code logs when the device was removed or reset
+/// (`gs_device::RebuildDevice`, `docs/apis/libobs.md`).
+const DEVICE_LOST_LINE: &str = "Device Remove/Reset";
 
 /// A video encoder wired to a file writer.
 struct Pipeline {
@@ -98,6 +107,9 @@ struct EngineLog;
 
 impl ObsLogger for EngineLog {
     fn log(&mut self, level: ObsLogLevel, message: String) {
+        if message.contains(DEVICE_LOST_LINE) {
+            DEVICE_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         match level {
             ObsLogLevel::Error => log::error!("obs: {message}"),
             ObsLogLevel::Warning => log::warn!("obs: {message}"),
@@ -149,6 +161,7 @@ impl Obs {
             picture,
             pipelines: Vec::new(),
             recording: None,
+            rebuilds: 0,
         })
     }
 
@@ -174,16 +187,22 @@ impl Obs {
         sound_settings.set_int("bitrate", SOUND_KBPS)?;
         let sound_encoder = self.context.create_audio_encoder_for_mix(
             sound_kind,
-            format!("sound for {}", kind.id()),
+            format!("sound for {} #{}", kind.id(), self.rebuilds),
             Some(sound_settings),
             AudioMixIndex::new(0)?,
         )?;
-        let encoder =
-            self.context
-                .create_video_encoder(kind, format!("video with {}", kind.id()), None)?;
+        let encoder = self.context.create_video_encoder(
+            kind,
+            format!("video with {} #{}", kind.id(), self.rebuilds),
+            None,
+        )?;
         let output = self
             .context
-            .output_pipeline(&output_kind, format!("file with {}", kind.id()), None)
+            .output_pipeline(
+                &output_kind,
+                format!("file with {} #{}", kind.id(), self.rebuilds),
+                None,
+            )
             .video_encoder(encoder.clone())
             .audio_encoder_at_slot(AudioEncoderSlot::new(0)?, sound_encoder)
             .build()?
@@ -320,6 +339,23 @@ impl Engine for Obs {
             .map(|status| status.total_output_frames)
     }
 
+    // Recovery (#84).
+    /// Forgets every encoder and writer, which also forgets which encoders
+    /// failed, and has OBS set its video up again. The bindings keep the
+    /// old ones until the process ends; they are no longer used.
+    fn rebuild(&mut self) -> Result<(), String> {
+        self.recording = None;
+        self.pipelines.clear();
+        self.rebuilds += 1;
+        self.context
+            .reset_video(video_info(self.frames_per_second))
+            .map_err(explain("OBS could not set its video up again"))
+    }
+
+    fn device_lost(&mut self) -> bool {
+        DEVICE_LOST.swap(false, std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn follow(&mut self, game: Option<FollowedGame>) {
         log::info!("following {game:?}");
         self.picture.chooser.follow(game);
@@ -395,6 +431,7 @@ impl Picture {
             Event::Capture {
                 capture: news.capture,
                 reason: news.why.to_string(),
+                gave_up: matches!(news.why, crate::choice::Why::GaveUp(_)),
             }
         })
     }

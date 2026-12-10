@@ -1,8 +1,9 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, a file's hidden mark, keeping the PC awake, running a command
-//! with administrator rights, and the command Windows runs at login.
+//! free space, a file's hidden mark, keeping the PC awake, counting its
+//! wakes from sleep, the signs of other recorders, running a command with
+//! administrator rights, and the command Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -99,6 +100,24 @@ pub fn is_hidden(file: &std::fs::Metadata) -> bool {
 /// come from the same one.
 pub fn keep_awake(awake: bool) {
     imp::keep_awake(awake);
+}
+
+/// How many times the PC woke from sleep since this was first asked. The
+/// first call starts the counting, so call it once early.
+pub fn wakes_from_sleep() -> u32 {
+    imp::wakes_from_sleep()
+}
+
+/// Whether Game Bar is set to record in the background while a game is
+/// played. See `docs/apis/other-recorders.md`.
+pub fn game_bar_records_in_background() -> bool {
+    imp::game_bar_records_in_background()
+}
+
+/// Whether ShadowPlay's Instant Replay is switched on. See
+/// `docs/apis/other-recorders.md`.
+pub fn shadowplay_instant_replay_is_on() -> bool {
+    imp::shadowplay_instant_replay_is_on()
 }
 
 /// The command Windows runs under `name` when this user logs in. `None` when

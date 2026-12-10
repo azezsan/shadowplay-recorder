@@ -33,6 +33,14 @@ pub enum Command {
     Progress,
     /// Stop whatever records, then exit.
     Shutdown,
+
+    // Recovery (#84).
+    /// Build the capture again: stop what records, finishing its file, then
+    /// let go of every encoder and writer so the next recording gets new
+    /// ones. A recording that was stopped for it is answered by
+    /// [`Event::Stopped`] or [`Event::StopFailed`] first; the rebuild itself
+    /// by [`Event::Rebuilt`] or [`Event::RebuildFailed`].
+    Rebuild,
 }
 
 /// The game the recorder process is to capture.
@@ -103,7 +111,25 @@ pub enum Event {
         capture: Capture,
         /// A sentence for the activity, such as "the game cannot be opened".
         reason: String,
+        /// The screen is recorded because the game capture was given up
+        /// for this game, which is worth a notice (#84). Left out of the
+        /// message when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        gave_up: bool,
     },
+
+    // Recovery (#84).
+    /// The capture was built again and the next start gets new encoders.
+    Rebuilt,
+    /// The capture could not be built again. The process goes on as it
+    /// was; the app replaces it.
+    RebuildFailed {
+        reason: String,
+    },
+    /// The engine lost its graphics device: the driver was restarted or
+    /// replaced, or the card went away. Said once per loss, at any moment.
+    /// The app replaces the process once the driver has had time to settle.
+    DeviceLost,
 }
 
 /// What gives the recording its picture.
@@ -200,7 +226,18 @@ mod tests {
         let event = Event::Capture {
             capture: Capture::Screen,
             reason: "the game cannot be opened".into(),
+            gave_up: false,
         };
+        let gave_up =
+            "{\"event\":\"capture\",\"capture\":\"screen\",\"reason\":\"black\",\"gave_up\":true}";
+        assert_eq!(
+            decode::<Event>(gave_up),
+            Some(Event::Capture {
+                capture: Capture::Screen,
+                reason: "black".into(),
+                gave_up: true,
+            })
+        );
 
         assert_eq!(
             encode(&event),
@@ -240,6 +277,19 @@ mod tests {
         assert_eq!(
             encode(&Event::Progress { frames: Some(120) }),
             "{\"event\":\"progress\",\"frames\":120}\n"
+        );
+    }
+
+    #[test]
+    fn the_recovery_messages_name_themselves() {
+        assert_eq!(encode(&Command::Rebuild), "{\"command\":\"rebuild\"}\n");
+        assert_eq!(encode(&Event::Rebuilt), "{\"event\":\"rebuilt\"}\n");
+        assert_eq!(encode(&Event::DeviceLost), "{\"event\":\"device_lost\"}\n");
+        assert_eq!(
+            decode::<Event>("{\"event\":\"rebuild_failed\",\"reason\":\"busy\"}"),
+            Some(Event::RebuildFailed {
+                reason: "busy".into()
+            })
         );
     }
 

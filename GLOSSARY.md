@@ -125,6 +125,27 @@ The retention rule that lets recordings use the whole disk holding the recording
 The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
 _Avoid_: Headroom, buffer
 
+### Recovery
+
+**Notice**:
+One sentence on the Status page saying what is wrong with recording right now. Several things can be wrong at once; only the most important notice shows.
+_Avoid_: Alert, warning, banner, toast
+
+**Stall**:
+Ten seconds with no new encoded picture, while a recording starts or runs.
+_Avoid_: Freeze, hang
+
+**Rebuild**:
+The recorder process letting go of its encoders and file writers and making new ones, without ending. It is the first answer to a stall; replacing the recorder process is the next.
+_Avoid_: Reset, reinitialise
+
+**Error state**:
+What recording is in after rebuilds and a new recorder process did not end the stalls. Recording is then tried again every 5 minutes.
+
+**Other recorder**:
+Another program on the PC that records games by itself, such as ShadowPlay's Instant Replay or Game Bar's background recording. The user is told about each one once.
+_Avoid_: Competing recorder, conflict
+
 ### Library
 
 **Library**:

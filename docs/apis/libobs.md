@@ -51,6 +51,8 @@ All **read**, unless marked.
 - **The encoders found are told at the start.** The `ready` event lists the H.264 encoders in the order a recording tries them. An empty list is what the setup checklist calls "found no video encoder".
 - **`stop_with_timeout`** waits for OBS's stop and deactivate signals, so the file is complete when it returns.
 - **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path`.
+- **A rebuild makes new outputs and encoders.** Because outputs are never released, `Engine::rebuild` forgets the ones it has, numbers the names of the next ones (`file with obs_x264 #1`) and calls `ObsContext::reset_video`, which is `obs_reset_video` and refuses while an output is active. The old ones stay in the context, unused, until the process ends. **Not run against real OBS.**
+- **A lost graphics device is read from OBS's log.** OBS's Direct3D 11 code rebuilds its device itself when Windows reports it removed or reset, and logs `Device Remove/Reset!  Rebuilding all assets...` at warning level first (`gs_device::RebuildDevice` in `libobs-d3d11/d3d11-rebuild.cpp`, read at tag 32.1.0). The recorder's logger looks for `Device Remove/Reset` and the recorder process then says `device_lost`. The bindings have no call for it: `gs_register_loss_callbacks` is in the raw bindings only and must run inside OBS's graphics thread.
 - **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
 
 ## Game capture and anti-cheat
@@ -100,4 +102,6 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - Whether a look gets a frame. If three in a row get none the recorder stops looking and says so in its log; a black picture then goes unnoticed.
 - Whether duplication gives a picture once the process is made DPI aware after OBS's video is set up. If it is black the rules change to Windows Graphics Capture after about 8 s.
 - Whether the picture is the right size when a game runs at another size than the screen.
+- Whether a rebuild as described above gives a working encoder after a stall, and whether `reset_video` is refused for any reason other than an active output.
+- Whether the device-loss line appears when a driver is restarted (Win+Ctrl+Shift+B) or updated while OBS's engine runs, and whether an encoder survives it. The app replaces the recorder process 15 s later either way.
 - Real capture, on any card: #77.
