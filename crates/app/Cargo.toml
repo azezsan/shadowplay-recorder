@@ -12,7 +12,7 @@ workspace = true
 [dependencies]
 async-channel = "2"
 # The local time of day in the activity list.
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jiff = "1"
 dirs = "6"
 # GPUI Kit pins the GPUI it is built on to an exact version, so pinning the
 # Kit pins GPUI. See docs/apis/gpui.md before raising it.

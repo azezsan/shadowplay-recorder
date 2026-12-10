@@ -24,11 +24,11 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: <https://github.com/zip-rs/zip2> at 9.7, with `flate2` and `zlib-rs` for its compression.
 - **Licence**: MIT (zip); MIT or Apache License 2.0 (flate2); Zlib (zlib-rs).
 
-## chrono
+## jiff
 
 - **What**: the local time of day shown in the new app's activity list.
-- **Source**: <https://github.com/chronotope/chrono> at 0.4.
-- **Licence**: MIT or Apache License 2.0.
+- **Source**: <https://github.com/BurntSushi/jiff> at 1.1.
+- **Licence**: MIT or Unlicense.
 
 ## tray-icon
 

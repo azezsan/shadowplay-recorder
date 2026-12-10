@@ -4,13 +4,14 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Local};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Subscription, Window};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use recorder_core::activity::{Entry, Level, Recent};
 use recorder_core::report::ReportSource;
 
@@ -146,12 +147,17 @@ impl ActivityPage {
 
 /// The local time of day, with the date unless it is today.
 fn time_of_day(time: SystemTime) -> String {
-    let time = DateTime::<Local>::from(time);
-    if time.date_naive() == Local::now().date_naive() {
-        time.format("%H:%M:%S").to_string()
+    let Ok(time) = Timestamp::try_from(time) else {
+        return String::new();
+    };
+    let here = TimeZone::system();
+    let time = here.to_datetime(time);
+    let format = if time.date() == here.to_datetime(Timestamp::now()).date() {
+        "%H:%M:%S"
     } else {
-        time.format("%b %-d %H:%M:%S").to_string()
-    }
+        "%b %-d %H:%M:%S"
+    };
+    time.strftime(format).to_string()
 }
 
 impl Render for ActivityPage {
@@ -220,5 +226,23 @@ impl Render for ActivityPage {
                     .overflow_y_scrollbar()
                     .child(entries),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn todays_entries_show_the_time_and_older_ones_the_date_too() {
+        let today = time_of_day(SystemTime::now());
+        // Two days back is another date in every time zone.
+        let earlier = time_of_day(SystemTime::now() - Duration::from_secs(2 * 86_400));
+
+        assert_eq!(today.len(), "14:03:22".len(), "{today}");
+        assert!(earlier.len() > today.len(), "{earlier}");
+        assert!(earlier.ends_with(|c: char| c.is_ascii_digit()), "{earlier}");
     }
 }
