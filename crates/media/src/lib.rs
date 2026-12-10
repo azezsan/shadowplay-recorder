@@ -4,6 +4,7 @@
 //! - [`open`] reads a file's [`Facts`] without decoding it.
 //! - [`Media::decoder`] gives a [`Decoder`]: pictures as BGRA bytes scaled
 //!   for the window, and sound as samples in the format asked for.
+//! - [`Media::still`] gives one picture of the video, for a thumbnail.
 //! - [`Player`] plays a file: it decodes on its own thread, keeps a short
 //!   queue of pictures, and hands out the picture that belongs to the
 //!   sound being heard.

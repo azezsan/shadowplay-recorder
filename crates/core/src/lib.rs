@@ -1,8 +1,9 @@
 //! Everything the app does that is not the desktop shell: detecting
 //! matches, driving a recorder (`recorder` is the interface, `built_in` the
 //! new app's recorder over `recorder_process`, its child process, and
-//! `shadowplay` today's app's), naming recordings and keeping the folder small, and
-//! posting to a site by driving its page (`site_browser`). Each module's doc
+//! `shadowplay` today's app's), naming recordings and keeping the folder
+//! small, posting to a site by driving its page (`site_browser`), and listing
+//! the recordings folder as the library (`library`). Each module's doc
 //! comment explains its part.
 //!
 //! Only `platform` touches the operating system directly. The rest builds and
@@ -13,7 +14,9 @@ pub mod built_in;
 pub mod detector;
 pub mod engine;
 pub mod game;
+pub mod library;
 pub mod mp4;
+pub mod notices;
 pub mod overlay;
 pub mod overlay_setup;
 pub mod platform;

@@ -34,7 +34,7 @@ The piece that turns one game's own signals into match events. Deadlock's is the
 _Avoid_: Profile, plugin
 
 **Play session**:
-One run of a game, from the game starting to the game closing. A game without a detector gets one recording per play session.
+One run of a game without a detector, from the game being in front to the game closing or a second game taking its place. Alt+Tab away and back does not end it. It gets one recording.
 _Avoid_: Game session, run
 
 **Phase**:
@@ -65,6 +65,18 @@ _Avoid_: OBS binaries, OBS install
 **Stand-in recorder**:
 The recorder process's engine that answers every command and records nothing. It is what runs on macOS and in tests.
 _Avoid_: Mock, dummy, stub
+
+**Game capture**:
+The picture taken from inside the game by OBS's hook, in every display mode. The built-in recorder uses it for the followed game while that game's window is in front.
+_Avoid_: Hook capture, injection
+
+**Screen capture**:
+The picture of the main screen. The built-in recorder uses it whenever the game capture does not have the game.
+_Avoid_: Desktop capture, display capture, monitor capture
+
+**Attach**:
+What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
+_Avoid_: Hook (as a verb), inject
 
 **Sound row**:
 One thing the built-in recorder records sound from: the microphone, the game, voice chat, other sounds, or an app or a recording device the player added. Each has a name, a level and a mute.
@@ -129,11 +141,48 @@ The retention rule that lets recordings use the whole disk holding the recording
 The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
 _Avoid_: Headroom, buffer
 
+### Recovery
+
+**Notice**:
+One sentence on the Status page saying what is wrong with recording right now. Several things can be wrong at once; only the most important notice shows.
+_Avoid_: Alert, warning, banner, toast
+
+**Stall**:
+Ten seconds with no new encoded picture, while a recording starts or runs.
+_Avoid_: Freeze, hang
+
+**Rebuild**:
+The recorder process letting go of its encoders and file writers and making new ones, without ending. It is the first answer to a stall; replacing the recorder process is the next.
+_Avoid_: Reset, reinitialise
+
+**Error state**:
+What recording is in after rebuilds and a new recorder process did not end the stalls. Recording is then tried again every 5 minutes.
+
+**Other recorder**:
+Another program on the PC that records games by itself, such as ShadowPlay's Instant Replay or Game Bar's background recording. The user is told about each one once.
+_Avoid_: Competing recorder, conflict
+
 ### Library
 
 **Library**:
 Every recording, clip, screenshot and export under the recordings folder, as the app lists them.
 _Avoid_: Gallery, collection
+
+**Item**:
+One file of the library: a recording, a clip, a screenshot or an export.
+_Avoid_: Entry, media, asset
+
+**Index**:
+The SQLite file in the app's data folder that caches what is slow to read from an item's file and holds what only the app knows about it. The folder is the truth; the index can be deleted.
+_Avoid_: Database, catalogue
+
+**Thumbnail**:
+The small picture on an item's card, made by the app from the file and cached in the app's data folder.
+_Avoid_: Preview, poster
+
+**Card**:
+One item as the library page shows it: its thumbnail, title, when it was made and its size.
+_Avoid_: Tile, cell
 
 **Kept**:
 The mark on a library item that stops every retention rule from deleting or counting it.
