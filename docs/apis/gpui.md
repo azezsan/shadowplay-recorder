@@ -35,10 +35,19 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **`App::background_spawn`** runs a future on another thread and returns a task the main thread can await. Saving a report does its file work there.
 - **`App::open_with_system(path)`** opens a folder in the file manager.
 - **`App::prompt_for_paths(PathPromptOptions)`** shows the OS's own folder or file picker and answers on a channel: `None` when it was cancelled. It takes no starting folder and no file-type filter, so the settings page's pickers have neither.
-- **A page scrolls its own content.** The window gives a page the space under the tabs and no scrolling, so a page can keep a part of itself, such as a save button, in view.
+- **A page scrolls its own content.** The window gives a page the space beside the sidebar and no scrolling, so a page can keep a part of itself, such as a save button, in view.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
 - **A release build for Windows compiles shaders with `fxc.exe`,** from the Windows SDK. GitHub's Windows runners have it.
+
+## A long list
+
+How the library page (`crates/app/src/pages/library.rs`) shows thousands of cards:
+
+- **`v_virtual_list(entity, id, sizes, build)`** takes every row's size up front and calls `build` with the range of rows in view, so only those are built. Rows may differ in height (a heading and a row of cards). It has no gap between rows; a row's own height includes its spacing.
+- **`VirtualListScrollHandle`** kept in the view holds the scroll position across redraws, and `Scrollbar::vertical(&handle)` draws the bar.
+- **A thumbnail is a `RenderImage`** made from BGRA bytes, as a video's picture is. The page holds at most 300 and drops the oldest with `App::drop_image`.
+- **Icons**: `gpui_kit::assets::IconName` is the whole Lucide set. `gpui_kit::component::IconName` is the short list the controls themselves use.
 
 ## Showing a video
 
@@ -59,10 +68,13 @@ How the player page (`crates/app/src/pages/player.rs`) puts decoded pictures on 
 - `window.click("id", cx)`, `window.press("secondary-a", cx)` and `window.input(text, cx)` act as the mouse and keyboard do, with real hit testing: an element scrolled or pushed out of the window cannot be clicked. A Kit `Button` takes its id from `Button::new`.
 - An `Input` given an `.id(...)` reports what it holds as `value()`; a `Switch` and a `Radio` report `checked()`.
 - `cx.simulate_path_prompt_response(|_| Some(vec![path]))` answers the picker `prompt_for_paths` opened, and `cx.opened_path()` is what `open_with_system` was last given.
-- `window.within("id")` narrows `find` and `click` to one element's children. The tabs of a Kit `TabBar` are its children by place, `0usize` onwards, and so are `Label`s given a number as their id.
+- `window.within("id")` narrows `find` and `click` to one element's children. `Label`s given a number as their id are found by that number inside it.
 - A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
 - A plain GPUI element is found by a test only if it has an `.id(...)` and ends with `.test_support()` (`gpui_kit::base::TestSupportExt`), which does nothing outside tests. Kit controls do this themselves.
-- A tab in a `TabBar` has its place in the bar as its id: `window.within("bar-id").click(1usize, cx)`.
+- A page is reached by its name in the sidebar: `window.within(PAGES).find_by_label(name)` finds the Kit `SidebarMenuItem`, and a pointer press and release at the middle of its bounds clicks it (`window::testing::open_page`). `find_by_label` matches the accessibility name, which for a sidebar item, a `Button` and a popup menu's entry is its label.
+- A Kit `Button`'s text is the snapshot's `label()`, not its `value()`.
+- `window.scroll(id, delta, cx)` needs an observed element. A virtual list's own id is only a scope: scroll one of its rows' elements.
+- **A task must not be woken from a thread the test does not run.** The test scheduler panics with "Your test is not deterministic" when, say, a watcher's thread sends into a channel a spawned task is waiting on. Such a thread sets a flag instead, and the view looks at it on a GPUI timer (`cx.background_executor().timer`), which tests move with `cx.executor().advance_clock`. Work started with `cx.background_spawn` is run by the test itself and is fine.
 - The test clock knows nothing of other threads. A test that waits for one (the video decoder) draws, sleeps for real, and draws again.
 
 Not covered by these tests: pixels, the real platform window, the tray.

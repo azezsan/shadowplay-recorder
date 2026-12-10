@@ -32,8 +32,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
-    ActiveTheme, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle, h_flex,
-    v_flex, v_virtual_list,
+    ActiveTheme, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle, h_flex, v_flex,
+    v_virtual_list,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -356,7 +356,10 @@ impl LibraryPage {
         self.thumbnails.insert(key.clone(), picture);
         self.held.push_back(key);
         while self.held.len() > THUMBNAILS_HELD {
-            let oldest = self.held.pop_front().and_then(|key| self.thumbnails.remove(&key));
+            let oldest = self
+                .held
+                .pop_front()
+                .and_then(|key| self.thumbnails.remove(&key));
             if let Some(Some(picture)) = oldest {
                 // Without this GPUI keeps the picture's texture.
                 cx.drop_image(picture, None);
@@ -546,7 +549,11 @@ impl LibraryPage {
                 let all = choice(format!("All games ({in_all})"), None, group.is_none());
                 groups.iter().fold(menu.item(all), |menu, (name, count)| {
                     let chosen = group.as_ref() == Some(name);
-                    menu.item(choice(format!("{name} ({count})"), Some(name.clone()), chosen))
+                    menu.item(choice(
+                        format!("{name} ({count})"),
+                        Some(name.clone()),
+                        chosen,
+                    ))
                 })
             });
         h_flex()
@@ -737,7 +744,12 @@ mod tests {
         let window = cx.windows()[0];
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
-            let title = |place| window.try_find(title_id(place))?.value().map(str::to_string);
+            let title = |place| {
+                window
+                    .try_find(title_id(place))?
+                    .value()
+                    .map(str::to_string)
+            };
             (0..100).filter_map(title).collect()
         })
         .unwrap()

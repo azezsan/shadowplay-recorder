@@ -192,7 +192,10 @@ mod tests {
 
         assert_eq!(key(path, 10, at), key(path, 10, at));
         assert_ne!(key(path, 10, at), key(path, 11, at));
-        assert_ne!(key(path, 10, at), key(path, 10, at + Duration::from_secs(1)));
+        assert_ne!(
+            key(path, 10, at),
+            key(path, 10, at + Duration::from_secs(1))
+        );
         assert_ne!(key(path, 10, at), key(Path::new("/videos/b.mp4"), 10, at));
     }
 }

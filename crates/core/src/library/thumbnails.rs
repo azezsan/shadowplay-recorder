@@ -120,7 +120,9 @@ mod tests {
     fn a_changed_file_does_not_get_the_old_thumbnail() {
         let data = TempDir::new().unwrap();
         let thumbnails = Thumbnails::new(data.path());
-        thumbnails.store(&item("/videos/a.mp4", 10), b"old").unwrap();
+        thumbnails
+            .store(&item("/videos/a.mp4", 10), b"old")
+            .unwrap();
 
         assert!(!thumbnails.file(&item("/videos/a.mp4", 11)).exists());
     }

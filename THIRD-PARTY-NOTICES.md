@@ -26,9 +26,27 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 
 ## jiff
 
-- **What**: the local time of day shown in the new app's activity list.
+- **What**: the local time of day shown in the new app's activity list, and the local dates behind the library's day headings.
 - **Source**: <https://github.com/BurntSushi/jiff> at 1.1.
 - **Licence**: MIT or Unlicense.
+
+## SQLite and rusqlite
+
+- **What**: the library's index, compiled into the app.
+- **Source**: SQLite from <https://sqlite.org>, as bundled by `libsqlite3-sys` 0.41; rusqlite from <https://github.com/rusqlite/rusqlite> at 0.44.
+- **Licence**: public domain (SQLite); MIT (rusqlite and libsqlite3-sys).
+
+## notify
+
+- **What**: tells the library that the recordings folder changed.
+- **Source**: <https://github.com/notify-rs/notify> at 9.0.
+- **Licence**: CC0 1.0.
+
+## image
+
+- **What**: reads screenshots and writes the library's thumbnails, and decodes the tray icon.
+- **Source**: <https://github.com/image-rs/image> at 0.25, with its JPEG, PNG, WebP and BMP readers.
+- **Licence**: MIT or Apache License 2.0.
 
 ## tray-icon
 

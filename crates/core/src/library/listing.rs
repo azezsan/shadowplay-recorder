@@ -77,7 +77,10 @@ impl Heading {
         const DAY: Duration = Duration::from_secs(24 * 60 * 60);
         if date(made) >= today {
             Self::Today
-        } else if today.yesterday().is_ok_and(|yesterday| date(made) == yesterday) {
+        } else if today
+            .yesterday()
+            .is_ok_and(|yesterday| date(made) == yesterday)
+        {
             Self::Yesterday
         } else if ago < 7 * DAY {
             Self::ThisWeek
@@ -139,7 +142,10 @@ impl Listing {
         self.items = items;
         self.scanned = true;
         if let Some(group) = &self.filter.group
-            && !self.items.iter().any(|item| item.group.as_ref() == Some(group))
+            && !self
+                .items
+                .iter()
+                .any(|item| item.group.as_ref() == Some(group))
         {
             self.filter.group = None;
         }
@@ -236,8 +242,7 @@ impl Listing {
     pub fn shown(&self) -> Vec<usize> {
         let filter = &self.filter;
         let takes = |item: &Item| {
-            filter.show.takes(item.kind)
-                && (filter.group.is_none() || item.group == filter.group)
+            filter.show.takes(item.kind) && (filter.group.is_none() || item.group == filter.group)
         };
         let places = self.items.iter().enumerate();
         places
@@ -503,7 +508,12 @@ mod tests {
         let news = |listing: &Listing| {
             let new = |item: &&Item| listing.is_new(item);
             let title = |item: &Item| item.title.clone();
-            listing.items().iter().filter(new).map(title).collect::<Vec<_>>()
+            listing
+                .items()
+                .iter()
+                .filter(new)
+                .map(title)
+                .collect::<Vec<_>>()
         };
         assert_eq!(news(&listing), [] as [&str; 0], "nothing is new at first");
 

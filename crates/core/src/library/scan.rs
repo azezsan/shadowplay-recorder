@@ -42,12 +42,7 @@ pub fn scan(root: &Path) -> io::Result<Vec<File>> {
     Ok(found)
 }
 
-fn look_in(
-    entries: fs::ReadDir,
-    depth: usize,
-    group: Option<&str>,
-    found: &mut Vec<File>,
-) {
+fn look_in(entries: fs::ReadDir, depth: usize, group: Option<&str>, found: &mut Vec<File>) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -73,7 +68,9 @@ fn look_in(
             .map(|extension| extension.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         let picture = PICTURES.contains(&extension.as_str());
-        if !facts.is_file() || facts.len() == 0 || !(picture || VIDEOS.contains(&extension.as_str()))
+        if !facts.is_file()
+            || facts.len() == 0
+            || !(picture || VIDEOS.contains(&extension.as_str()))
         {
             continue;
         }

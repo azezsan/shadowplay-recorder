@@ -332,7 +332,13 @@ mod tests {
     };
 
     fn names(items: &[Item]) -> Vec<String> {
-        let name = |item: &Item| item.path.file_name().unwrap().to_string_lossy().into_owned();
+        let name = |item: &Item| {
+            item.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
         items.iter().map(name).collect()
     }
 

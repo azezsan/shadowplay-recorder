@@ -554,9 +554,9 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::engine::EngineRequest;
+    use crate::library::LibraryFiles;
     use crate::pages::activity::Report;
     use crate::settings::testing::FakeStartWithWindows;
-    use crate::library::LibraryFiles;
     use crate::window::testing::open_page;
     use recorder_core::report::ReportSource;
 

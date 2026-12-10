@@ -16,6 +16,9 @@
 //!
 //! The activity's logger (`activity`) sends into the same channel.
 //!
+//! The library's index and thumbnail cache live in the app's data folder
+//! (`library`); the library page works on them.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -154,7 +157,9 @@ fn main() -> ExitCode {
                 Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
                 None => LibraryFiles::in_memory(),
             };
-            app::start(status, received, tray, settings, library, report, hidden, cx);
+            app::start(
+                status, received, tray, settings, library, report, hidden, cx,
+            );
             if let Some(data_folder) = dirs::data_local_dir() {
                 site_window::init(data_folder.join(DATA_FOLDER), cx);
                 if let Some((site, address)) = site_window::asked_for(std::env::args()) {
