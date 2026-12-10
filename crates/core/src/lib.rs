@@ -13,6 +13,7 @@ pub mod game;
 pub mod overlay;
 pub mod overlay_setup;
 pub mod platform;
+pub mod recognise;
 pub mod recorder;
 pub mod retention;
 pub mod session;

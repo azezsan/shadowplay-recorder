@@ -22,6 +22,10 @@ _Avoid_: Game log, debug log
 **Known game**:
 A game the app looks for by its process. It has a name, a process and a Steam app id, and may have a detector.
 
+**Recognised game**:
+A game the app found by itself, because the app in front showed a sign of being one: a game library's folder, a game engine's files, or Windows's own list of games. It has a name and a process, and no detector.
+_Avoid_: Detected game, unknown game
+
 **Recordable map**:
 A map that means a real match. Bot, sandbox and custom maps are not recordable, and a match on one is never recorded.
 

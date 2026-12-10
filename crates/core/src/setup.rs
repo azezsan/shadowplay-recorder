@@ -154,8 +154,8 @@ pub fn default_recordings_folder(game: &GameIdentity) -> Option<PathBuf> {
 /// exists.
 fn usual_recordings_folder(videos: &Path, game: &GameIdentity) -> Option<PathBuf> {
     [
-        videos.join("NVIDIA").join(game.name),
-        videos.join(game.name),
+        videos.join("NVIDIA").join(&*game.name),
+        videos.join(&*game.name),
     ]
     .into_iter()
     .find(|folder| folder.is_dir())

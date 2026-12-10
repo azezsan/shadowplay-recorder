@@ -1,4 +1,5 @@
-//! The background loop: asks which known game is running, polls that game's
+//! The background loop: asks which game is running (a known game by its
+//! process, any other by recognising the app in front), polls that game's
 //! detector, feeds the match session, and applies the retention rule: the size cap after the
 //! game closes, or fill the disk's free-space reserve every minute and as a
 //! recordable map loads.
@@ -15,8 +16,9 @@ use std::time::{Duration, SystemTime};
 use serde::Serialize;
 
 use crate::detector::{Detector, Signals};
-use crate::game::{self, KnownGame};
+use crate::game::{self, GameIdentity, KnownGame};
 use crate::platform::DiskSpace;
+use crate::recognise::{self, AppFiles, FrontApp};
 use crate::recorder::Recorder;
 use crate::retention::{GIB, ReserveOutcome};
 use crate::session::{GameWindow, Phase, Session, SessionConfig};
@@ -39,6 +41,13 @@ const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 pub trait Host {
     /// True if a process with this executable name exists.
     fn is_process_running(&self, process: &str) -> bool;
+    /// The app whose window is in front, if there is one.
+    fn front_app(&self) -> Option<FrontApp>;
+    /// What the files of the app at `path` say about it. Asked only when
+    /// the app in front changes.
+    fn app_files(&self, path: &str) -> AppFiles;
+    /// Where Windows is installed.
+    fn windows_folder(&self) -> Option<String>;
     fn steam_root(&self) -> Option<PathBuf>;
     /// True if the overlay config exists and lacks the debug switch.
     fn overlay_switch_missing(&self) -> bool;
@@ -52,6 +61,18 @@ pub struct SystemHost;
 impl Host for SystemHost {
     fn is_process_running(&self, process: &str) -> bool {
         platform::is_process_running(process)
+    }
+
+    fn front_app(&self) -> Option<FrontApp> {
+        platform::front_app()
+    }
+
+    fn app_files(&self, path: &str) -> AppFiles {
+        platform::app_files(path)
+    }
+
+    fn windows_folder(&self) -> Option<String> {
+        platform::windows_folder()
     }
 
     fn steam_root(&self) -> Option<PathBuf> {
@@ -119,12 +140,12 @@ fn whole_gb(bytes: u64) -> u32 {
 
 impl Status {
     /// The status before the engine's first step.
-    pub fn idle(known: &[KnownGame]) -> Self {
-        Self::new(&game::names(known), Phase::Idle, None, false)
+    pub fn idle() -> Self {
+        Self::new(game::ANY_GAME, Phase::Idle, None, false)
     }
 
-    /// `game` is the name of the game that is running or, while idle, of
-    /// the games waited for.
+    /// `game` is the name of the game that is running or, while idle,
+    /// `game::ANY_GAME`.
     pub fn new(
         game: &str,
         phase: Phase,
@@ -163,12 +184,23 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
     }
 }
 
+/// The game being followed.
+enum Followed {
+    /// The position in the known list.
+    Known(usize),
+    /// A game recognised by its signs. It has no detector.
+    Recognised(GameIdentity),
+}
+
 pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     known: &'static [KnownGame],
     /// One per known game, in the same order; `None` for a game without one.
     detectors: Vec<Option<Box<dyn Detector>>>,
-    /// The position in `known` of the game that is running.
-    running: Option<usize>,
+    /// The game that is running.
+    running: Option<Followed>,
+    /// The app in front that was last found not to be a game, by process
+    /// id and exe, so its files are read once and not at every poll.
+    passed_over: Option<(u32, String)>,
     host: H,
     session: Session<R, W>,
     settings: Settings,
@@ -202,6 +234,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 .map(|game| game.detector.map(|make| make()))
                 .collect(),
             running: None,
+            passed_over: None,
             host,
             session: Session::new(SessionConfig::default(), recorder, window),
             settings: Settings::default(),
@@ -287,7 +320,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         Status {
             storage: self.storage.clone(),
             ..Status::new(
-                &self.game_name(),
+                self.game_name(),
                 self.session.phase(),
                 self.session.match_id().map(str::to_string),
                 test_recording_running,
@@ -352,32 +385,66 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.session.end_now();
     }
 
-    /// The running game's name or, while none runs, the known games'.
-    fn game_name(&self) -> String {
-        match self.running {
-            Some(game) if self.session.is_running() => self.known[game].identity.name.to_string(),
-            _ => game::names(self.known),
+    /// The game being followed.
+    fn followed(&self) -> Option<&GameIdentity> {
+        match self.running.as_ref()? {
+            Followed::Known(game) => Some(&self.known[*game].identity),
+            Followed::Recognised(game) => Some(game),
         }
     }
 
-    /// Asks which known game is running and tells the session. A game that
-    /// is running is followed until it closes, whatever else starts.
+    /// The running game's name or, while none runs, `game::ANY_GAME`.
+    fn game_name(&self) -> &str {
+        match self.followed() {
+            Some(game) if self.session.is_running() => &game.name,
+            _ => game::ANY_GAME,
+        }
+    }
+
+    /// The game the app in front is, if its signs say it is one.
+    fn recognise_front_app(&mut self) -> Option<GameIdentity> {
+        let app = self.host.front_app()?;
+        let key = (app.pid, app.exe.clone());
+        if self.passed_over.as_ref() == Some(&key) {
+            return None;
+        }
+        let files = match &app.path {
+            Some(path) => self.host.app_files(path),
+            None => AppFiles::default(),
+        };
+        let windows = self.host.windows_folder();
+        let game = recognise::recognise(&app, &files, windows.as_deref());
+        self.passed_over = game.is_none().then_some(key);
+        game
+    }
+
+    /// Asks which game is running and tells the session: a known game whose
+    /// process exists or, failing that, the app in front if it is a game. A
+    /// game that is running is followed until it closes, whatever else
+    /// starts or comes in front.
     fn poll_processes(&mut self, now: Duration) {
         let host = &self.host;
         let is_running = |process: &str| host.is_process_running(process);
         let running = if self.session.is_running() {
-            self.running
-                .is_some_and(|game| is_running(self.known[game].identity.process))
+            self.followed()
+                .is_some_and(|game| is_running(&game.process))
         } else {
-            self.running = game::running(self.known, is_running);
-            if let Some(game) = self.running {
-                self.session.on_game(&self.known[game].identity);
+            self.running = match game::running(self.known, is_running) {
+                Some(game) => Some(Followed::Known(game)),
+                None => self.recognise_front_app().map(Followed::Recognised),
+            };
+            match &self.running {
+                Some(Followed::Known(game)) => self.session.on_game(&self.known[*game].identity),
+                Some(Followed::Recognised(game)) => self.session.on_game(game),
+                None => {}
             }
             self.running.is_some()
         };
         if self.session.on_running(running) {
             self.cleanup_at = Some(now + CLEANUP_DELAY);
-            if let Some(detector) = self.running.and_then(|game| self.detectors[game].as_mut()) {
+            if let Some(Followed::Known(game)) = self.running
+                && let Some(detector) = self.detectors[game].as_mut()
+            {
                 detector.game_closed();
             }
             self.running = None;
@@ -490,7 +557,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     /// Hands the running game's match events to the session. A game
     /// without a detector has none.
     fn poll_detector(&mut self, now: Duration, wall: SystemTime) {
-        let Some(game) = self.running else {
+        let Some(Followed::Known(game)) = self.running else {
             return;
         };
         let Some(detector) = self.detectors[game].as_mut() else {
@@ -519,7 +586,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::borrow::Cow;
+    use std::cell::{Cell, RefCell};
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
     use std::rc::Rc;
@@ -542,8 +610,8 @@ mod tests {
         },
         KnownGame {
             identity: GameIdentity {
-                name: "Plain",
-                process: "plain.exe",
+                name: Cow::Borrowed("Plain"),
+                process: Cow::Borrowed("plain.exe"),
                 steam_app_id: None,
             },
             detector: None,
@@ -554,13 +622,41 @@ mod tests {
         /// The process `running` is about.
         process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
+        front: FakeFront,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
     }
 
+    /// The app in front with what its files say, and how often the files
+    /// were read.
+    #[derive(Default)]
+    struct Front {
+        app: Option<(FrontApp, AppFiles)>,
+        files_read: u32,
+    }
+
+    type FakeFront = Rc<RefCell<Front>>;
+
     impl Host for FakeHost {
         fn is_process_running(&self, process: &str) -> bool {
             self.running.get() && process == self.process.get()
+        }
+
+        fn front_app(&self) -> Option<FrontApp> {
+            let front = self.front.borrow();
+            front.app.as_ref().map(|(app, _)| app.clone())
+        }
+
+        fn app_files(&self, path: &str) -> AppFiles {
+            let mut front = self.front.borrow_mut();
+            front.files_read += 1;
+            let (app, files) = front.app.as_ref().unwrap();
+            assert_eq!(app.path.as_deref(), Some(path));
+            files.clone()
+        }
+
+        fn windows_folder(&self) -> Option<String> {
+            Some(r"C:\Windows".to_string())
         }
 
         fn overlay_switch_missing(&self) -> bool {
@@ -609,6 +705,7 @@ mod tests {
         settings: Settings,
         process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
+        front: FakeFront,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
         focuses: Rc<Cell<u32>>,
@@ -625,7 +722,8 @@ mod tests {
             fs::create_dir(&recordings).unwrap();
             let log = dir.path().join("console.log");
             fs::write(&log, "old session line\n").unwrap();
-            let process = Rc::new(Cell::new(DEADLOCK.process));
+            let process = Rc::new(Cell::new("deadlock.exe"));
+            let front = FakeFront::default();
             let running = Rc::new(Cell::new(false));
             let switch_missing = Rc::new(Cell::new(false));
             let disk = Rc::new(Cell::new(Some((1000 * GIB, 0))));
@@ -633,6 +731,7 @@ mod tests {
             let host = FakeHost {
                 process: process.clone(),
                 running: running.clone(),
+                front: front.clone(),
                 switch_missing: switch_missing.clone(),
                 disk: disk.clone(),
             };
@@ -654,6 +753,7 @@ mod tests {
                 settings,
                 process,
                 running,
+                front,
                 switch_missing,
                 disk,
                 focuses,
@@ -740,7 +840,7 @@ mod tests {
     #[test]
     fn a_game_without_a_detector_runs_but_has_no_matches() {
         let mut f = Fixture::new(true);
-        assert_eq!(f.run(1).label, "Waiting for Deadlock or Plain");
+        assert_eq!(f.run(1).label, "Waiting for a game");
 
         f.process.set("plain.exe");
         f.running.set(true);
@@ -767,6 +867,96 @@ mod tests {
         assert_eq!(f.run(3).label, "Deadlock is running", "one missed poll");
         assert_eq!(f.run(3).phase, Phase::Idle);
         assert_eq!(f.run(3).label, "Plain is running");
+    }
+
+    /// Puts a made-up app in front.
+    fn put_in_front(f: &Fixture, pid: u32, path: &str, product: Option<&str>) {
+        let app = FrontApp {
+            pid,
+            exe: path.rsplit('\\').next().unwrap().to_string(),
+            path: Some(path.to_string()),
+            window_title: None,
+        };
+        let files = AppFiles {
+            product_name: product.map(str::to_string),
+            ..AppFiles::default()
+        };
+        f.front.borrow_mut().app = Some((app, files));
+    }
+
+    const MOLE: &str = r"D:\SteamLibrary\steamapps\common\HollowMole\mole.exe";
+    const BROWSER: &str = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+
+    #[test]
+    fn recognises_a_game_in_front_and_names_it() {
+        let mut f = Fixture::new(true);
+        assert_eq!(f.run(1).label, "Waiting for a game");
+
+        put_in_front(&f, 7, MOLE, Some("Hollow Mole"));
+        f.process.set("mole.exe");
+        f.running.set(true);
+        let status = f.run(3);
+        assert_eq!(status.phase, Phase::GameRunning);
+        assert_eq!(status.label, "Hollow Mole is running");
+        assert_eq!(
+            crate::tray::tooltip(&status),
+            "ShadowPlay Recorder: Hollow Mole is running"
+        );
+        assert_eq!(f.calls(), [], "a recognised game has no matches");
+
+        f.running.set(false);
+        let status = f.run(6);
+        assert_eq!(status.phase, Phase::Idle);
+        assert_eq!(status.label, "Waiting for a game");
+    }
+
+    #[test]
+    fn a_recognised_game_is_followed_while_another_app_is_in_front() {
+        let mut f = Fixture::new(true);
+        put_in_front(&f, 7, MOLE, None);
+        f.process.set("mole.exe");
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "HollowMole is running");
+
+        put_in_front(&f, 8, BROWSER, None);
+        assert_eq!(f.run(9).label, "HollowMole is running");
+    }
+
+    #[test]
+    fn ignores_an_app_that_is_not_a_game() {
+        let mut f = Fixture::new(true);
+        put_in_front(&f, 8, BROWSER, None);
+        f.process.set("chrome.exe");
+        f.running.set(true);
+        let status = f.run(9);
+        assert_eq!(status.phase, Phase::Idle);
+        assert_eq!(status.label, "Waiting for a game");
+    }
+
+    #[test]
+    fn reads_an_apps_files_once_while_it_stays_in_front() {
+        let mut f = Fixture::new(true);
+        put_in_front(&f, 9, r"C:\Program Files\Sums\sums.exe", None);
+        f.run(9);
+        assert_eq!(f.front.borrow().files_read, 1);
+
+        // Windows gave the same process id to another run of another app.
+        put_in_front(&f, 9, MOLE, None);
+        f.process.set("mole.exe");
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "HollowMole is running");
+        assert_eq!(f.front.borrow().files_read, 2);
+    }
+
+    #[test]
+    fn a_known_game_is_followed_before_the_game_in_front() {
+        let mut f = Fixture::new(true);
+        put_in_front(&f, 7, MOLE, None);
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "Deadlock is running");
+
+        f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
+        assert_eq!(f.run(2).phase, Phase::Recording);
     }
 
     #[test]

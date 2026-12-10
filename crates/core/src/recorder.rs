@@ -174,7 +174,7 @@ pub(crate) mod testing {
         pub capabilities: Capabilities,
         pub checks: &'static [RecorderCheck],
         /// The name of the game last followed.
-        pub following: Option<&'static str>,
+        pub following: Option<String>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -226,7 +226,7 @@ pub(crate) mod testing {
         }
 
         fn follow(&mut self, game: &GameIdentity) {
-            self.following = Some(game.name);
+            self.following = Some(game.name.to_string());
         }
 
         fn set_recordings_folder(&mut self, folder: &Path) {
