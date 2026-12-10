@@ -25,6 +25,7 @@ pub mod platform;
 pub mod recognise;
 pub mod recorder;
 pub mod recorder_process;
+pub mod recording_name;
 pub mod report;
 pub mod retention;
 pub mod session;
