@@ -22,7 +22,7 @@ use recorder_core::setup::Check;
 use crate::pages::activity::Report;
 use crate::pages::setup::Checklist;
 use crate::tray::Tray;
-use crate::update::LiveStatus;
+use crate::update::{self, LiveStatus, Progress};
 use crate::window::{self, MainWindow};
 
 /// Something that happened outside the window.
@@ -34,6 +34,8 @@ pub enum AppEvent {
     Activity(Entry),
     /// The setup checklist was checked and differs from the last one sent.
     Setup(Vec<Check>),
+    /// An update attempt reached a new step.
+    Update(Progress),
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
@@ -137,6 +139,7 @@ fn handle(event: AppEvent, cx: &mut App) {
                     cx.notify();
                 });
         }
+        AppEvent::Update(progress) => update::show(progress, cx),
         AppEvent::ShowWindow => show_window(cx),
         AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
             Some(folder) => cx.open_with_system(&folder),
