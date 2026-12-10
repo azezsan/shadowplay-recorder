@@ -84,6 +84,10 @@ fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<En
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
+        let seen = engine.take_seen_games();
+        if !seen.is_empty() {
+            let _ = events.send_blocking(AppEvent::GamesSeen(seen));
+        }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {
             Ok(EngineRequest::ApplySettings(saved)) => {
