@@ -50,6 +50,7 @@ All **read**, unless marked.
 - **Encoded pictures are counted.** `ObsOutputStatisticsExt::status_snapshot` gives `total_output_frames`, which is libobs's `obs_output_get_total_frames`: the video packets the output took from its encoder. The recorder process reports it when asked (`Command::Progress`), and the app counts a recording as started only once it is above zero, and as stalled when it stops growing for 10 s. **Not run against a real output yet.** If the count stays at zero on a recording that plays back, no recording will ever count as started: the activity then says "the engine started but encoded no picture for 10 s" at every start. `Engine::frames` returning `None` makes the app take the engine at its word instead.
 - **The encoders found are told at the start.** The `ready` event lists the H.264 encoders in the order a recording tries them. An empty list is what the setup checklist calls "found no video encoder".
 - **`stop_with_timeout`** waits for OBS's stop and deactivate signals, so the file is complete when it returns.
+- **A recording is paused in place.** `ObsOutputTrait::pause` and `unpause` call `obs_output_pause` and wait for OBS's `pause` or `unpause` signal. While paused the output takes no pictures and no sound, and the file goes on from the same point afterwards, so it stays one file. `total_output_frames` stops growing meanwhile, which the app does not take for a stall. **Not run against a real output yet**: OBS refuses to pause an output whose encoders it shares with a stream, which the recorder never does.
 - **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path`.
 - **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
 
@@ -66,6 +67,7 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 ## Not known yet
 
 - Whether `total_output_frames` grows as described above on `mp4_output`.
+- Whether a paused and resumed recording plays back without a jump in its sound, and what length the file states.
 - How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.
 - Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
 - Whether the NVIDIA setting names are right, and what AMD's and Intel's encoders need for a single pass with no look-ahead. They get the bitrate alone.

@@ -82,6 +82,14 @@ _Avoid_: Capture, snapshot
 Watching the recording in progress in a small window over the game, without stopping the recording.
 _Avoid_: Rewind, review
 
+**Recording by hand**:
+A recording the player started with the record key or the tray. No match rule stops it: only the player does, or the recorder when the disk fills up.
+_Avoid_: Manual recording, forced recording
+
+**Mark**:
+A moment in a recording that the player marked while it was being recorded, kept as how far into the video it is.
+_Avoid_: Bookmark, marker, tag
+
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
 _Avoid_: Hotkey, keypress
@@ -205,6 +213,14 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 
 **Setup checklist**:
 The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
+
+**Action**:
+Something the player asks for with a hotkey or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
+_Avoid_: Command, shortcut
+
+**Hotkey**:
+The key, with what is held with it, that does an action while a game is in front. Each action has one or none.
+_Avoid_: Shortcut, keybind, binding
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.
