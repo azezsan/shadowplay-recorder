@@ -1,0 +1,4 @@
+# Where the Rust build finds FFmpeg: a link that `pnpm ffmpeg` makes. Tests
+# read the same variable to find the `ffmpeg` program. See docs/apis/ffmpeg.md.
+[env]
+FFMPEG_DIR = { value = ".ffmpeg", relative = true }
