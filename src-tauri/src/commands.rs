@@ -46,8 +46,8 @@ pub async fn get_setup_report(app: AppHandle) -> SetupReport {
     tauri::async_runtime::spawn_blocking(move || {
         setup::check(&settings, &DEADLOCK, recorder_checks)
     })
-        .await
-        .expect("the setup check panicked")
+    .await
+    .expect("the setup check panicked")
 }
 
 /// The settings in use.

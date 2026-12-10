@@ -59,7 +59,8 @@ pub struct SetupReport {
 
 impl SetupReport {
     pub fn is_ready(&self) -> bool {
-        self.overlay.is_none_or(|overlay| overlay == OverlayState::Ready)
+        self.overlay
+            .is_none_or(|overlay| overlay == OverlayState::Ready)
             && self.console_log == ConsoleLogState::Ready
             && self.recordings_folder == FolderState::Ready
     }

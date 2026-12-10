@@ -25,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 
 use crate::overlay::{OverlayError, RecordChannel, RecordCommand};
-use crate::shadowplay::{newest_recording_since, send};
 use crate::session::Phase;
+use crate::shadowplay::{newest_recording_since, send};
 
 /// How long the test records and waits for its file.
 #[derive(Debug, Clone, Copy)]
