@@ -13,6 +13,7 @@
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
 
+mod decoder;
 mod facts;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -23,6 +24,9 @@ use std::sync::Once;
 
 use ffmpeg_next as ffmpeg;
 
+pub use decoder::{
+    DecodeOptions, Decoded, Decoder, MAX_PICTURE_WIDTH, Picture, Sound, SoundFormat,
+};
 pub use facts::{Codec, Facts, FrameRate, PictureFacts, SoundTrack};
 
 /// Why a file could not be opened, decoded or played.
