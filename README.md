@@ -22,6 +22,7 @@ The app reaches the overlay through its debug port, which it opens by adding one
 ```sh
 pnpm install
 pnpm dev     # run the app
+pnpm app:dev # run the new app (GPUI), being built to replace it
 pnpm check   # every formatter, linter and test
 ```
 

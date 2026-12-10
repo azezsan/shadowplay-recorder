@@ -12,6 +12,7 @@
   },
   "scripts": {
     "dev": "tauri dev",
+    "app:dev": "cargo run -p recorder-app",
     "ui:dev": "vite",
     "ui:build": "vite build",
     "tauri": "tauri",

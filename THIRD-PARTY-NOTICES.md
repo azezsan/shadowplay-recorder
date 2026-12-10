@@ -11,3 +11,15 @@ ShadowPlay Recorder is licensed under the GNU General Public License, version 3 
 Kairos is the model for this app's library, editor, sharing and built-in recorder. Their behaviour follows Kairos's except where spec #21 says otherwise, and its source may be read and its logic ported into this app. Ported logic is distributed under GPL-3.0-or-later, as Kairos's "or later" permits.
 
 Not taken from Kairos: its name, its logo, its artwork, its sounds and its translations.
+
+## GPUI and GPUI Kit
+
+- **What**: the framework the new app's window is drawn with, and its ready-made controls and icons.
+- **Source**: GPUI from <https://github.com/zed-industries/zed>, as the `gpui-pre` crates at 0.3.16; GPUI Kit from <https://github.com/longbridge/gpui-kit> at 0.13.0.
+- **Licence**: Apache License 2.0.
+
+## tray-icon
+
+- **What**: the new app's tray icon and its menu.
+- **Source**: <https://github.com/tauri-apps/tray-icon> at 0.25.
+- **Licence**: MIT or Apache License 2.0.
