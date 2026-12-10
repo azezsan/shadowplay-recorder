@@ -6,7 +6,9 @@
 //!
 //! `Engine::step` does one iteration and is called about once a second. It
 //! owns no thread and no clock; the shell calls it and passes the time in.
-//! OS access goes through [`Host`], so the whole loop is tested with fakes.
+//! OS access goes through [`Host`] and recording through a [`Recorder`], so
+//! the whole loop is tested with fakes. The app that builds the engine hands
+//! it the recorder to use.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -15,14 +17,13 @@ use serde::Serialize;
 
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
-use crate::overlay::RecordChannel;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
-use crate::recorder::ShadowPlayRecorder;
+use crate::recorder::Recorder;
 use crate::retention::{GIB, ReserveOutcome};
 use crate::session::{GameWindow, Phase, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
-use crate::test_recording::{self, TestRecordingError, TestRecordingTiming};
+use crate::test_recording::{self, TestRecordingError};
 use crate::{platform, retention, setup};
 
 /// How often `step` should be called.
@@ -191,7 +192,7 @@ enum Followed {
     Recognised(GameIdentity),
 }
 
-pub struct Engine<C: RecordChannel, W: GameWindow, H: Host> {
+pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     known: &'static [KnownGame],
     /// One per known game, in the same order; `None` for a game without one.
     detectors: Vec<Option<Box<dyn Detector>>>,
@@ -201,7 +202,7 @@ pub struct Engine<C: RecordChannel, W: GameWindow, H: Host> {
     /// id and exe, so its files are read once and not at every poll.
     passed_over: Option<(u32, String)>,
     host: H,
-    session: Session<ShadowPlayRecorder<C>, W>,
+    session: Session<R, W>,
     settings: Settings,
     /// The recordings folder in use. A changed folder is taken into use only
     /// out of a match, so a recording is always stopped and named in the
@@ -215,16 +216,17 @@ pub struct Engine<C: RecordChannel, W: GameWindow, H: Host> {
     /// before the first.
     switch_missing: Option<bool>,
     window_requested: bool,
-    test_recording_timing: TestRecordingTiming,
     next_reserve_check: Duration,
     /// Fill the disk's last check.
     storage: Option<Storage>,
     warned_disk_unreadable: bool,
 }
 
-impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
-    pub fn new(known: &'static [KnownGame], channel: C, window: W, host: H) -> Self {
-        let recorder = ShadowPlayRecorder::new(PathBuf::new(), channel);
+impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
+    /// `recorder` is the recorder every match is recorded with; `window` is
+    /// the game's window, focused when a match starts.
+    pub fn new(known: &'static [KnownGame], mut recorder: R, window: W, host: H) -> Self {
+        recorder.apply_settings(&Settings::default());
         let mut engine = Self {
             known,
             detectors: known
@@ -244,7 +246,6 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
             next_switch_check: Duration::ZERO,
             switch_missing: None,
             window_requested: false,
-            test_recording_timing: TestRecordingTiming::default(),
             next_reserve_check: Duration::ZERO,
             storage: None,
             warned_disk_unreadable: false,
@@ -253,18 +254,16 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
         engine
     }
 
-    /// Replaces how long a test recording runs and waits; tests shorten it.
-    pub fn with_test_recording_timing(mut self, timing: TestRecordingTiming) -> Self {
-        self.test_recording_timing = timing;
-        self
-    }
-
-    pub fn session_mut(&mut self) -> &mut Session<ShadowPlayRecorder<C>, W> {
+    pub fn session_mut(&mut self) -> &mut Session<R, W> {
         &mut self.session
     }
 
-    fn channel_mut(&mut self) -> &mut C {
-        self.session.recorder_mut().channel_mut()
+    pub fn recorder(&self) -> &R {
+        self.session.recorder()
+    }
+
+    pub fn recorder_mut(&mut self) -> &mut R {
+        self.session.recorder_mut()
     }
 
     /// Takes new settings into use. Safe to call on every step.
@@ -288,6 +287,7 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
             self.next_reserve_check = Duration::ZERO;
             self.storage = None;
         }
+        self.session.recorder_mut().apply_settings(&settings);
         self.settings = settings;
         self.take_up_folder();
     }
@@ -305,9 +305,10 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
             log::info!("now recording to {:?}", self.settings.recordings_folder);
         }
         self.folder = self.settings.recordings_folder.clone();
+        let folder = self.folder.clone().unwrap_or_default();
         self.session
             .recorder_mut()
-            .set_folder(self.folder.clone().unwrap_or_default());
+            .set_recordings_folder(Path::new(&folder));
         self.warned_no_folder = false;
     }
 
@@ -343,14 +344,13 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
             return Err(TestRecordingError::Busy { phase });
         }
         self.take_up_folder();
-        let Some(folder) = self.folder.clone() else {
+        if self.folder.is_none() {
             return Err(TestRecordingError::NoRecordingsFolder);
-        };
-        let timing = self.test_recording_timing;
+        }
         report(&self.status_with(true));
-        let result = test_recording::run(self.channel_mut(), Path::new(&folder), timing);
+        let result = self.session.recorder_mut().test_recording();
         report(&self.status());
-        result
+        result.map(|recording| recording.to_string_lossy().into_owned())
     }
 
     /// True, once, if the window should open to show something the user must
@@ -376,8 +376,8 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
     }
 
     /// Readies the app to quit: a recording in progress is stopped and named
-    /// now, and a delayed stop is sent now, so quitting never leaves
-    /// ShadowPlay recording. Blocks until the file is named.
+    /// now, and a delayed stop is sent now, so quitting never leaves the
+    /// recorder recording. Blocks until the file is named.
     pub fn quit(&mut self) {
         if self.session.phase() != Phase::Idle {
             log::info!("quitting: saving what is in progress");
@@ -463,8 +463,8 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
         if self.session.is_running() {
             self.poll_detector(now, wall);
         }
-        // A recordable map has just loaded: make room before the start
-        // command is sent.
+        // A recordable map has just loaded: make room before the recording
+        // starts.
         if !was_starting && self.session.phase() == Phase::Starting {
             self.next_reserve_check = now;
         }
@@ -586,20 +586,16 @@ impl<C: RecordChannel, W: GameWindow, H: Host> Engine<C, W, H> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::borrow::Cow;
+    use std::cell::{Cell, RefCell};
     use std::fs::{self, File, OpenOptions};
     use std::io::Write;
     use std::rc::Rc;
 
     use super::*;
     use crate::detector::deadlock;
-    use std::borrow::Cow;
-    use std::cell::RefCell;
-
     use crate::game::{DEADLOCK, GameIdentity};
-    use crate::overlay::RecordCommand;
-    use crate::recorder::RenameTiming;
-    use crate::recorder::testing::{FakeChannel, Mode};
+    use crate::recorder::testing::{Call, FakeRecorder};
     use crate::update;
 
     /// A disk of `total` bytes holding `other` bytes besides the recordings
@@ -705,7 +701,7 @@ mod tests {
     }
 
     struct Fixture {
-        engine: Engine<FakeChannel, FakeWindow, FakeHost>,
+        engine: Engine<FakeRecorder, FakeWindow, FakeHost>,
         settings: Settings,
         process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
@@ -732,7 +728,6 @@ mod tests {
             let switch_missing = Rc::new(Cell::new(false));
             let disk = Rc::new(Cell::new(Some((1000 * GIB, 0))));
 
-            let channel = FakeChannel::new(Some(&recordings), Mode::Ok);
             let host = FakeHost {
                 process: process.clone(),
                 running: running.clone(),
@@ -744,13 +739,7 @@ mod tests {
             let window = FakeWindow {
                 focuses: focuses.clone(),
             };
-            let mut engine = Engine::new(KNOWN, channel, window, host).with_test_recording_timing(
-                TestRecordingTiming {
-                    length: Duration::ZERO,
-                    late_file_grace: Duration::from_millis(300),
-                    poll: Duration::from_millis(10),
-                },
-            );
+            let mut engine = Engine::new(KNOWN, FakeRecorder::new(), window, host);
             let settings = Settings {
                 recordings_folder: with_folder.then(|| recordings.to_string_lossy().into()),
                 console_log: Some(log.to_string_lossy().into()),
@@ -759,13 +748,6 @@ mod tests {
                 ..Settings::default()
             };
             engine.apply_settings(settings.clone());
-            let session = engine.session_mut();
-            session.config.start_delay = Duration::ZERO;
-            session.recorder_mut().set_timing(RenameTiming {
-                stable_for: Duration::from_millis(20),
-                poll: Duration::from_millis(10),
-                give_up_after: Duration::from_millis(500),
-            });
             Self {
                 engine,
                 settings,
@@ -804,8 +786,9 @@ mod tests {
             file.write_all(text.as_bytes()).unwrap();
         }
 
-        fn sent(&mut self) -> Vec<RecordCommand> {
-            self.engine.channel_mut().sent.clone()
+        /// What the recorder was asked to do so far.
+        fn calls(&self) -> Vec<Call> {
+            self.engine.recorder().calls.clone()
         }
 
         /// Writes a video of `gib` GB, last modified `age_hours` ago.
@@ -850,7 +833,7 @@ mod tests {
 
         f.write_log("Lobby 5 for Match 81038409 destroyed\n");
         assert_eq!(f.run(1).phase, Phase::GameRunning);
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(f.recordings.join("81038409.mp4").exists());
     }
 
@@ -867,7 +850,7 @@ mod tests {
 
         f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::GameRunning);
-        assert_eq!(f.sent(), []);
+        assert_eq!(f.calls(), []);
 
         f.running.set(false);
         assert_eq!(f.run(6).phase, Phase::Idle);
@@ -919,7 +902,7 @@ mod tests {
             crate::tray::tooltip(&status),
             "ShadowPlay Recorder: Hollow Mole is running"
         );
-        assert_eq!(f.sent(), [], "a recognised game has no matches");
+        assert_eq!(f.calls(), [], "a recognised game has no matches");
 
         f.running.set(false);
         let status = f.run(6);
@@ -997,7 +980,6 @@ mod tests {
             s.stop_delay_seconds = 5;
             s.focus_on_match_start = false;
         });
-        f.engine.channel_mut().folder = Some(moved.clone());
 
         f.write_log("Lobby 6 for Match 2 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
@@ -1005,9 +987,9 @@ mod tests {
 
         f.write_log("Lobby 6 for Match 2 destroyed\n");
         assert_eq!(f.run(5).phase, Phase::Finishing);
-        assert_eq!(f.sent().last(), Some(&RecordCommand::Start));
+        assert_eq!(f.calls().last(), Some(&Call::Start));
         assert_eq!(f.run(1).phase, Phase::GameRunning);
-        assert_eq!(f.sent().last(), Some(&RecordCommand::Stop));
+        assert_eq!(f.calls().last(), Some(&Call::Stop));
         assert!(moved.join("2.mp4").exists());
         assert!(!f.recordings.join("2.mp4").exists());
     }
@@ -1021,7 +1003,7 @@ mod tests {
         assert_eq!(f.run(2).phase, Phase::Recording);
 
         f.engine.quit();
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(f.recordings.join("7.mp4").exists());
     }
 
@@ -1037,7 +1019,7 @@ mod tests {
         assert_eq!(f.run(1).phase, Phase::Finishing);
 
         f.engine.quit();
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(f.recordings.join("7.mp4").exists());
     }
 
@@ -1047,7 +1029,7 @@ mod tests {
         f.running.set(true);
         assert_eq!(f.run(3).phase, Phase::GameRunning);
         f.engine.quit();
-        assert!(f.sent().is_empty());
+        assert!(f.calls().is_empty());
     }
 
     #[test]
@@ -1058,21 +1040,20 @@ mod tests {
         f.write_log("Lobby 5 for Match 1 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
 
-        // The player picks another folder while ShadowPlay still records
+        // The player picks another folder while the recorder still records
         // into the old one.
         let moved = f.recordings.parent().unwrap().join("moved");
         fs::create_dir(&moved).unwrap();
         f.change_settings(|s| s.recordings_folder = Some(moved.to_string_lossy().into()));
         f.write_log("Lobby 5 for Match 1 destroyed\n");
         assert_eq!(f.run(1).phase, Phase::GameRunning);
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(
             f.recordings.join("1.mp4").exists(),
             "named in the old folder"
         );
 
         // The next match uses the new folder.
-        f.engine.channel_mut().folder = Some(moved.clone());
         f.write_log("Lobby 6 for Match 2 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
         f.write_log("Lobby 6 for Match 2 destroyed\n");
@@ -1120,7 +1101,7 @@ mod tests {
         f.run(3);
         f.write_log("Lobby 5 for Match 1 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(3).phase, Phase::GameRunning);
-        assert!(f.sent().is_empty());
+        assert!(f.calls().is_empty());
     }
 
     #[test]
@@ -1187,7 +1168,7 @@ mod tests {
         f.write_log("Lobby 5 for Match 9 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
         assert!(!old.exists(), "deleted well before the minute's check");
-        assert!(f.recordings.join("DefaultShadowPlay.mp4").exists());
+        assert!(f.recordings.join(FakeRecorder::IN_PROGRESS).exists());
     }
 
     #[test]
@@ -1200,7 +1181,7 @@ mod tests {
         f.write_log("Lobby 5 for Match 9 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
         // The recording grows to 3 GB while the disk fills up.
-        let in_progress = f.recordings.join("DefaultShadowPlay.mp4");
+        let in_progress = f.recordings.join(FakeRecorder::IN_PROGRESS);
         File::options()
             .write(true)
             .open(&in_progress)
@@ -1279,10 +1260,10 @@ mod tests {
         let mut f = Fixture::new(true);
         f.run(1);
         let recording = f.engine.test_recording(|_| {}).unwrap();
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert_eq!(
             Path::new(&recording),
-            f.recordings.join("DefaultShadowPlay.mp4")
+            f.recordings.join(FakeRecorder::IN_PROGRESS)
         );
     }
 
@@ -1311,7 +1292,7 @@ mod tests {
         f.run(3);
         f.write_log("Lobby 5 for Match 1 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
-        let sent = f.sent().len();
+        let sent = f.calls().len();
 
         assert_eq!(
             f.engine.test_recording(|_| {}),
@@ -1319,7 +1300,7 @@ mod tests {
                 phase: Phase::Recording
             })
         );
-        assert_eq!(f.sent().len(), sent, "the test sent nothing");
+        assert_eq!(f.calls().len(), sent, "the test recorded nothing");
     }
 
     #[test]
@@ -1338,63 +1319,16 @@ mod tests {
             f.engine.test_recording(|_| {}),
             Err(TestRecordingError::NoRecordingsFolder)
         );
-        assert!(f.sent().is_empty());
+        assert!(f.calls().is_empty());
     }
 
     #[test]
-    fn a_test_recording_reports_an_unreachable_overlay() {
+    fn a_test_recording_reports_why_the_recorder_failed() {
         let mut f = Fixture::new(true);
-        f.engine.channel_mut().mode = Mode::Fail;
-        assert!(matches!(
-            f.engine.test_recording(|_| {}),
-            Err(TestRecordingError::OverlayUnreachable { .. })
-        ));
-        assert_eq!(f.sent(), [RecordCommand::Start]);
-    }
-
-    #[test]
-    fn a_test_recording_reports_a_rejected_command() {
-        let mut f = Fixture::new(true);
-        f.engine.channel_mut().mode = Mode::Reject;
-        assert!(matches!(
-            f.engine.test_recording(|_| {}),
-            Err(TestRecordingError::StartRejected { detail }) if detail.contains("busy")
-        ));
-        assert_eq!(f.sent(), [RecordCommand::Start]);
-    }
-
-    #[test]
-    fn a_test_recording_without_a_file_never_sends_the_stop() {
-        let mut f = Fixture::new(true);
-        // ShadowPlay saves somewhere other than the recordings folder.
-        f.engine.channel_mut().folder = None;
-        assert_eq!(
-            f.engine.test_recording(|_| {}),
-            Err(TestRecordingError::NoRecordingAppeared {
-                folder: f.recordings.to_string_lossy().into_owned()
-            })
-        );
-        assert_eq!(f.sent(), [RecordCommand::Start]);
-    }
-
-    #[test]
-    fn a_test_recording_stops_a_recording_whose_file_appears_late() {
-        let mut f = Fixture::new(true);
-        // ShadowPlay creates the file only after the test's few seconds.
-        f.engine.channel_mut().late_by = Some(Duration::from_millis(100));
-        let recording = f.engine.test_recording(|_| {}).unwrap();
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
-        assert_eq!(
-            Path::new(&recording),
-            f.recordings.join("DefaultShadowPlay.mp4")
-        );
-    }
-
-    #[test]
-    fn a_test_recording_counts_a_command_without_a_reply_as_sent() {
-        let mut f = Fixture::new(true);
-        f.engine.channel_mut().mode = Mode::NoAck;
-        assert!(f.engine.test_recording(|_| {}).is_ok());
-        assert_eq!(f.sent(), [RecordCommand::Start, RecordCommand::Stop]);
+        let failure = TestRecordingError::StartRejected {
+            detail: "busy".into(),
+        };
+        f.engine.recorder_mut().test_failure = Some(failure.clone());
+        assert_eq!(f.engine.test_recording(|_| {}), Err(failure));
     }
 }

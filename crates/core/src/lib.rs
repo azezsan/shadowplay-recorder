@@ -1,6 +1,7 @@
-//! Everything the recorder does that is not the desktop shell: detecting
-//! matches, driving ShadowPlay, naming recordings and keeping the folder
-//! small. Each module's doc comment explains its part.
+//! Everything the app does that is not the desktop shell: detecting
+//! matches, driving a recorder (`recorder` is the interface, `shadowplay`
+//! the one recorder), naming recordings and keeping the folder small. Each
+//! module's doc comment explains its part.
 //!
 //! Only `platform` touches the operating system directly. The rest builds and
 //! is tested on any OS, with `engine` taking its OS access through `Host`.
@@ -18,6 +19,7 @@ pub mod retention;
 pub mod session;
 pub mod settings;
 pub mod setup;
+pub mod shadowplay;
 pub mod steam;
 pub mod tail;
 pub mod test_recording;
