@@ -5,3 +5,4 @@ pub mod activity;
 pub mod settings;
 pub mod setup;
 pub mod status;
+pub mod update;
