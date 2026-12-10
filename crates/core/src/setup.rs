@@ -465,8 +465,12 @@ mod tests {
             ConsoleLogState::OptionMissing,
         ]
         .map(|state| explain_console_log(state, &DEADLOCK));
-        let folder = [FolderState::Ready, FolderState::NotSet, FolderState::Missing]
-            .map(|state| explain_folder(state, &settings, None));
+        let folder = [
+            FolderState::Ready,
+            FolderState::NotSet,
+            FolderState::Missing,
+        ]
+        .map(|state| explain_folder(state, &settings, None));
 
         for states in [console_log, folder] {
             for (at, check) in states.iter().enumerate() {
