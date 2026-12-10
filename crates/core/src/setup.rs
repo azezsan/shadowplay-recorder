@@ -2,6 +2,11 @@
 //! recorded, each with a state the UI can explain and fix. The console log
 //! and the recordings folder are always checked; the recorder in use says
 //! which other checks it needs (`Recorder::setup_checks`).
+//!
+//! There are two ways to read it. [`check`] gives the Tauri window a state
+//! per check, which that window puts into words. [`checklist`] gives the new
+//! window the checks already in words, so a check can be added here without
+//! that window changing.
 
 use std::path::{Path, PathBuf};
 
@@ -80,6 +85,151 @@ pub fn check(
             .then(overlay_state),
         console_log: console_log_state(settings, game, platform::steam_root().as_deref()),
         recordings_folder: folder_state(settings),
+    }
+}
+
+/// One check of the setup checklist, in words for the state it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// Names the check whatever state it is in.
+    pub id: &'static str,
+    pub ready: bool,
+    /// What the check found.
+    pub title: String,
+    /// What to do about it. `None` when the check is ready.
+    pub help: Option<String>,
+    /// Numbered steps after `help`, for a fix that takes several clicks.
+    pub steps: Vec<String>,
+}
+
+impl Check {
+    fn ready(id: &'static str, title: String) -> Self {
+        Self {
+            id,
+            ready: true,
+            title,
+            help: None,
+            steps: Vec::new(),
+        }
+    }
+
+    fn missing(id: &'static str, title: String, help: String) -> Self {
+        Self {
+            id,
+            ready: false,
+            title,
+            help: Some(help),
+            steps: Vec::new(),
+        }
+    }
+}
+
+/// The [`Check::id`] of the console-log check.
+pub const CONSOLE_LOG_CHECK: &str = "console-log";
+/// The [`Check::id`] of the recordings-folder check.
+pub const RECORDINGS_FOLDER_CHECK: &str = "recordings-folder";
+
+/// The folder suggested for recordings, inside the user's Videos folder.
+const SUGGESTED_FOLDER: &str = "Recordings";
+
+/// Checks the setup now and puts each check into words. `recorder_checks`
+/// are the checks the recorder in use needs, and `videos` is the user's
+/// Videos folder, where a recordings folder is suggested.
+pub fn checklist(
+    settings: &Settings,
+    game: &GameIdentity,
+    recorder_checks: &[RecorderCheck],
+    videos: Option<&Path>,
+) -> Vec<Check> {
+    let steam_root = platform::steam_root();
+    checklist_from(
+        settings,
+        game,
+        recorder_checks,
+        steam_root.as_deref(),
+        videos,
+    )
+}
+
+fn checklist_from(
+    settings: &Settings,
+    game: &GameIdentity,
+    recorder_checks: &[RecorderCheck],
+    steam_root: Option<&Path>,
+    videos: Option<&Path>,
+) -> Vec<Check> {
+    let mut checks = vec![
+        explain_console_log(console_log_state(settings, game, steam_root), game),
+        explain_folder(folder_state(settings), settings, videos),
+    ];
+    checks.extend(recorder_checks.iter().filter_map(|check| match check {
+        // Explained and repaired only in the Tauri window. ShadowPlay goes
+        // when the built-in recorder arrives, and its check with it.
+        RecorderCheck::Overlay => None,
+    }));
+    checks
+}
+
+fn explain_console_log(state: ConsoleLogState, game: &GameIdentity) -> Check {
+    let id = CONSOLE_LOG_CHECK;
+    let name = &game.name;
+    let option = CONSOLE_LOG.launch_option;
+    match state {
+        ConsoleLogState::Ready => Check::ready(id, format!("{name} writes its console log")),
+        ConsoleLogState::GameNotFound => Check::missing(
+            id,
+            format!("{name} was not found in Steam"),
+            format!(
+                "Install {name} through Steam. If it is installed already, set the console \
+                 log's location in Settings."
+            ),
+        ),
+        ConsoleLogState::OptionMissing => Check {
+            steps: vec![
+                "In Steam, open your Library.".into(),
+                format!("Right-click {name} and choose Properties."),
+                "On the General tab, find Launch Options.".into(),
+                format!(
+                    "Type {option} in the box, after a space if it already holds other options."
+                ),
+                format!("Close the window. If {name} is running, restart it."),
+            ],
+            ..Check::missing(
+                id,
+                format!("{name} is not writing its console log"),
+                format!("Add the {option} launch option in Steam:"),
+            )
+        },
+    }
+}
+
+fn explain_folder(state: FolderState, settings: &Settings, videos: Option<&Path>) -> Check {
+    let id = RECORDINGS_FOLDER_CHECK;
+    let suggestion = match videos {
+        Some(videos) => videos.join(SUGGESTED_FOLDER).display().to_string(),
+        None => "a folder inside your Videos folder".into(),
+    };
+    match state {
+        FolderState::Ready => Check::ready(id, "The recordings folder is set".into()),
+        FolderState::NotSet => Check::missing(
+            id,
+            "No recordings folder is set".into(),
+            format!(
+                "Choose a recordings folder in Settings. Nothing is recorded until one is \
+                 set. A good place is {suggestion}."
+            ),
+        ),
+        FolderState::Missing => {
+            let folder = settings.recordings_folder.as_deref().unwrap_or_default();
+            Check::missing(
+                id,
+                "The recordings folder does not exist".into(),
+                format!(
+                    "Create {folder} again, or choose another folder in Settings. A good \
+                     place is {suggestion}."
+                ),
+            )
+        }
     }
 }
 
@@ -168,6 +318,7 @@ mod tests {
     use super::*;
     use crate::game::DEADLOCK;
     use crate::recorder::RecorderCheck;
+    use crate::steam::testing::{steam_with_deadlock, write_launch_options};
 
     const UNPATCHED: &str = r#"{"switches":["nv-osc=true"]}"#;
     const PATCHED: &str = r#"{"switches":["nv-remote-debugging-port=49222"]}"#;
@@ -200,6 +351,146 @@ mod tests {
             ..report
         };
         assert!(!report.is_ready());
+    }
+
+    fn settings_with_folder(folder: &Path) -> Settings {
+        Settings {
+            recordings_folder: Some(folder.to_string_lossy().into()),
+            ..Settings::default()
+        }
+    }
+
+    fn find<'a>(checks: &'a [Check], id: &str) -> &'a Check {
+        checks
+            .iter()
+            .find(|check| check.id == id)
+            .unwrap_or_else(|| panic!("no {id} check in {checks:?}"))
+    }
+
+    #[test]
+    fn the_checklist_shows_the_console_log_and_the_recordings_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("console.log");
+        fs::write(&log, "").unwrap();
+        let mut settings = settings_with_folder(dir.path());
+        settings.console_log = Some(log.to_string_lossy().into());
+
+        let checks = checklist_from(&settings, &DEADLOCK, &[], None, None);
+
+        assert_eq!(
+            checks.iter().map(|check| check.id).collect::<Vec<_>>(),
+            [CONSOLE_LOG_CHECK, RECORDINGS_FOLDER_CHECK]
+        );
+        for check in &checks {
+            assert!(check.ready, "{check:?}");
+            assert_eq!(check.help, None, "a ready check asks for nothing");
+            assert!(check.steps.is_empty());
+        }
+
+        let checks = checklist_from(&Settings::default(), &DEADLOCK, &[], None, None);
+
+        assert!(checks.iter().all(|check| !check.ready), "{checks:?}");
+    }
+
+    #[test]
+    fn the_console_log_check_finds_the_log_through_steam() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = Settings::default();
+        let console_log = |steam: &Path| {
+            let checks = checklist_from(&settings, &DEADLOCK, &[], Some(steam), None);
+            find(&checks, CONSOLE_LOG_CHECK).clone()
+        };
+
+        let not_installed = console_log(&dir.path().join("no Steam here"));
+        assert!(!not_installed.ready);
+        assert_eq!(not_installed.title, "Deadlock was not found in Steam");
+
+        let (steam, _) = steam_with_deadlock(dir.path());
+        write_launch_options(&steam, "1", "-novid");
+        let option_missing = console_log(&steam);
+        assert!(!option_missing.ready);
+        assert_eq!(
+            option_missing.help.as_deref(),
+            Some("Add the -condebug launch option in Steam:")
+        );
+        assert_eq!(
+            option_missing.steps,
+            [
+                "In Steam, open your Library.",
+                "Right-click Deadlock and choose Properties.",
+                "On the General tab, find Launch Options.",
+                "Type -condebug in the box, after a space if it already holds other options.",
+                "Close the window. If Deadlock is running, restart it.",
+            ]
+        );
+
+        write_launch_options(&steam, "1", "-novid -condebug");
+        let ready = console_log(&steam);
+        assert!(ready.ready);
+        assert_eq!(ready.title, "Deadlock writes its console log");
+    }
+
+    #[test]
+    fn the_recordings_folder_check_suggests_a_folder_in_videos() {
+        let videos = Path::new("Users").join("me").join("Videos");
+        let suggested = videos.join("Recordings").display().to_string();
+        let folder = |settings: &Settings, videos: Option<&Path>| {
+            let checks = checklist_from(settings, &DEADLOCK, &[], None, videos);
+            find(&checks, RECORDINGS_FOLDER_CHECK).clone()
+        };
+
+        let not_set = folder(&Settings::default(), Some(&videos));
+        assert_eq!(not_set.title, "No recordings folder is set");
+        let help = not_set.help.unwrap();
+        assert!(help.contains(&suggested), "{help}");
+
+        let gone = Path::new("gone").join("Clips");
+        let missing = folder(&settings_with_folder(&gone), Some(&videos));
+        assert_eq!(missing.title, "The recordings folder does not exist");
+        let help = missing.help.unwrap();
+        assert!(help.contains(&gone.display().to_string()), "{help}");
+        assert!(help.contains(&suggested), "{help}");
+
+        // The Videos folder itself can be unknown.
+        let help = folder(&Settings::default(), None).help.unwrap();
+        assert!(help.contains("inside your Videos folder"), "{help}");
+    }
+
+    #[test]
+    fn every_state_of_a_check_has_its_own_wording() {
+        let settings = settings_with_folder(Path::new("gone"));
+        let console_log = [
+            ConsoleLogState::Ready,
+            ConsoleLogState::GameNotFound,
+            ConsoleLogState::OptionMissing,
+        ]
+        .map(|state| explain_console_log(state, &DEADLOCK));
+        let folder = [FolderState::Ready, FolderState::NotSet, FolderState::Missing]
+            .map(|state| explain_folder(state, &settings, None));
+
+        for states in [console_log, folder] {
+            for (at, check) in states.iter().enumerate() {
+                assert_eq!(check.ready, at == 0, "{check:?}");
+                assert_eq!(check.help.is_some(), !check.ready, "{check:?}");
+                for other in &states[at + 1..] {
+                    assert_ne!(check.title, other.title);
+                    assert_ne!(check.help, other.help);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_checklist_leaves_the_overlay_to_the_tauri_window() {
+        let checks = checklist_from(
+            &Settings::default(),
+            &DEADLOCK,
+            &[RecorderCheck::Overlay],
+            None,
+            None,
+        );
+
+        assert_eq!(checks.len(), 2, "{checks:?}");
     }
 
     #[test]
