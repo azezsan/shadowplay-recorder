@@ -41,3 +41,9 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the new app's Setup and the updater installed beside it (`Update.exe`), and the library the app checks for updates with.
 - **Source**: <https://github.com/velopack/velopack> at 1.2.161.
 - **Licence**: MIT.
+
+## wry and webview2-com
+
+- **What**: the web page in a site window, and the binding to Microsoft's WebView2 it is driven through.
+- **Source**: <https://github.com/tauri-apps/wry> at 0.57.2; <https://github.com/wravery/webview2-rs> at 0.39.
+- **Licence**: wry is MIT or Apache License 2.0; webview2-com is MIT.
