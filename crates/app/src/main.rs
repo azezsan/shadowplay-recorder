@@ -84,6 +84,10 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     let recordings_folder = settings.recordings_folder.clone().map(PathBuf::from);
     let hidden = starts_hidden(std::env::args(), false, false);
+    // `--play <video>` plays a video file at start.
+    if let Some(video) = std::env::args().skip_while(|arg| arg != "--play").nth(1) {
+        let _ = events.send_blocking(AppEvent::PlayVideo(video.into()));
+    }
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

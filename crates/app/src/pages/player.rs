@@ -45,13 +45,21 @@ const USAGE_EVERY: Duration = Duration::from_secs(1);
 /// A video another part of the app asked to be played. It waits here until
 /// a player page exists to take it.
 #[derive(Default)]
-struct Asked(Option<PathBuf>);
+pub struct Asked(Option<PathBuf>);
 
 struct AskedGlobal(Entity<Asked>);
 
 impl Global for AskedGlobal {}
 
-fn asked(cx: &mut App) -> Entity<Asked> {
+impl Asked {
+    pub fn is_waiting(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// The video asked for from outside the page. The window watches it to
+/// bring the player page to the front.
+pub fn asked(cx: &mut App) -> Entity<Asked> {
     if let Some(global) = cx.try_global::<AskedGlobal>() {
         return global.0.clone();
     }
@@ -83,9 +91,28 @@ pub struct PlayerPage {
 
 struct Video {
     player: Player,
+    name: String,
     facts: String,
     /// The picture on show.
     picture: Option<Arc<RenderImage>>,
+    /// Whether this play-through's summary was written to the activity.
+    summarised: bool,
+}
+
+impl Video {
+    /// Writes how playback went to the activity: once when the video ends,
+    /// or when it is replaced before its end.
+    fn log_summary(&self) {
+        let counts = self.player.readout();
+        log::info!(
+            "played {} to {}: {} pictures shown, {} dropped, decoded by {}",
+            self.name,
+            clock_time(self.player.position()),
+            counts.shown,
+            counts.dropped,
+            self.player.accelerator().unwrap_or("the processor"),
+        );
+    }
 }
 
 impl PlayerPage {
@@ -124,8 +151,7 @@ impl PlayerPage {
         }
     }
 
-    /// Opens `path` in place of the current video, paused on its first
-    /// picture.
+    /// Plays `path` in place of the current video.
     fn open(&mut self, path: &Path, cx: &mut Context<Self>) {
         // Tests run without a sound device, on the time that passes.
         if self.sound_out.is_none() && !cfg!(test) {
@@ -142,21 +168,29 @@ impl PlayerPage {
         if let Some(sound_out) = &self.sound_out {
             sound_out.play(None);
         }
-        let old = self.video.take().and_then(|video| video.picture);
-        if let Some(old) = old {
-            cx.drop_image(old, None);
+        if let Some(old) = self.video.take() {
+            old.log_summary();
+            if let Some(picture) = old.picture {
+                cx.drop_image(picture, None);
+            }
         }
         match Player::open(path, options) {
             Ok(player) => {
                 if let Some(sound_out) = &self.sound_out {
                     sound_out.play(Some(player.sound_feed()));
                 }
-                log::info!("playing {}", path.display());
+                player.play();
                 self.error = None;
                 self.video = Some(Video {
+                    name: path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into(),
                     facts: describe(player.facts()),
                     player,
                     picture: None,
+                    summarised: false,
                 });
             }
             Err(e) => {
@@ -221,6 +255,10 @@ impl PlayerPage {
         // video is playing, or its first picture is still being decoded.
         if video.player.is_playing() || video.picture.is_none() {
             window.request_animation_frame();
+            video.summarised = false;
+        } else if video.player.ended() && !video.summarised {
+            video.summarised = true;
+            video.log_summary();
         }
     }
 }
@@ -474,8 +512,8 @@ mod tests {
     fn playing_a_test_video(cx: &mut TestAppContext) -> TestFile {
         let events = start_app(false, cx);
         let file = TestVideo::new(TestCodec::H264).make();
+        // Asking for a video brings the player page to the front.
         send(&events, AppEvent::PlayVideo(file.path().to_path_buf()), cx);
-        open_player_page(cx);
         file
     }
 
@@ -499,7 +537,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_video_opens_on_its_first_picture_with_its_facts(cx: &mut TestAppContext) {
+    fn asking_for_a_video_shows_its_picture_and_its_facts(cx: &mut TestAppContext) {
         let _file = playing_a_test_video(cx);
 
         until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
@@ -526,30 +564,39 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn play_shows_new_pictures_and_pause_holds_the_last(cx: &mut TestAppContext) {
+    fn a_video_plays_by_itself_and_pause_holds_its_picture(cx: &mut TestAppContext) {
         let _file = playing_a_test_video(cx);
         until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
         click(READOUT_SWITCH, cx);
 
-        click(PLAY, cx);
         until("played ten pictures", cx, |cx| shown_count(cx) >= 10);
         click(PLAY, cx);
 
         let paused_on = shown_count(cx);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(shown_count(cx), paused_on);
+
+        click(PLAY, cx);
+        until("played on", cx, |cx| shown_count(cx) > paused_on);
     }
 
     #[gpui_kit::test]
     fn a_video_plays_to_its_end_and_stops_there(cx: &mut TestAppContext) {
         let _file = playing_a_test_video(cx);
-        until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
-
-        click(PLAY, cx);
-
         until("reached the end", cx, |cx| {
             shown(POSITION, cx) == "0:02 / 0:02"
         });
+    }
+
+    #[gpui_kit::test]
+    fn a_video_asked_for_while_the_window_is_closed_plays_when_it_opens(cx: &mut TestAppContext) {
+        let events = start_app(true, cx);
+        let file = TestVideo::new(TestCodec::H264).make();
+
+        send(&events, AppEvent::PlayVideo(file.path().to_path_buf()), cx);
+
+        assert_eq!(cx.windows().len(), 1);
+        until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
     }
 
     #[gpui_kit::test]
@@ -559,7 +606,6 @@ mod tests {
         std::fs::write(&path, b"not a video").unwrap();
 
         send(&events, AppEvent::PlayVideo(path.clone()), cx);
-        open_player_page(cx);
 
         std::fs::remove_file(&path).unwrap();
         assert!(shown(ERROR, cx).starts_with("could not open the video"));

@@ -3,17 +3,16 @@
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyView, App, Context, Entity, Window, div};
+use gpui_kit::{AnyView, App, Context, Entity, Subscription, Window, div};
 use recorder_core::engine::Status;
 
-use crate::pages::player::PlayerPage;
+use crate::pages::player::{self, PlayerPage};
 use crate::pages::status::StatusPage;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the tab bar. A tab's own id is its place in it.
 pub const PAGES: &str = "pages";
 /// The player page's place among the tabs.
-#[cfg(test)]
 pub const PLAYER_TAB: usize = 1;
 
 pub struct MainWindow {
@@ -21,17 +20,31 @@ pub struct MainWindow {
     pages: Vec<(&'static str, AnyView)>,
     /// Which page is on show.
     page: usize,
+    _video_asked_for: Subscription,
 }
 
 impl MainWindow {
     pub fn new(status: Entity<Status>, cx: &mut App) -> Entity<Self> {
-        cx.new(|cx| Self {
-            // A new page is one line here.
-            pages: vec![
-                ("Status", cx.new(|cx| StatusPage::new(status, cx)).into()),
-                ("Player", cx.new(PlayerPage::new).into()),
-            ],
-            page: 0,
+        cx.new(|cx| {
+            // Asking for a video to be played brings its page to the front.
+            let video = player::asked(cx);
+            let page = if video.read(cx).is_waiting() {
+                PLAYER_TAB
+            } else {
+                0
+            };
+            Self {
+                // A new page is one line here.
+                pages: vec![
+                    ("Status", cx.new(|cx| StatusPage::new(status, cx)).into()),
+                    ("Player", cx.new(PlayerPage::new).into()),
+                ],
+                page,
+                _video_asked_for: cx.observe(&video, |this: &mut Self, _, cx| {
+                    this.page = PLAYER_TAB;
+                    cx.notify();
+                }),
+            }
         })
     }
 }

@@ -107,7 +107,10 @@ fn handle(event: AppEvent, cx: &mut App) {
                 show_window(cx);
             }
         },
-        AppEvent::PlayVideo(video) => crate::pages::player::play(video, cx),
+        AppEvent::PlayVideo(video) => {
+            crate::pages::player::play(video, cx);
+            show_window(cx);
+        }
         AppEvent::Quit => cx.quit(),
     }
 }
