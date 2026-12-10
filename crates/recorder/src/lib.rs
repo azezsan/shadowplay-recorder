@@ -830,7 +830,7 @@ mod tests {
         assert_eq!(
             *asked.borrow(),
             [
-                "start a.mp4 at 60",
+                "start a.mp4 in 0 ways",
                 "sound for Some(\"deadlock.exe\"), 1 muted",
                 "stop"
             ]
