@@ -100,7 +100,10 @@ impl HotkeysPage {
 
     /// The action whose box waits for a key.
     fn waiting(&self, window: &Window) -> Option<Action> {
-        let waiting = self.boxes.iter().find(|(_, focus)| focus.is_focused(window));
+        let waiting = self
+            .boxes
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window));
         waiting.map(|(action, _)| *action)
     }
 
@@ -214,10 +217,7 @@ impl HotkeysPage {
             }))
             .on_mouse_down(MouseButton::Middle, middle)
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), back)
-            .on_mouse_down(
-                MouseButton::Navigate(NavigationDirection::Forward),
-                forward,
-            )
+            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), forward)
             .child(Label::new(shown).id(key_id(action)));
         v_flex()
             .gap_1()
@@ -296,8 +296,8 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc::{self, Receiver};
 
-    use gpui_kit::test::{ClickOptions, TestWindowExt};
     use gpui_kit::TestAppContext;
+    use gpui_kit::test::{ClickOptions, TestWindowExt};
     use recorder_core::engine::Status;
     use recorder_core::hotkeys::Hotkeys;
     use recorder_core::report::ReportSource;

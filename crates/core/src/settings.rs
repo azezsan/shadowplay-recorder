@@ -699,7 +699,10 @@ mod tests {
         use crate::hotkeys::Action;
 
         let mut saved = Settings::default();
-        saved.hotkeys.set(Action::Mark, "Ctrl+F9".parse().ok()).unwrap();
+        saved
+            .hotkeys
+            .set(Action::Mark, "Ctrl+F9".parse().ok())
+            .unwrap();
         let draft = Draft {
             stop_delay_seconds: "30".into(),
             ..Draft::of(&saved)
@@ -718,12 +721,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let mut settings = Settings::default();
-        settings.hotkeys.set(Action::Record, "Ctrl+F10".parse().ok()).unwrap();
+        settings
+            .hotkeys
+            .set(Action::Record, "Ctrl+F10".parse().ok())
+            .unwrap();
         settings.save(&path).unwrap();
 
         assert_eq!(Settings::load(&path), settings);
         // A file from before there were hotkeys gets the defaults.
         fs::write(&path, r#"{"stopDelaySeconds": 5}"#).unwrap();
-        assert_eq!(Settings::load(&path).hotkeys, crate::hotkeys::Hotkeys::default());
+        assert_eq!(
+            Settings::load(&path).hotkeys,
+            crate::hotkeys::Hotkeys::default()
+        );
     }
 }

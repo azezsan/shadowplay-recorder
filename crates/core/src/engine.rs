@@ -1502,10 +1502,12 @@ mod tests {
         f.engine.act(Action::Record, f.now, SystemTime::now());
         f.run(3);
 
-        f.engine.act(Action::PauseRecording, f.now, SystemTime::now());
+        f.engine
+            .act(Action::PauseRecording, f.now, SystemTime::now());
         assert_eq!(f.run(1).label, "Recording, paused");
 
-        f.engine.act(Action::PauseRecording, f.now, SystemTime::now());
+        f.engine
+            .act(Action::PauseRecording, f.now, SystemTime::now());
         assert_eq!(f.run(1).label, "Recording");
         assert_eq!(f.calls(), [Call::Start, Call::Pause, Call::Resume]);
     }
@@ -1523,7 +1525,11 @@ mod tests {
         f.run(5);
         f.engine.act(Action::Record, f.now, SystemTime::now());
 
-        let saved = fs::read_dir(&f.recordings).unwrap().next().unwrap().unwrap();
+        let saved = fs::read_dir(&f.recordings)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
         assert_eq!(
             marks::of(&marks_file, &saved.path()),
             [Duration::from_secs(10)]

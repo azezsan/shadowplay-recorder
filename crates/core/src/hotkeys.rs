@@ -508,7 +508,10 @@ impl<'de> Deserialize<'de> for Hotkeys {
                 continue;
             };
             let Ok(key) = text.parse::<Key>() else {
-                log::warn!("the settings file's key for \"{}\" cannot be read", action.name());
+                log::warn!(
+                    "the settings file's key for \"{}\" cannot be read",
+                    action.name()
+                );
                 continue;
             };
             if let Err(refusal) = hotkeys.set(action, Some(key)) {
@@ -906,7 +909,10 @@ mod tests {
         assert_eq!(hotkeys.key(Action::Screenshot), None, "already used");
         assert_eq!(hotkeys.key(Action::QuickClip), None);
         // Not in the file: the default.
-        assert_eq!(hotkeys.key(Action::PauseRecording), Some(key("Alt+Shift+F7")));
+        assert_eq!(
+            hotkeys.key(Action::PauseRecording),
+            Some(key("Alt+Shift+F7"))
+        );
     }
 
     #[test]
@@ -949,7 +955,10 @@ mod tests {
         }
 
         fn unregister(&mut self, id: i32) {
-            self.0.borrow_mut().registered.retain(|(other, _)| *other != id);
+            self.0
+                .borrow_mut()
+                .registered
+                .retain(|(other, _)| *other != id);
         }
 
         fn pressed(&mut self) -> Vec<i32> {
@@ -1038,7 +1047,10 @@ mod tests {
 
         fn registered(&self) -> Vec<String> {
             let keys = self.keys.borrow();
-            keys.registered.iter().map(|(_, key)| key.to_string()).collect()
+            keys.registered
+                .iter()
+                .map(|(_, key)| key.to_string())
+                .collect()
         }
     }
 
@@ -1090,14 +1102,19 @@ mod tests {
     fn a_key_with_nothing_held_and_a_mouse_button_are_never_registered_with_windows() {
         let mut hotkeys = Hotkeys::none();
         hotkeys.set(Action::Mark, Some(key("F9"))).unwrap();
-        hotkeys.set(Action::QuickClip, Some(key("Ctrl+Mouse back"))).unwrap();
+        hotkeys
+            .set(Action::QuickClip, Some(key("Ctrl+Mouse back")))
+            .unwrap();
         hotkeys.set(Action::SaveClip, Some(key("Ctrl+F9"))).unwrap();
         let mut f = Fixture::new(&hotkeys);
 
         assert_eq!(f.registered(), ["Ctrl+F9"]);
         // Both are still heard by the keys' state.
         assert_eq!(f.press("F9", Way::StateOnly), [Action::Mark]);
-        assert_eq!(f.press("Ctrl+Mouse back", Way::StateOnly), [Action::QuickClip]);
+        assert_eq!(
+            f.press("Ctrl+Mouse back", Way::StateOnly),
+            [Action::QuickClip]
+        );
     }
 
     #[test]
@@ -1121,7 +1138,11 @@ mod tests {
 
         f.listener.suspend(true);
 
-        assert_eq!(f.registered(), [] as [&str; 0], "the window must see the keys");
+        assert_eq!(
+            f.registered(),
+            [] as [&str; 0],
+            "the window must see the keys"
+        );
         assert_eq!(f.press("Alt+F7", Way::Both), []);
 
         // Still held when the box loses focus: not a press.

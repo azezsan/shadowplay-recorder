@@ -45,12 +45,7 @@ pub fn install(
         // The same words as the Hotkeys page: one item starts and stops,
         // so the menu need not follow what is recording.
         &MenuItem::with_id(RECORD, Action::Record.name(), true, None),
-        &MenuItem::with_id(
-            PAUSE_RECORDING,
-            Action::PauseRecording.name(),
-            true,
-            None,
-        ),
+        &MenuItem::with_id(PAUSE_RECORDING, Action::PauseRecording.name(), true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id(OPEN_RECORDINGS, "Open recordings folder", true, None),
         &MenuItem::with_id(QUIT, "Quit", true, None),

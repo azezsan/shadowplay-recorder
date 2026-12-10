@@ -342,7 +342,8 @@ pub(crate) mod testing {
                 return false;
             }
             self.paused = paused;
-            self.calls.push(if paused { Call::Pause } else { Call::Resume });
+            self.calls
+                .push(if paused { Call::Pause } else { Call::Resume });
             true
         }
 
@@ -422,7 +423,10 @@ mod tests {
             (Some("Deadlock"), "Deadlock 2026-12-10 14.03.22.mp4"),
             (None, "Recording 2026-12-10 14.03.22.mp4"),
             (Some("Deadlock"), "Deadlock 2026-12-10 14.03.22 (2).mp4"),
-            (Some("Half-Life: Alyx"), "Half-Life_ Alyx 2026-12-10 14.03.22.mp4"),
+            (
+                Some("Half-Life: Alyx"),
+                "Half-Life_ Alyx 2026-12-10 14.03.22.mp4",
+            ),
         ];
         for (game, expected) in names {
             let recording = dir.path().join("recording-1.mp4");

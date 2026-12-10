@@ -586,11 +586,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         let at = progress.recorded(now);
         progress.marks.push(at);
         let seconds = at.as_secs();
-        log::info!(
-            "marked the moment at {}:{:02}",
-            seconds / 60,
-            seconds % 60
-        );
+        log::info!("marked the moment at {}:{:02}", seconds / 60, seconds % 60);
     }
 
     /// The recordings saved since the last call, each with its marks.

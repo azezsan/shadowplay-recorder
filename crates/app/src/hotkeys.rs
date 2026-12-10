@@ -25,12 +25,14 @@ impl Global for HotkeyListener {}
 /// Starts the hotkeys thread with the saved keys.
 pub fn start(hotkeys: Hotkeys, engine: Sender<EngineRequest>, cx: &mut App) {
     let (control, controls) = mpsc::channel();
-    let started = thread::Builder::new().name("hotkeys".into()).spawn(move || {
-        hotkeys::run(Keys::default, &hotkeys, &controls, |action| {
-            // The engine thread is gone only while the app quits.
-            let _ = engine.send(EngineRequest::Act(action));
+    let started = thread::Builder::new()
+        .name("hotkeys".into())
+        .spawn(move || {
+            hotkeys::run(Keys::default, &hotkeys, &controls, |action| {
+                // The engine thread is gone only while the app quits.
+                let _ = engine.send(EngineRequest::Act(action));
+            });
         });
-    });
     match started {
         Ok(_) => cx.set_global(HotkeyListener(control)),
         Err(e) => log::error!("could not start hearing the hotkeys: {e}"),
