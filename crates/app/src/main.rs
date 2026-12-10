@@ -84,6 +84,9 @@ const TOLD_FILE: &str = "other-recorders-told.txt";
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
 const SETTINGS_FILE: &str = "settings.json";
+/// What the recorder remembers about video encoders that fail, in the
+/// app's local data folder: it is about this PC's graphics card.
+const ENCODER_MEMORY_FILE: &str = "encoders.json";
 
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
@@ -124,6 +127,8 @@ fn main() -> ExitCode {
     let after_update = relaunch_marker
         .as_deref()
         .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
+    let encoder_memory =
+        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(ENCODER_MEMORY_FILE));
     let hidden = starts_hidden(std::env::args(), false, after_update);
     // `--play <video>` plays a video file at start.
     if let Some(video) = std::env::args().skip_while(|arg| arg != "--play").nth(1) {
@@ -148,6 +153,7 @@ fn main() -> ExitCode {
             let engine = engine::spawn(
                 settings.clone(),
                 told_file,
+                encoder_memory,
                 marks_file,
                 library.clone(),
                 events.clone(),
@@ -162,6 +168,7 @@ fn main() -> ExitCode {
                 engine: Some(engine.clone()),
                 disk_total: |folder| platform::disk_space(folder).map(|space| space.total),
                 start_with_windows: Rc::new(LoginEntry::for_running_app(DATA_FOLDER)),
+                screen: platform::main_screen,
             };
             let tray = tray::install(&status, move |action| {
                 let event = match action {

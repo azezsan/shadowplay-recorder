@@ -61,6 +61,9 @@ pub enum EngineRequest {
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
+    // Where the recorder keeps what it learns about video encoders that
+    // fail; without one that is forgotten at exit.
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
     library: LibraryFiles,
     events: Sender<AppEvent>,
@@ -72,6 +75,7 @@ pub fn spawn(
             run(
                 settings,
                 told_file.as_deref(),
+                encoder_memory,
                 marks_file,
                 &library,
                 &events,
@@ -85,6 +89,7 @@ pub fn spawn(
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
@@ -92,7 +97,10 @@ fn run(
 ) {
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
-    let recorder = BuiltInRecorder::beside_current_exe();
+    let mut recorder = BuiltInRecorder::beside_current_exe();
+    if let Some(file) = encoder_memory {
+        recorder = recorder.with_memory(file);
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());

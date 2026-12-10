@@ -339,6 +339,7 @@ mod tests {
                 engine: Some(requests),
                 disk_total: |_| None,
                 start_with_windows: std::rc::Rc::new(FakeStartWithWindows::default()),
+                screen: || None,
             };
             let source = ReportSource {
                 log_folder: dir.path().join("logs"),

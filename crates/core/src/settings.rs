@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::{GameIdentity, KnownGame};
 use crate::hotkeys::Hotkeys;
+use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
 use crate::sound::SoundSettings;
@@ -104,6 +105,12 @@ pub struct Settings {
     /// the one folder ShadowPlay saves a game's recordings in; the new app
     /// sets it the first time it runs (`take_library_root`).
     pub holds_game_folders: bool,
+
+    // Quality and encoders (#78).
+    /// How recordings look and how big they are. The new app's; today's
+    /// window does not show it.
+    #[specta(skip)]
+    pub quality: Quality,
 }
 
 impl Default for Settings {
@@ -126,6 +133,7 @@ impl Default for Settings {
             sound: SoundSettings::default(),
 
             holds_game_folders: false,
+            quality: Quality::default(),
         }
     }
 }
@@ -189,6 +197,7 @@ impl Settings {
         self.chosen_apps.truncate(MOST_APPS);
 
         self.sound = self.sound.normalized();
+        self.quality = self.quality.normalized();
         self
     }
 
@@ -385,6 +394,10 @@ pub enum Field {
     MaxSizeGb,
     ReserveGb,
     StopDelaySeconds,
+
+    // Quality and encoders (#78).
+    CustomQuality,
+    CustomTopMbps,
 }
 
 /// Why a value in the window was not accepted. The message is a sentence
@@ -414,6 +427,66 @@ pub struct Draft {
     /// The sound rows. Nothing in them is typed as a number, so nothing in
     /// them is refused.
     pub sound: SoundSettings,
+
+    // Quality and encoders (#78).
+    pub quality: QualityDraft,
+}
+
+/// The quality settings as the Quality page's controls hold them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualityDraft {
+    pub level: Level,
+    pub codec: Codec,
+    pub resolution: Resolution,
+    pub frames_per_second: u32,
+    pub custom_quality: String,
+    pub custom_top_mbps: String,
+}
+
+impl QualityDraft {
+    pub fn of(quality: &Quality) -> Self {
+        Self {
+            level: quality.level,
+            codec: quality.codec,
+            resolution: quality.resolution,
+            frames_per_second: quality.frames_per_second,
+            custom_quality: quality.custom_quality.to_string(),
+            custom_top_mbps: quality.custom_top_mbps.to_string(),
+        }
+    }
+
+    /// The quality this draft asks for. Custom's two numbers are only
+    /// remembered under another level, so one that cannot be read then
+    /// keeps its value from `saved` instead of being refused.
+    fn check(&self, saved: &Quality, mut refuse: impl FnMut(Field, &str)) -> Quality {
+        let custom = self.level == Level::Custom;
+        let mut custom_quality = saved.custom_quality;
+        match self.custom_quality.trim().parse::<u8>() {
+            Ok(quality) if CUSTOM_QUALITY.contains(&quality) => custom_quality = quality,
+            _ if !custom => {}
+            _ => refuse(
+                Field::CustomQuality,
+                "Enter a whole number from 12 (sharpest) to 45.",
+            ),
+        }
+        let mut custom_top_mbps = saved.custom_top_mbps;
+        match self.custom_top_mbps.trim().parse::<u32>() {
+            Ok(mbps) if CUSTOM_TOP_MBPS.contains(&mbps) => custom_top_mbps = mbps,
+            _ if !custom => {}
+            _ => refuse(
+                Field::CustomTopMbps,
+                "Enter a whole number of Mbps, from 5 to 200.",
+            ),
+        }
+        Quality {
+            level: self.level,
+            codec: self.codec,
+            resolution: self.resolution,
+            frames_per_second: self.frames_per_second,
+            custom_quality,
+            custom_top_mbps,
+        }
+    }
 }
 
 impl Draft {
@@ -429,6 +502,8 @@ impl Draft {
             console_log: settings.console_log.clone(),
 
             sound: settings.sound.clone(),
+
+            quality: QualityDraft::of(&settings.quality),
         }
     }
 
@@ -475,6 +550,7 @@ impl Draft {
                 saved.stop_delay_seconds
             }
         };
+        let quality = self.quality.check(&saved.quality, &mut refuse);
 
         let settings = Settings {
             recordings_folder: self.recordings_folder.clone(),
@@ -500,6 +576,7 @@ impl Draft {
 
             // Set once by the app, never by the window.
             holds_game_folders: saved.holds_game_folders,
+            quality,
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -562,6 +639,14 @@ mod tests {
             stop_delay_seconds: 45,
             focus_on_match_start: false,
             console_log: Some(r"D:\console.log".into()),
+            quality: Quality {
+                level: Level::Custom,
+                codec: Codec::Av1,
+                resolution: Resolution::P1080,
+                frames_per_second: 120,
+                custom_quality: 18,
+                custom_top_mbps: 75,
+            },
             ..Settings::default()
         };
         let draft = Draft::of(&settings);
@@ -801,6 +886,79 @@ mod tests {
             ..Draft::of(&saved)
         };
         assert_eq!(draft.check(&saved, no_disk).unwrap().reserve_gb, 40.0);
+    }
+
+    #[test]
+    fn custom_s_numbers_are_refused_out_of_range_only_while_custom_is_chosen() {
+        let custom = |quality: &str, top: &str, level| Draft {
+            quality: QualityDraft {
+                level,
+                custom_quality: quality.into(),
+                custom_top_mbps: top.into(),
+                ..QualityDraft::of(&Quality::default())
+            },
+            ..Draft::of(&Settings::default())
+        };
+        assert_eq!(
+            refusals(&custom("11", "201", Level::Custom)),
+            [
+                (
+                    Field::CustomQuality,
+                    "Enter a whole number from 12 (sharpest) to 45.".to_string()
+                ),
+                (
+                    Field::CustomTopMbps,
+                    "Enter a whole number of Mbps, from 5 to 200.".to_string()
+                ),
+            ]
+        );
+        for (quality, top) in [
+            ("46", "40"),
+            ("", "40"),
+            ("22", "4"),
+            ("22", "fast"),
+            ("2.5", "40"),
+        ] {
+            assert_eq!(
+                refusals(&custom(quality, top, Level::Custom)).len(),
+                1,
+                "{quality:?} {top:?}"
+            );
+        }
+        let saved = custom(" 12 ", " 200 ", Level::Custom)
+            .check(&Settings::default(), no_disk)
+            .unwrap();
+        assert_eq!(
+            (saved.quality.custom_quality, saved.quality.custom_top_mbps),
+            (12, 200)
+        );
+
+        // Under another level they are only remembered.
+        let kept = custom("", "9000", Level::High)
+            .check(&Settings::default(), no_disk)
+            .unwrap();
+        assert_eq!(kept.quality.level, Level::High);
+        assert_eq!(
+            (kept.quality.custom_quality, kept.quality.custom_top_mbps),
+            (22, 40)
+        );
+    }
+
+    #[test]
+    fn a_settings_file_from_before_quality_gets_the_new_install_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"maxSizeGb": 20}"#).unwrap();
+        assert_eq!(Settings::load(&path).quality, Quality::default());
+
+        fs::write(
+            &path,
+            r#"{"quality": {"codec": "hevc", "framesPerSecond": 61}}"#,
+        )
+        .unwrap();
+        let quality = Settings::load(&path).quality;
+        assert_eq!(quality.codec, Codec::Hevc);
+        assert_eq!(quality.frames_per_second, 60);
     }
 
     #[test]

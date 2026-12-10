@@ -19,6 +19,7 @@ use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
 use crate::pages::hotkeys::{self, HotkeysPage};
 use crate::pages::library::{self, LibraryPage};
+use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
@@ -110,7 +111,13 @@ impl MainWindow {
             Page::new(
                 hotkeys::PAGE,
                 IconName::Keyboard,
-                cx.new(|cx| HotkeysPage::new(settings, window, cx)),
+                cx.new(|cx| HotkeysPage::new(settings.clone(), window, cx)),
+            ),
+            // Quality and encoders (#78).
+            Page::new(
+                quality::PAGE,
+                IconName::SlidersHorizontal,
+                cx.new(|cx| QualityPage::new(settings, window, cx)),
             ),
         ];
         // A video asked for before the window opened is taken by the

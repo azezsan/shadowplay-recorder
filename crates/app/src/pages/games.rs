@@ -167,6 +167,7 @@ mod tests {
                 engine: Some(requests),
                 disk_total: |_| None,
                 start_with_windows: Rc::new(FakeStartWithWindows::default()),
+                screen: || None,
             };
             cx.update(|cx| {
                 gpui_kit::init(cx);
