@@ -38,4 +38,8 @@ impl Engine for StandIn {
     fn frames(&mut self) -> Option<u64> {
         Some(0)
     }
+
+    fn pause(&mut self, _paused: bool) -> Result<(), String> {
+        Ok(())
+    }
 }

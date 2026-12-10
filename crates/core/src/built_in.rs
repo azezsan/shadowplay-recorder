@@ -30,7 +30,13 @@
 //! - Under 1 GB free on the recordings disk nothing is started, and a
 //!   recording is stopped cleanly. Under 10 GB the activity warns, at most
 //!   every 6 hours. The disk is looked at every 5 s while recording.
-//! - The PC is kept awake while a recording runs.
+//! - The PC is kept awake while a recording runs, and not while it is
+//!   paused.
+//! - A paused recording gets no new picture; that is not a stall. The disk
+//!   is still looked at.
+//! - Each recorder process is told the chosen apps, and when it records
+//!   the screen in their place the activity warns and
+//!   [`BuiltInRecorder::capture_notice`] says why.
 //! - Each start names the ways to record, first to last, planned from the
 //!   quality settings, the screen and the encoders the PC has
 //!   (`encoders::plan`). An encoder that would not start, or started and
@@ -349,6 +355,13 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// Why the recorder process gave the game capture up for the game in
     /// front, while it records the screen for that reason.
     capture_trouble: Option<String>,
+    /// The apps to record instead of the full screen. Each recorder
+    /// process is told when it is ready, as it is told the game.
+    apps: Vec<String>,
+    /// Why the screen is recorded in place of the chosen apps, while it is.
+    capture_notice: Option<String>,
+    /// The running recording is paused (#80).
+    paused: bool,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -411,6 +424,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             start_trouble: None,
             on_processor: false,
             capture_trouble: None,
+            apps: Vec::new(),
+            capture_notice: None,
+            paused: false,
         }
     }
 
@@ -506,7 +522,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         if let Some(why) = &self.capture_trouble {
             holding.push(Notice::CaptureFallback { why: why.clone() });
         }
+        if let Some(why) = &self.capture_notice {
+            holding.push(Notice::AppsFallback { why: why.clone() });
+        }
         holding
+    }
+
+    /// Why the screen is recorded in place of the chosen apps, as a
+    /// sentence for the window. `None` while a chosen app is recorded, and
+    /// while none is chosen.
+    pub fn capture_notice(&self) -> Option<&str> {
+        self.capture_notice.as_deref()
     }
 
     /// Whether a recording could start now.
@@ -741,6 +767,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             wait.as_secs()
         );
         self.trouble = Some(format!("The recorder process {why}."));
+        // The next one says afresh what it records.
+        self.capture_notice = None;
     }
 
     /// Removes the files of starts that showed no picture.
@@ -767,6 +795,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     encoders,
                 };
                 self.tell_the_game();
+                // A new process records the full screen until told.
+                if !self.apps.is_empty() {
+                    self.tell_the_apps();
+                }
             }
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
@@ -831,8 +863,19 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 let from = match capture {
                     Capture::Game => "the game itself",
                     Capture::Screen => "the screen",
+                    Capture::App => "a chosen app",
                 };
-                log::info!("the picture comes from {from}: {reason}");
+                // The screen while apps are chosen is not what was asked for.
+                if capture == Capture::Screen && !self.apps.is_empty() {
+                    log::warn!("recording the screen instead of the chosen apps: {reason}");
+                    self.capture_notice = Some(format!(
+                        "The screen is recorded instead of the chosen apps: {}.",
+                        reason.trim_end_matches('.')
+                    ));
+                } else {
+                    log::info!("the picture comes from {from}: {reason}");
+                    self.capture_notice = None;
+                }
                 self.capture_trouble = gave_up.then(|| reason.trim_end_matches('.').to_string());
             }
             Notice::Event(Event::Stopped { .. } | Event::StopFailed { .. }) => {
@@ -863,6 +906,31 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 );
                 self.recording_lost_its_process();
             }
+            // Hotkeys (#80).
+            Notice::Event(Event::Paused { .. }) => {}
+            Notice::Event(Event::PauseFailed { reason }) => {
+                // Taken as going on: if it is in fact still paused, the
+                // watch for new pictures ends it and what there is is kept.
+                log::warn!("the recording could not be paused or resumed: {reason}");
+                self.set_paused_now(false);
+            }
+        }
+    }
+
+    /// Notes whether the running recording is paused. Pictures are expected
+    /// again from the moment it goes on.
+    fn set_paused_now(&mut self, paused: bool) {
+        let now = self.now;
+        let Recording::Running {
+            last_picture_at, ..
+        } = &mut self.recording
+        else {
+            return;
+        };
+        *last_picture_at = now;
+        if self.paused != paused {
+            self.paused = paused;
+            self.pc.keep_awake(!paused);
         }
     }
 
@@ -873,6 +941,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             // A process that is gone says so itself.
             let _ = self.link.send(&Command::Follow {
                 game: Some(game.clone()),
+            });
+        }
+    }
+
+    /// Tells a recorder process that is ready which apps to record instead
+    /// of the full screen.
+    fn tell_the_apps(&mut self) {
+        if matches!(self.process, Process::Ready { .. }) {
+            // A process that is gone says so itself.
+            let _ = self.link.send(&Command::Apps {
+                apps: self.apps.clone(),
             });
         }
     }
@@ -1053,6 +1132,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         else {
             return;
         };
+        if self.paused {
+            *last_picture_at = now;
+        }
         if now.saturating_sub(*last_picture_at) >= NO_PICTURE_FOR {
             self.stalled(&format!(
                 "the recording got no new picture for {} s",
@@ -1167,27 +1249,10 @@ fn working_name(folder: &Path) -> PathBuf {
         .expect("some name is free")
 }
 
-impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
-    /// Pause, instant replay and screenshots come with later work.
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            play_sessions: true,
-            ..Capabilities::default()
-        }
-    }
-
-    fn setup_checks(&self) -> &'static [RecorderCheck] {
-        &[RecorderCheck::BuiltIn]
-    }
-
-    fn follow(&mut self, game: &GameIdentity) {
-        self.game = game.name.to_string();
-        self.follows = Some(FollowedGame::of(game));
-        self.tell_the_game();
-    }
-
-    fn apply_settings(&mut self, settings: &Settings) {
-        let quality = settings.quality;
+impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
+    /// Takes the quality the settings name. A changed one is used from the
+    /// next start: a recording in progress keeps the quality it began with.
+    fn choose_quality(&mut self, quality: Quality) {
         match self.quality {
             Some(now) if now == quality => return,
             // Choosing again is also a wish to try every encoder again.
@@ -1206,6 +1271,53 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         }
         self.quality = Some(quality);
     }
+}
+
+impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
+    /// Instant replay and screenshots come with later work.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            pause: true,
+            play_sessions: true,
+            ..Capabilities::default()
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) -> bool {
+        if !matches!(self.recording, Recording::Running { .. })
+            || self.link.send(&Command::Pause { paused }).is_err()
+        {
+            return false;
+        }
+        self.set_paused_now(paused);
+        true
+    }
+
+    fn is_paused(&self) -> bool {
+        self.paused && matches!(self.recording, Recording::Running { .. })
+    }
+
+    fn setup_checks(&self) -> &'static [RecorderCheck] {
+        &[RecorderCheck::BuiltIn]
+    }
+
+    fn apply_settings(&mut self, settings: &Settings) {
+        let apps = settings.apps_to_record();
+        if apps != self.apps {
+            self.apps = apps.to_vec();
+            if self.apps.is_empty() {
+                self.capture_notice = None;
+            }
+            self.tell_the_apps();
+        }
+        self.choose_quality(settings.quality);
+    }
+
+    fn follow(&mut self, game: &GameIdentity) {
+        self.game = game.name.to_string();
+        self.follows = Some(FollowedGame::of(game));
+        self.tell_the_game();
+    }
 
     fn set_recordings_folder(&mut self, folder: &Path) {
         self.folder = folder.to_path_buf();
@@ -1214,6 +1326,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     fn start(&mut self, _since: SystemTime, now: Duration) {
         self.now = now;
         self.stopped = None;
+        self.paused = false;
         if !self.has_room() {
             log::warn!("not recording: the recordings disk has no room");
             self.recording = Recording::Idle;
@@ -1359,6 +1472,7 @@ mod tests {
         recording: Option<PathBuf>,
         answers_stop: bool,
         answers_rebuild: bool,
+        pause_fails: bool,
         /// Whether a recording is encoded by the graphics card.
         hardware: bool,
         short: Result<ShortRecording, String>,
@@ -1471,7 +1585,7 @@ mod tests {
                         reason: "nothing is recording".into(),
                     },
                 }),
-                Command::Follow { .. } | Command::Shutdown => None,
+                Command::Follow { .. } | Command::Shutdown | Command::Apps { .. } => None,
                 Command::Rebuild if !wire.answers_rebuild => None,
                 Command::Rebuild => {
                     // As the recorder process does: the file is finished
@@ -1483,6 +1597,12 @@ mod tests {
                     }
                     Some(Event::Rebuilt)
                 }
+                Command::Pause { paused } => Some(match wire.pause_fails {
+                    true => Event::PauseFailed {
+                        reason: "the output would not pause".into(),
+                    },
+                    false => Event::Paused { paused: *paused },
+                }),
             };
             wire.notices.extend(answer.map(Notice::Event));
             Ok(())
@@ -1594,6 +1714,7 @@ mod tests {
                 recording: None,
                 answers_stop: true,
                 answers_rebuild: true,
+                pause_fails: false,
                 hardware: true,
                 short: Err("not set up".into()),
                 broken: Vec::new(),
@@ -1932,6 +2053,138 @@ mod tests {
             steam_app_id: None,
         });
         assert_eq!(f.sent(&follow("eldenring.exe")), 1);
+    }
+
+    fn apps_mode(apps: &[&str]) -> Settings {
+        Settings {
+            capture_mode: crate::settings::CaptureMode::Apps,
+            chosen_apps: apps.iter().map(|app| app.to_string()).collect(),
+            ..Settings::default()
+        }
+    }
+
+    fn apps(apps: &[&str]) -> Command {
+        Command::Apps {
+            apps: apps.iter().map(|app| app.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn each_recorder_process_is_told_the_chosen_apps() {
+        let mut f = Fixture::new();
+        let chosen = apps(&["notepad.exe", "Code.exe"]);
+
+        // Chosen before a recorder process was up.
+        f.recorder
+            .apply_settings(&apps_mode(&["notepad.exe", "Code.exe"]));
+        f.run(1);
+        assert_eq!(f.sent(&chosen), 1);
+
+        // The same settings again say nothing new.
+        f.recorder
+            .apply_settings(&apps_mode(&["notepad.exe", "Code.exe"]));
+        assert_eq!(f.sent(&chosen), 1);
+
+        // A new process knows nothing of them.
+        f.process_dies();
+        f.run(10);
+        assert_eq!(f.sent(&chosen), 2);
+
+        // A change with the process up is told at once.
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        assert_eq!(f.sent(&apps(&["notepad.exe"])), 1);
+    }
+
+    #[test]
+    fn full_screen_tells_the_recorder_process_of_no_apps() {
+        let mut f = Fixture::new();
+        f.run(1);
+        // Full screen from the start: a new process is told nothing.
+        assert_eq!(f.sent(&apps(&[])), 0);
+
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        // Back to the full screen, the apps staying chosen.
+        f.recorder.apply_settings(&Settings {
+            chosen_apps: vec!["notepad.exe".into()],
+            ..Settings::default()
+        });
+
+        assert_eq!(f.sent(&apps(&[])), 1);
+        // Apps mode with no app chosen is the full screen too.
+        f.recorder.apply_settings(&apps_mode(&[]));
+        assert_eq!(f.sent(&apps(&[])), 1);
+    }
+
+    #[test]
+    fn the_screen_in_place_of_the_chosen_apps_is_a_notice_saying_why() {
+        let mut f = Fixture::new();
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        f.run(1);
+        let capture = |capture, reason: &str| {
+            Notice::Event(Event::Capture {
+                capture,
+                reason: reason.into(),
+                gave_up: false,
+            })
+        };
+        assert_eq!(f.recorder.capture_notice(), None);
+
+        let why = "the chosen app gave no picture for two seconds (notepad.exe)";
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(capture(Capture::Screen, why));
+        f.run(1);
+        assert_eq!(
+            f.recorder.capture_notice(),
+            Some(
+                "The screen is recorded instead of the chosen apps: the chosen app gave no \
+                 picture for two seconds (notepad.exe)."
+            )
+        );
+        // The Status page is given the same sentence.
+        assert_eq!(notices(&f), [f.recorder.capture_notice().unwrap()]);
+
+        // The app has a picture again.
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(capture(Capture::App, "the chosen app in front is recorded"));
+        f.run(1);
+        assert_eq!(f.recorder.capture_notice(), None);
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn the_screen_is_no_notice_while_no_app_is_chosen() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(Notice::Event(Event::Capture {
+                capture: Capture::Screen,
+                reason: "the game is not in front".into(),
+                gave_up: false,
+            }));
+        f.run(1);
+        assert_eq!(f.recorder.capture_notice(), None);
+
+        // And a notice goes when the apps do.
+        f.recorder.apply_settings(&apps_mode(&["notepad.exe"]));
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(Notice::Event(Event::Capture {
+                capture: Capture::Screen,
+                reason: "no chosen app is in front".into(),
+                gave_up: false,
+            }));
+        f.run(1);
+        assert!(f.recorder.capture_notice().is_some());
+        f.recorder.apply_settings(&Settings::default());
+        assert_eq!(f.recorder.capture_notice(), None);
     }
 
     #[test]
@@ -2557,6 +2810,89 @@ mod tests {
         assert_eq!(f.wire.borrow().started, 2);
         assert_eq!(f.recorder.readiness(), Readiness::Ready);
     }
+    #[test]
+    fn a_paused_recording_is_not_taken_for_one_that_stalled() {
+        let mut f = Fixture::new();
+        f.record();
+        assert!(f.recorder.capabilities().pause);
+
+        assert!(f.recorder.set_paused(true));
+        assert!(f.recorder.is_paused());
+        // No new picture for a minute.
+        assert_eq!(f.run(60), StartState::Started);
+        assert_eq!(f.wire.borrow().kills, 0);
+
+        assert!(f.recorder.set_paused(false));
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.run_recording(20), StartState::Started);
+        assert_eq!(f.sent(&Command::Pause { paused: true }), 1);
+        assert_eq!(f.sent(&Command::Pause { paused: false }), 1);
+        assert_eq!(f.files().len(), 1, "one file all along");
+    }
+
+    #[test]
+    fn a_resumed_recording_that_gets_no_picture_has_stalled() {
+        let mut f = Fixture::new();
+        f.record();
+        f.recorder.set_paused(true);
+        f.run(60);
+
+        f.recorder.set_paused(false);
+
+        assert_eq!(f.run(9), StartState::Started);
+        assert_eq!(f.run(2), StartState::Failed);
+    }
+
+    #[test]
+    fn the_pc_may_sleep_while_a_recording_is_paused() {
+        let mut f = Fixture::new();
+        f.record();
+
+        f.recorder.set_paused(true);
+        f.run(2);
+        f.recorder.set_paused(false);
+        f.run_recording(2);
+        f.recorder.stop();
+
+        assert_eq!(f.disk.borrow().awake, [true, false, true, false]);
+    }
+
+    #[test]
+    fn a_paused_recording_is_still_stopped_when_the_disk_fills_up() {
+        let mut f = Fixture::new();
+        f.record();
+        f.recorder.set_paused(true);
+
+        f.disk.borrow_mut().free = Some(GIB / 2);
+
+        assert_eq!(f.run(6), StartState::Failed);
+        assert_eq!(f.sent(&Command::Stop), 1);
+        assert!(!f.recorder.is_paused());
+    }
+
+    #[test]
+    fn a_pause_the_engine_refuses_leaves_the_recording_going() {
+        let mut f = Fixture::new();
+        f.record();
+        f.wire.borrow_mut().pause_fails = true;
+
+        f.recorder.set_paused(true);
+        f.run_recording(1);
+
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.run_recording(20), StartState::Started);
+    }
+
+    #[test]
+    fn nothing_is_paused_while_nothing_records() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        assert!(!f.recorder.set_paused(true));
+        assert!(!f.recorder.is_paused());
+        assert_eq!(f.sent(&Command::Pause { paused: true }), 0);
+    }
+
     const NVENC: &str = "obs_nvenc_h264_tex";
     const X264: &str = "obs_x264";
 

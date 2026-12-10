@@ -41,7 +41,21 @@ pub enum Command {
     /// [`Event::Stopped`] or [`Event::StopFailed`] first; the rebuild itself
     /// by [`Event::Rebuilt`] or [`Event::RebuildFailed`].
     Rebuild,
+
+    /// The chosen apps: the apps to record instead of the full screen, by
+    /// executable name, at most [`MOST_APPS`]. None means the full screen.
+    /// The recorder process watches which of them is open and in front by
+    /// itself. Not answered; each change of capture is told with
+    /// [`Event::Capture`].
+    Apps { apps: Vec<String> },
+    // Hotkeys (#80).
+    /// Pause the recording, or let it go on, in the same file. Answered by
+    /// [`Event::Paused`] or [`Event::PauseFailed`].
+    Pause { paused: bool },
 }
+
+/// How many apps can be chosen to record instead of the full screen.
+pub const MOST_APPS: usize = 5;
 
 /// The game the recorder process is to capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +145,16 @@ pub enum Event {
     /// The app replaces the process once the driver has had time to settle.
     DeviceLost,
 
+    // Hotkeys (#80).
+    /// The recording is paused now, or goes on.
+    Paused {
+        paused: bool,
+    },
+    /// The recording could not be paused or resumed; it is as it was.
+    PauseFailed {
+        reason: String,
+    },
+
     // Quality and encoders (#78).
     /// An encoder a start tried would not start, whatever it was asked for.
     /// Sent before the start's own answer, once per encoder that failed.
@@ -148,6 +172,9 @@ pub enum Capture {
     Game,
     /// The main screen.
     Screen,
+
+    /// The window of a chosen app.
+    App,
 }
 
 /// Which engine a recorder process runs.
@@ -263,6 +290,28 @@ mod tests {
     }
 
     #[test]
+    fn the_chosen_apps_are_named_by_their_exes() {
+        let apps = Command::Apps {
+            apps: vec!["notepad.exe".into(), "Code.exe".into()],
+        };
+
+        assert_eq!(
+            encode(&apps),
+            "{\"command\":\"apps\",\"apps\":[\"notepad.exe\",\"Code.exe\"]}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&apps)), Some(apps));
+        assert_eq!(
+            encode(&Event::Capture {
+                capture: Capture::App,
+                reason: "the chosen app in front is recorded".into(),
+                gave_up: false,
+            }),
+            "{\"event\":\"capture\",\"capture\":\"app\",\
+             \"reason\":\"the chosen app in front is recorded\"}\n"
+        );
+    }
+
+    #[test]
     fn an_event_survives_the_trip() {
         let started = Event::Started {
             file: PathBuf::from("a b/é.mp4"),
@@ -350,6 +399,17 @@ mod tests {
             }),
             "{\"event\":\"encoder_failed\",\"encoder\":\"obs_nvenc_hevc_tex\",\
              \"reason\":\"no session\"}\n"
+        );
+    }
+    #[test]
+    fn a_pause_says_which_way_and_is_answered_the_same_way() {
+        assert_eq!(
+            encode(&Command::Pause { paused: true }),
+            "{\"command\":\"pause\",\"paused\":true}\n"
+        );
+        assert_eq!(
+            encode(&Event::Paused { paused: false }),
+            "{\"event\":\"paused\",\"paused\":false}\n"
         );
     }
 }

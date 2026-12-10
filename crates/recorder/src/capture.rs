@@ -3,15 +3,17 @@
 //! what it relies on.
 //!
 //! The engine is set up once, when the process starts: the main screen, a
-//! game capture, the PC's sound and the default microphone in one scene.
+//! game capture, an app capture, the PC's sound and the default microphone
+//! in one scene.
 //! Each recording writes that scene into a file in the first of the ways
 //! the app planned that starts (`recorder_core::encoders::plan`): each way
 //! names an encoder, a picture size, a frame rate and what
 //! `encoder::settings` turns into the encoder's own settings.
 //!
-//! The scene's picture is the screen's or the game capture's, never both.
-//! `choice` decides which; [`Picture`] only tells it what Windows and OBS
-//! say and shows or hides what it asks for, a few times a second.
+//! The scene's picture is the screen's, the game capture's or, while apps
+//! are chosen, the app capture's: one at a time. `choice` decides which;
+//! [`Picture`] only tells it what Windows and OBS say and shows or hides
+//! what it asks for, a few times a second.
 //!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
@@ -26,7 +28,8 @@ use std::time::{Duration, Instant};
 use libobs_simple::sources::windows::monitor_capture::MonitorCaptureSource;
 use libobs_simple::sources::windows::{
     GameCaptureSource, GameCaptureSourceBuilder, MonitorCaptureSourceBuilder,
-    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowPriority,
+    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowCaptureMethod,
+    ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
 };
 use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
@@ -40,7 +43,7 @@ use libobs_wrapper::enums::{ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout};
 use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::{ObsSceneItemRef, ObsSceneRef, SceneItemTrait};
 use libobs_wrapper::settings::PropertyValue;
-use libobs_wrapper::sources::ObsSourceBuilder;
+use libobs_wrapper::sources::{ObsSourceBuilder, ObsSourceTrait};
 use libobs_wrapper::utils::{ObsError, ObsPath, StartupInfo};
 use libobs_wrapper::{run_with_obs, sys};
 use recorder_core::encoders::{in_order, is_hardware};
@@ -51,7 +54,8 @@ use recorder_core::recorder_process::protocol::{
 
 use crate::black;
 use crate::choice::{
-    Chooser, Front, Look, OVERLAY_PROCESSES, ScreenMethod, Seen, Target, Wanted, has_wrapper,
+    AppWindow, Chooser, Front, Look, OVERLAY_PROCESSES, ScreenMethod, Seen, Target, Wanted,
+    has_wrapper, reason, window_id,
 };
 use crate::encoder::{self, Value};
 use crate::{Engine, Started};
@@ -387,6 +391,21 @@ impl Engine for Obs {
             .map(|status| status.total_output_frames)
     }
 
+    // Hotkeys (#80).
+    /// OBS pauses the output: the encoders stop getting pictures and sound,
+    /// and the file goes on from the same point when it is resumed.
+    fn pause(&mut self, paused: bool) -> Result<(), String> {
+        let Some(index) = self.recording else {
+            return Err("nothing is recording".into());
+        };
+        let output = &self.pipelines[index].output;
+        match paused {
+            true => output.pause(),
+            false => output.unpause(),
+        }
+        .map_err(explain("the recording could not be paused or resumed"))
+    }
+
     // Recovery (#84).
     /// Forgets every encoder and writer, which also forgets which encoders
     /// failed, and has OBS set its video up again. The bindings keep the
@@ -412,9 +431,14 @@ impl Engine for Obs {
     fn tick(&mut self) -> Vec<Event> {
         self.picture.tick().into_iter().collect()
     }
+
+    fn choose_apps(&mut self, apps: Vec<String>) {
+        log::info!("the chosen apps are {apps:?}");
+        self.picture.chooser.choose_apps(&apps);
+    }
 }
 
-/// The scene's two captures, and what chooses between them.
+/// The scene's captures, and what chooses between them.
 struct Picture {
     chooser: Chooser,
     /// The chooser's clock starts here.
@@ -424,12 +448,22 @@ struct Picture {
     screen_shown: bool,
     /// `None` when OBS would not make one. The screen is recorded then.
     game: Option<Game>,
+    /// `None` when OBS would not make one. The screen is recorded then.
+    app: Option<AppCapture>,
     looker: Looker,
     /// The look the chooser asked for last, for its next step.
     look: Option<Look>,
     /// The last game process whose surroundings were read, and what they
     /// were: a program that draws inside games, a wrapper beside the exe.
     weighed: Option<(u32, String, bool, bool)>,
+}
+
+/// OBS's window capture, for the chosen apps.
+struct AppCapture {
+    item: ObsSceneItemRef<WindowCaptureSource>,
+    /// The window the capture is aimed at, by Windows's number for it.
+    aimed: Option<u64>,
+    shown: bool,
 }
 
 struct Game {
@@ -448,6 +482,11 @@ impl Picture {
                 log::warn!("no game capture, so games are recorded from the screen: {e}")
             })
             .ok();
+        let app = app_capture(context, scene)
+            .inspect_err(|e| {
+                log::warn!("no app capture, so chosen apps are recorded from the screen: {e}")
+            })
+            .ok();
         Ok(Self {
             chooser: Chooser::new(),
             began: Instant::now(),
@@ -456,6 +495,7 @@ impl Picture {
             screen_method: ScreenMethod::GraphicsCapture,
             screen_shown: true,
             game,
+            app,
             looker: Looker::new(),
             look: None,
             weighed: None,
@@ -468,6 +508,12 @@ impl Picture {
             front: self.front(),
             hooked: self.game.as_ref().is_some_and(Game::has_the_game),
             look: self.look.take(),
+            // Every window is listed only while apps are chosen.
+            open: match self.chooser.has_apps() {
+                true => platform::open_windows(),
+                false => Vec::new(),
+            },
+            app_pictured: self.app.as_ref().is_some_and(AppCapture::has_a_picture),
         };
         let wanted = self.chooser.step(self.began.elapsed(), &seen);
         self.show(&wanted);
@@ -478,7 +524,7 @@ impl Picture {
             log::info!("capturing the {:?}: {}", news.capture, news.why);
             Event::Capture {
                 capture: news.capture,
-                reason: news.why.to_string(),
+                reason: reason(news.why, wanted.app.as_ref()),
                 gave_up: matches!(news.why, crate::choice::Why::GaveUp(_)),
             }
         })
@@ -545,6 +591,13 @@ impl Picture {
             // Its hook stays loaded in the game.
             game.shown = set_visible(&game.item, false, game.shown);
         }
+        if let Some(app) = &mut self.app
+            && wanted.app.is_none()
+            && app.shown
+        {
+            // Hidden, OBS stops capturing the window.
+            app.shown = set_visible(&app.item, false, app.shown);
+        }
         if wanted.screen.is_none() && self.screen_shown {
             self.screen_shown = set_visible(&self.screen, false, self.screen_shown);
         }
@@ -579,6 +632,40 @@ impl Picture {
                 game.shown = set_visible(&game.item, true, game.shown);
             }
         }
+        if let (Some(app), Some(window)) = (&mut self.app, &wanted.app) {
+            // Aimed when the window changes, not when its title does: with
+            // the exe as priority OBS keeps to the window it has.
+            if app.aimed != Some(window.id) {
+                log::info!(
+                    "the app capture is aimed at {}",
+                    window_id(&window.title, &window.class, &window.exe)
+                );
+                app.aimed = Some(window.id);
+                if let Err(e) = app.aim(window) {
+                    log::warn!("the app capture could not be aimed: {e}");
+                }
+            }
+            if !app.shown {
+                app.shown = set_visible(&app.item, true, app.shown);
+            }
+        }
+    }
+}
+
+impl AppCapture {
+    /// Points the capture at `window`.
+    fn aim(&mut self, window: &AppWindow) -> Result<(), ObsError> {
+        self.item
+            .inner_source_mut()
+            .create_updater()?
+            .set_window_raw(window_id(&window.title, &window.class, &window.exe))
+            .update()
+    }
+
+    /// True while the capture shows and OBS has frames of the window: the
+    /// capture has a size then, and none while it has no window.
+    fn has_a_picture(&self) -> bool {
+        self.shown && width(self.item.inner_source()) > 0
     }
 }
 
@@ -595,15 +682,20 @@ impl Game {
     /// True while OBS's hook gives frames: the capture has a size then, and
     /// none before it attached or after it let go.
     fn has_the_game(&self) -> bool {
-        let source = self.item.inner_source();
-        let handle = source.__native_handle();
-        run_with_obs!(source.runtime(), (handle), move || unsafe {
-            // SAFETY: `handle` keeps the source alive through this call on
-            // OBS's own thread.
-            sys::obs_source_get_width(handle.raw_ptr_unchecked())
-        })
-        .is_ok_and(|width| width > 0)
+        width(self.item.inner_source()) > 0
     }
+}
+
+/// The width OBS reports for a source, or zero when it cannot be asked. A
+/// capture has no width while it has nothing to show.
+fn width(source: &impl ObsSourceTrait) -> u32 {
+    let handle = source.__native_handle();
+    run_with_obs!(source.runtime(), (handle), move || unsafe {
+        // SAFETY: `handle` keeps the source alive through this call on
+        // OBS's own thread.
+        sys::obs_source_get_width(handle.raw_ptr_unchecked())
+    })
+    .unwrap_or(0)
 }
 
 /// Shows or hides a scene item and returns whether it shows now: `shown`
@@ -652,6 +744,31 @@ fn game_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<Game, O
     // A game smaller than the screen fills it, keeping its shape.
     item.fit_source_to_screen()?;
     Ok(Game {
+        item,
+        aimed: None,
+        shown: false,
+    })
+}
+
+/// OBS's window capture, hidden and aimed at nothing. It captures a window
+/// only while it is shown and aimed.
+fn app_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<AppCapture, ObsError> {
+    let item = context
+        .source_builder::<WindowCaptureSourceBuilder, _>("App")?
+        // The window of the same exe whose title is nearest.
+        .set_priority(ObsWindowPriority::Executable)
+        // Windows Graphics Capture: it gets windows drawn by the graphics
+        // card, which the older way (BitBlt) shows black, and it gets a
+        // window that another one covers.
+        .set_capture_method(ObsWindowCaptureMethod::MethodWgc)
+        .set_cursor(true)
+        // The window's own content, without its title bar and borders.
+        .set_client_area(true)
+        .add_to_scene(scene)?;
+    item.set_visible(false)?;
+    // A window smaller than the screen fills it, keeping its shape.
+    item.fit_source_to_screen()?;
+    Ok(AppCapture {
         item,
         aimed: None,
         shown: false,

@@ -74,6 +74,17 @@ _Avoid_: Hook capture, injection
 The picture of the main screen. The built-in recorder uses it whenever the game capture does not have the game.
 _Avoid_: Desktop capture, display capture, monitor capture
 
+**Chosen app**:
+An app the user picked to be recorded instead of the full screen. Up to five can be chosen. The one in front is recorded, or else the last one recorded while it is open.
+_Avoid_: Selected app, target app, window source
+
+**App capture**:
+The picture of one chosen app's window. The built-in recorder uses it while apps are chosen, and the screen capture stands in after two seconds without a picture from it.
+_Avoid_: Window capture (that is OBS's word for the source)
+
+**Capture notice**:
+The sentence that says why the screen is recorded in place of the chosen apps. It shows on the capture page and in the activity while that is so.
+
 **Attach**:
 What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
 _Avoid_: Hook (as a verb), inject
@@ -112,6 +123,14 @@ _Avoid_: Capture, snapshot
 **Look-back**:
 Watching the recording in progress in a small window over the game, without stopping the recording.
 _Avoid_: Rewind, review
+
+**Recording by hand**:
+A recording the player started with the record key or the tray. No match rule stops it: only the player does, or the recorder when the disk fills up.
+_Avoid_: Manual recording, forced recording
+
+**Mark**:
+A moment in a recording that the player marked while it was being recorded, kept as how far into the video it is.
+_Avoid_: Bookmark, marker, tag
 
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
@@ -273,6 +292,14 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 
 **Setup checklist**:
 The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
+
+**Action**:
+Something the player asks for with a hotkey or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
+_Avoid_: Command, shortcut
+
+**Hotkey**:
+The key, with what is held with it, that does an action while a game is in front. Each action has one or none.
+_Avoid_: Shortcut, keybind, binding
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.

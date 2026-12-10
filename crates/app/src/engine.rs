@@ -17,6 +17,7 @@ use async_channel::Sender;
 use recorder_core::built_in::BuiltInRecorder;
 use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
+use recorder_core::hotkeys::Action;
 use recorder_core::notices::{self, OtherRecorders};
 use recorder_core::platform::ProcessWindow;
 use recorder_core::recorder::Recorder;
@@ -43,17 +44,22 @@ pub enum EngineRequest {
     TestRecording(mpsc::Sender<Result<ShortRecording, String>>),
     /// Stop or save what is in progress, then send [`AppEvent::Quit`].
     Quit,
+
+    /// Do what a hotkey or the tray asked for.
+    Act(Action),
 }
 
 /// Starts the engine thread. It sends a status only when it differs from
 /// the last one sent, starting from [`Status::idle`]. `told_file` is where
-/// it remembers which other recorders the user was told about.
+/// it remembers which other recorders the user was told about. Marked
+/// moments are kept in `marks_file`.
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
     // Where the recorder keeps what it learns about video encoders that
     // fail; without one that is forgotten at exit.
     encoder_memory: Option<PathBuf>,
+    marks_file: Option<PathBuf>,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
@@ -64,6 +70,7 @@ pub fn spawn(
                 settings,
                 told_file.as_deref(),
                 encoder_memory,
+                marks_file,
                 &events,
                 &received,
             )
@@ -76,6 +83,7 @@ fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
     encoder_memory: Option<PathBuf>,
+    marks_file: Option<PathBuf>,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
 ) {
@@ -88,6 +96,9 @@ fn run(
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
+    if let Some(file) = marks_file {
+        engine.keep_marks_in(file);
+    }
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();
@@ -96,6 +107,7 @@ fn run(
     let mut others = told_file.map_or_else(OtherRecorders::default, OtherRecorders::load);
     let mut others_looked: Option<Instant> = None;
     let mut notice = None;
+    let mut capture_notice: Option<String> = None;
     loop {
         if setup_checked.is_none_or(|at| at.elapsed() >= SETUP_RECHECK_INTERVAL) {
             setup_checked = Some(Instant::now());
@@ -140,6 +152,10 @@ fn run(
         if !seen.is_empty() {
             let _ = events.send_blocking(AppEvent::GamesSeen(seen));
         }
+        if engine.recorder().capture_notice() != capture_notice.as_deref() {
+            capture_notice = engine.recorder().capture_notice().map(str::to_string);
+            let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
+        }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {
             Ok(EngineRequest::ApplySettings(saved)) => {
@@ -171,6 +187,10 @@ fn run(
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
                 return;
+            }
+            // The step that follows shows what it did.
+            Ok(EngineRequest::Act(action)) => {
+                engine.act(action, started.elapsed(), SystemTime::now());
             }
             Err(RecvTimeoutError::Timeout) => {}
             // Nobody is left to ask for anything; keep stepping.

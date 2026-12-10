@@ -15,7 +15,9 @@ use recorder_core::engine::Status;
 
 use crate::library::LibraryFiles;
 use crate::pages::activity::{self, ActivityPage, Report};
+use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
+use crate::pages::hotkeys::{self, HotkeysPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::player::{self, PlayerPage};
 use crate::pages::quality::{self, QualityPage};
@@ -75,6 +77,7 @@ impl MainWindow {
         let video = player::asked(cx);
         let video_waiting = video.read(cx).is_waiting();
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
+        let capture_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         // Every page, in the order of the sidebar. A new page is one line
         // here.
@@ -102,6 +105,16 @@ impl MainWindow {
             ),
             Page::new(player::PAGE, IconName::Play, cx.new(PlayerPage::new)),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
+            Page::new(
+                capture::PAGE,
+                IconName::Monitor,
+                cx.new(|cx| CapturePage::new(capture_settings, cx)),
+            ),
+            Page::new(
+                hotkeys::PAGE,
+                IconName::Keyboard,
+                cx.new(|cx| HotkeysPage::new(settings.clone(), window, cx)),
+            ),
             // Quality and encoders (#78).
             Page::new(
                 quality::PAGE,

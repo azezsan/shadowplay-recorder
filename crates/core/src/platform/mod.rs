@@ -3,7 +3,9 @@
 //! foreground, locating Steam, naming the Windows version, reading a disk's
 //! free space, a file's hidden mark, keeping the PC awake, counting its
 //! wakes from sleep, the signs of other recorders, running a command with
-//! administrator rights, and the command Windows runs at login.
+//! administrator rights, the command Windows runs at login, listing the
+//! windows that are open, the time of day where the PC is, and the keys
+//! that are down with the hotkeys Windows reports.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -74,6 +76,29 @@ pub fn steam_root() -> Option<PathBuf> {
 /// window of its own.
 pub fn hide_console(process: &mut std::process::Command) {
     imp::hide_console(process);
+}
+
+/// A window that is open, of the kind Alt+Tab shows: visible, with a title
+/// and no owner, so not a dialog, a menu or a tool window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenWindow {
+    /// Windows's own number for the window, which tells two windows of one
+    /// app apart.
+    pub id: u64,
+    pub pid: u32,
+    /// The exe's file name, such as `notepad.exe`.
+    pub exe: String,
+    pub title: String,
+    /// The window's class, which OBS needs to name a window.
+    pub class: String,
+    pub minimised: bool,
+    /// It is the window in front, or a dialog of its is.
+    pub in_front: bool,
+}
+
+/// Every window that is open, from the front one back.
+pub fn open_windows() -> Vec<OpenWindow> {
+    imp::open_windows()
 }
 
 /// The size and free space of a disk, in bytes.
@@ -186,5 +211,60 @@ impl GameWindow for ProcessWindow {
 
     fn is_foreground(&self) -> bool {
         imp::is_foreground(&self.process)
+    }
+}
+
+/// A date and time of day as the PC's clock shows it, in its own time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+impl LocalTime {
+    /// As a file name can hold it: `2026-12-10 14.03.22`.
+    pub fn for_file_name(&self) -> String {
+        let Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        } = self;
+        format!("{year:04}-{month:02}-{day:02} {hour:02}.{minute:02}.{second:02}")
+    }
+}
+
+/// What the PC's clock shows now. Off Windows it is the time in UTC.
+pub fn local_now() -> LocalTime {
+    imp::local_now()
+}
+
+/// The real keyboard and mouse, for hearing the hotkeys. Windows reports a
+/// registered hotkey to the thread that registered it, so one thread must
+/// make every call. Off Windows no key is ever down.
+#[derive(Default)]
+pub struct Keys;
+
+impl crate::hotkeys::Keyboard for Keys {
+    fn is_down(&self, virtual_key: u16) -> bool {
+        imp::key_is_down(virtual_key)
+    }
+
+    fn register(&mut self, id: i32, key: crate::hotkeys::Key) -> bool {
+        imp::register_hotkey(id, key)
+    }
+
+    fn unregister(&mut self, id: i32) {
+        imp::unregister_hotkey(id);
+    }
+
+    fn pressed(&mut self) -> Vec<i32> {
+        imp::pressed_hotkeys()
     }
 }
