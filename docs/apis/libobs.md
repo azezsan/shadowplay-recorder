@@ -121,6 +121,25 @@ Record a match with Discord in a call and a browser playing, then open the file 
 8. **A Bluetooth headset as the default microphone**, with another microphone plugged in: the activity names the other microphone's device id in `capturing Microphone`, and the headset's sound does not drop to phone quality when a recording starts. With the headset as the only microphone it is used.
 9. **An added app** gets its own row and track, and its sound leaves Other sounds. **An added device** is recorded.
 
+## Screenshots
+
+- **A screenshot is one source drawn once more, by itself.** OBS Studio's own screenshot does the same (`ScreenshotObj` in its frontend): inside OBS's graphics context (`obs_enter_graphics`), a render target of the source's own size (`gs_texrender_create`, `gs_texrender_begin`), the source drawn into it (`obs_source_video_render` between `obs_source_inc_showing` and `obs_source_dec_showing`), the result copied to a surface the processor can read (`gs_stage_texture`) and read there (`gs_stagesurface_map`). OBS Studio spreads these over three of its ticks; the recorder does them in one call and relies on the map waiting for the graphics card to finish the copy, as Direct3D 11 does.
+- **The source is whichever gives the picture**: the game capture while it has the game, the app capture while it has a window, or else the screen capture. Its size is what `obs_source_get_width` and `obs_source_get_height` report, so a game drawn smaller than the screen is saved at the game's size, not stretched as it is in a recording. A source with no size has no picture and the screenshot fails.
+- **Nothing about the scene changes.** No scene item is shown, hidden or aimed, and no output or encoder is involved, so a screenshot works while nothing records and never makes the game capture attach.
+- **The pixels** are asked for as `GS_RGBA`, four bytes a pixel. The fourth byte is dropped: a game's own alpha is not meaningful. The PNG is written with the `png` crate (0.18) at its fastest compression.
+- **HDR is not handled.** A source in an HDR colour space is drawn into an ordinary 8-bit target as it comes. OBS Studio writes a JPEG XR in that case.
+- **The shutter sound** is played by the app, not the recorder process. It stays out of recordings because sound is captured app by app and the app's own programs are left out (see Sound). While all PC sound stands in, the recorder process says so in its answer (`silent`) and the app plays nothing.
+
+### What the owner's check (#90) must show
+
+1. **Alt+F12 over the desktop**, nothing recording: a PNG of the whole screen appears in the recordings folder within a second, named `Screenshot <date> <time>.png`, and the click is heard.
+2. **Alt+F12 in a game the game capture has**: the PNG is named after the game, shows the game alone (no other window over it), has the cursor only if the game draws one, and is the game's size when the game runs smaller than the screen.
+3. **In a game the game capture does not have** (given up, or not in front): the PNG is of the screen. The activity never says the game capture is aimed because of a screenshot.
+4. **During a recording**: the recording has no dropped second around the press, and the click is not in any of its sound tracks.
+5. **With a chosen app in front**: the PNG is that window's content at the window's size.
+6. **The colours** match what the screen showed: not washed out and not too dark, which would mean the sRGB handling differs from OBS Studio's.
+7. **The tray's "Take a screenshot"** and the Status page's button do the same as the key.
+
 ## What a first run must show
 
 CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
@@ -150,3 +169,4 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - Real capture, on any card: #77.
 - Whether the window capture reports a width of zero when its window closes, how soon it has a picture after it is aimed (the screen stands in after 2 s), and what it gives for a minimised window: #90.
 - Everything under Sound: #90. In particular whether a sound source in the scene with mix 0 switched off really stays out of track 1, whether six sound encoders on `mp4_output` start, and whether an output keeps working when a later recording has fewer tracks than an earlier one.
+- Everything under Screenshots: #90. In particular whether drawing a source from the recorder's own thread inside `obs_enter_graphics` is as safe as from OBS's tick, whether the map waits for the copy (a black or stale PNG means it does not, and the three steps must then be spread over ticks as OBS Studio does), how long a 4K screenshot takes (the app gives up after 2 s), and what an HDR game gives.

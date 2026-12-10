@@ -17,6 +17,10 @@
 //!
 //! The engine also calls `tick` on every step, in a match or not, for a
 //! recorder that has something to keep going between recordings.
+//!
+//! A screenshot is asked for with `take_screenshot` at any time, recording
+//! or not, and what came of it is collected with `shots` on every step. The
+//! engine names the file with [`screenshot_file`] and allows one at a time.
 
 use std::fs;
 use std::path::{Path, PathBuf};

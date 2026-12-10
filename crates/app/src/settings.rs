@@ -133,6 +133,18 @@ impl SettingsStore {
     }
 }
 
+// Screenshots (#83).
+impl SettingsStore {
+    /// Asks the engine to do what a hotkey would, for a button in the
+    /// window. Nothing happens without an engine, as in most tests.
+    pub fn act(&self, action: recorder_core::hotkeys::Action) {
+        if let Some(engine) = &self.engine {
+            // The engine thread is gone only while the app quits.
+            let _ = engine.send(EngineRequest::Act(action));
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod testing {
     use std::cell::RefCell;

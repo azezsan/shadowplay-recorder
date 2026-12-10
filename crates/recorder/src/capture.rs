@@ -14,6 +14,9 @@
 //! [`Picture`] only tells it what Windows and OBS say and shows or hides
 //! what it asks for, a few times a second.
 //!
+//! A screenshot is one of those captures drawn once more, by itself and at
+//! its own size, and read back off the graphics card ([`still_of`]).
+//!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
 
@@ -56,7 +59,7 @@ use crate::choice::{
     has_wrapper, reason, window_id,
 };
 use crate::encoder::{self, Value};
-use crate::{Engine, Started};
+use crate::{Engine, Started, screenshot};
 
 /// OBS's writer for the hybrid MP4.
 const OUTPUT: &str = "mp4_output";
@@ -431,6 +434,15 @@ impl Engine for Obs {
         log::info!("the chosen apps are {apps:?}");
         self.picture.chooser.choose_apps(&apps);
     }
+
+    // Screenshots (#83).
+    fn picture(&mut self) -> Result<screenshot::Picture, String> {
+        self.picture.still()
+    }
+
+    fn hears_the_app(&self) -> bool {
+        self.sound.hears_the_app()
+    }
 }
 
 /// The scene's captures, and what chooses between them.
@@ -645,6 +657,107 @@ impl Picture {
             }
         }
     }
+}
+
+// Screenshots (#83).
+impl Picture {
+    /// A still of whichever capture gives the picture just now, at that
+    /// capture's own size: the game as it draws itself, a chosen app's
+    /// window, or else the screen. Nothing is shown, hidden or aimed for
+    /// it, so a game is never attached to for a screenshot.
+    fn still(&self) -> Result<screenshot::Picture, String> {
+        if let Some(game) = &self.game
+            && game.shown
+            && game.has_the_game()
+        {
+            return still_of(game.item.inner_source());
+        }
+        if let Some(app) = &self.app
+            && app.has_a_picture()
+        {
+            return still_of(app.item.inner_source());
+        }
+        still_of(self.screen.inner_source())
+    }
+}
+
+/// One still of `source`, drawn by itself at its own size.
+fn still_of(source: &impl ObsSourceTrait) -> Result<screenshot::Picture, String> {
+    let handle = source.__native_handle();
+    let (rows, stride, width, height) =
+        run_with_obs!(source.runtime(), (handle), move || unsafe {
+            // SAFETY: `handle` keeps the source alive through this call on
+            // OBS's own thread.
+            grab(handle.raw_ptr_unchecked())
+        })
+        .map_err(explain("OBS could not be asked for the picture"))??;
+    screenshot::Picture::from_rgbx(&rows, stride, width, height)
+        .ok_or_else(|| "the graphics card handed over less than the picture".into())
+}
+
+/// Draws `source` into a texture of its own size and copies that off the
+/// graphics card: the rows, the length of a row in bytes, and the size.
+/// Each pixel is four bytes, red, green, blue and one to ignore. This is
+/// what OBS Studio's own screenshot does, in one go.
+///
+/// # Safety
+/// `source` is a live source, and OBS's video is set up.
+unsafe fn grab(source: *mut sys::obs_source_t) -> Result<(Vec<u8>, usize, u32, u32), String> {
+    // SAFETY: `source` is live, as the caller promises.
+    let (width, height) = unsafe {
+        (
+            sys::obs_source_get_width(source),
+            sys::obs_source_get_height(source),
+        )
+    };
+    if width == 0 || height == 0 {
+        return Err("there is no picture to take".into());
+    }
+    let mut grabbed = Err("the graphics card would not draw the picture".to_string());
+    // SAFETY: every graphics call is made between entering and leaving
+    // OBS's graphics context, on objects made here and destroyed here.
+    // OBS's destroy functions accept null. The mapped rows are read only
+    // while mapped: `height - 1` whole rows and one of `width` pixels.
+    unsafe {
+        sys::obs_enter_graphics();
+        let render = sys::gs_texrender_create(
+            sys::gs_color_format_GS_RGBA,
+            sys::gs_zstencil_format_GS_ZS_NONE,
+        );
+        let stage = sys::gs_stagesurface_create(width, height, sys::gs_color_format_GS_RGBA);
+        if !render.is_null() && !stage.is_null() && sys::gs_texrender_begin(render, width, height) {
+            let black = std::mem::zeroed::<sys::vec4>();
+            sys::gs_clear(sys::GS_CLEAR_COLOR, &black, 0.0, 0);
+            sys::gs_ortho(0.0, width as f32, 0.0, height as f32, -100.0, 100.0);
+            sys::gs_blend_state_push();
+            sys::gs_blend_function(
+                sys::gs_blend_type_GS_BLEND_ONE,
+                sys::gs_blend_type_GS_BLEND_ZERO,
+            );
+            sys::obs_source_inc_showing(source);
+            sys::obs_source_video_render(source);
+            sys::obs_source_dec_showing(source);
+            sys::gs_blend_state_pop();
+            sys::gs_texrender_end(render);
+
+            sys::gs_stage_texture(stage, sys::gs_texrender_get_texture(render));
+            let (mut rows, mut stride) = (std::ptr::null_mut::<u8>(), 0u32);
+            // Waits for the graphics card to finish the copy.
+            if sys::gs_stagesurface_map(stage, &mut rows, &mut stride) {
+                let (stride, wide) = (stride as usize, width as usize * 4);
+                if !rows.is_null() && stride >= wide {
+                    let length = stride * (height as usize - 1) + wide;
+                    let rows = std::slice::from_raw_parts(rows, length).to_vec();
+                    grabbed = Ok((rows, stride, width, height));
+                }
+                sys::gs_stagesurface_unmap(stage);
+            }
+        }
+        sys::gs_stagesurface_destroy(stage);
+        sys::gs_texrender_destroy(render);
+        sys::obs_leave_graphics();
+    }
+    grabbed
 }
 
 impl AppCapture {

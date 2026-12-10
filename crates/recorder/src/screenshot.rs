@@ -30,8 +30,8 @@ impl Picture {
         }
         let mut rgb = Vec::with_capacity(wide * high * 3);
         for row in rows.chunks(stride).take(high) {
-            for pixel in row[..wide * 4].chunks_exact(4) {
-                rgb.extend_from_slice(&pixel[..3]);
+            for [red, green, blue, _] in row[..wide * 4].as_chunks::<4>().0 {
+                rgb.extend_from_slice(&[*red, *green, *blue]);
             }
         }
         Some(Self { width, height, rgb })
@@ -85,8 +85,7 @@ fn write(picture: &Picture, file: &Path) -> Result<(), String> {
     writer
         .write_image_data(&picture.rgb)
         .map_err(|e| explain(&e))?;
-    let out = writer.finish().map_err(|e| explain(&e));
-    out
+    writer.finish().map_err(|e| explain(&e))
 }
 
 /// Reads a PNG that [`save`] wrote back into a picture.
