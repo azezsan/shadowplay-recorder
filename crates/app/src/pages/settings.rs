@@ -129,6 +129,8 @@ impl SettingsPage {
             stop_delay_seconds: typed(&self.stop_delay_seconds),
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+            // The capture page's settings: saved there, kept as they are.
+            ..Draft::of(&self.store.read(cx).saved)
         }
     }
 

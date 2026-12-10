@@ -124,6 +124,7 @@ fn main() -> ExitCode {
             let status = Status::idle();
             let engine = engine::spawn(settings.clone(), events.clone());
             pages::test_recording::install(engine.clone(), cx);
+            pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
                 saved: settings,

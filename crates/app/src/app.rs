@@ -42,6 +42,10 @@ pub enum AppEvent {
     PlayVideo(std::path::PathBuf),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
+
+    /// The capture notice changed: why the screen is recorded in place of
+    /// the chosen apps, or `None` when it no longer is.
+    CaptureNotice(Option<String>),
 }
 
 struct Shell {
@@ -155,6 +159,9 @@ fn handle(event: AppEvent, cx: &mut App) {
             show_window(cx);
         }
         AppEvent::Quit => cx.quit(),
+        AppEvent::CaptureNotice(notice) => {
+            cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
     }
 }
 

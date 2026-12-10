@@ -60,6 +60,7 @@ fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<En
     let mut sent = Status::idle();
     let mut checklist = None;
     let mut setup_checked: Option<Instant> = None;
+    let mut capture_notice: Option<String> = None;
     loop {
         if setup_checked.is_none_or(|at| at.elapsed() >= SETUP_RECHECK_INTERVAL) {
             setup_checked = Some(Instant::now());
@@ -83,6 +84,10 @@ fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<En
         }
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
+        }
+        if engine.recorder().capture_notice() != capture_notice.as_deref() {
+            capture_notice = engine.recorder().capture_notice().map(str::to_string);
+            let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {

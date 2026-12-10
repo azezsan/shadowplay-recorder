@@ -10,7 +10,8 @@
 //!   Windows only, and is the one place the bindings are used.
 //! - `stand_in` records nothing. It is the engine everywhere else.
 //! - `choice` holds the rules for which capture gives the picture, the
-//!   game capture or the screen, and `black` tells a black picture.
+//!   game capture, a chosen app's window or the screen, and `black` tells
+//!   a black picture.
 //! - `encoder` holds the rules for choosing and setting up a video encoder.
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //!
