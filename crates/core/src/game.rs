@@ -1,105 +1,88 @@
-//! The one place that knows about a specific game.
+//! Which games the app knows, and which of them is running.
 //!
-//! A [`GameProfile`] says how to find the game and how to read match events
-//! out of its console log. Everything downstream works on [`GameEvent`]s, so
-//! supporting another game means adding another profile here and nothing else.
+//! A [`GameIdentity`] is what tells one game from another: its name, its
+//! process and its Steam app id. It says nothing about matches. A
+//! [`KnownGame`] pairs an identity with the game's detector, if it has one
+//! (see `detector`). [`KNOWN_GAMES`] is the list the engine looks through.
 
-use std::sync::LazyLock;
+use crate::detector::{Detector, deadlock};
 
-use regex::Regex;
-
-/// Something the game's console log told us about a match.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GameEvent {
-    MatchStarted { match_id: String },
-    MapLoaded { map: String },
-    MatchEnded,
-}
-
-pub struct GameProfile {
+/// What identifies a game.
+#[derive(Debug, PartialEq, Eq)]
+pub struct GameIdentity {
     pub name: &'static str,
     /// Executable name, compared case-insensitively.
     pub process: &'static str,
-    pub steam_app_id: &'static str,
-    /// Folder name under `steamapps/common`.
-    pub install_dir: &'static str,
-    /// Console log path inside the install folder.
-    pub console_log: &'static str,
-    /// Steam launch option that makes the game write its console log.
-    pub console_log_launch_option: &'static str,
-    /// Maps that mean a real match. Bot, sandbox and custom maps are absent.
-    pub recordable_maps: &'static [&'static str],
-    pub parse_line: fn(&str) -> Option<GameEvent>,
+    /// `None` for a game that is not on Steam.
+    pub steam_app_id: Option<&'static str>,
 }
 
-impl GameProfile {
-    pub fn is_recordable(&self, map: &str) -> bool {
-        self.recordable_maps.contains(&map)
-    }
+/// A game the app looks for.
+pub struct KnownGame {
+    pub identity: GameIdentity,
+    /// Makes the game's detector. `None` for a game without one: it has no
+    /// match events, so no match of it is ever recorded.
+    pub detector: Option<fn() -> Box<dyn Detector>>,
 }
 
-pub const DEADLOCK: GameProfile = GameProfile {
+pub const DEADLOCK: GameIdentity = GameIdentity {
     name: "Deadlock",
     process: "deadlock.exe",
-    steam_app_id: "1422450",
-    install_dir: "Deadlock",
-    console_log: "game/citadel/console.log",
-    console_log_launch_option: "-condebug",
-    recordable_maps: &["start"],
-    parse_line: parse_deadlock_line,
+    steam_app_id: Some("1422450"),
 };
 
-static MATCH_STARTED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Lobby\s+\d+\s+for\s+Match\s+(\d+)\s+created").unwrap());
-static MATCH_ENDED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"Lobby\s+\d+\s+for\s+Match\s+\d+\s+destroyed").unwrap());
-static MAP_LOADED: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\[Client\]\s+Map:\s+"([^"]+)""#).unwrap());
+/// Every game the app looks for. When several run at once, the earliest
+/// listed is the one followed.
+pub static KNOWN_GAMES: &[KnownGame] = &[KnownGame {
+    identity: DEADLOCK,
+    detector: Some(deadlock::detector),
+}];
 
-fn parse_deadlock_line(line: &str) -> Option<GameEvent> {
-    if let Some(c) = MATCH_STARTED.captures(line) {
-        return Some(GameEvent::MatchStarted {
-            match_id: c[1].to_string(),
-        });
-    }
-    if MATCH_ENDED.is_match(line) {
-        return Some(GameEvent::MatchEnded);
-    }
-    MAP_LOADED.captures(line).map(|c| GameEvent::MapLoaded {
-        map: c[1].to_string(),
-    })
+/// The position in `known` of the first game whose process is running.
+pub fn running(known: &[KnownGame], is_process_running: impl Fn(&str) -> bool) -> Option<usize> {
+    known
+        .iter()
+        .position(|game| is_process_running(game.identity.process))
+}
+
+/// The known games' names in words, for "Waiting for …".
+pub fn names(known: &[KnownGame]) -> String {
+    let names: Vec<_> = known.iter().map(|game| game.identity.name).collect();
+    names.join(" or ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PLAIN: KnownGame = KnownGame {
+        identity: GameIdentity {
+            name: "Plain",
+            process: "plain.exe",
+            steam_app_id: None,
+        },
+        detector: None,
+    };
+
     #[test]
-    fn parses_match_events() {
-        let parse = DEADLOCK.parse_line;
-        assert_eq!(
-            parse("Lobby 5 for Match 81038409 created"),
-            Some(GameEvent::MatchStarted {
-                match_id: "81038409".into()
-            })
-        );
-        assert_eq!(
-            parse("Lobby 5 for Match 81038409 destroyed"),
-            Some(GameEvent::MatchEnded)
-        );
-        assert_eq!(
-            parse(r#"[Client] Map: "start""#),
-            Some(GameEvent::MapLoaded {
-                map: "start".into()
-            })
-        );
-        assert_eq!(parse("some unrelated line"), None);
-        assert_eq!(parse("[Client] Players: 12 (0 bots) / 12 humans"), None);
+    fn finds_the_known_game_that_is_running() {
+        let known = [
+            KnownGame {
+                identity: DEADLOCK,
+                detector: None,
+            },
+            PLAIN,
+        ];
+        assert_eq!(running(&known, |_| false), None);
+        assert_eq!(running(&known, |process| process == "plain.exe"), Some(1));
+        assert_eq!(running(&known, |_| true), Some(0), "the earliest listed");
     }
 
     #[test]
-    fn only_listed_maps_are_recordable() {
-        assert!(DEADLOCK.is_recordable("start"));
-        assert!(!DEADLOCK.is_recordable("sandbox"));
+    fn deadlock_is_known_and_has_a_detector() {
+        let deadlock = &KNOWN_GAMES[0];
+        assert_eq!(deadlock.identity, DEADLOCK);
+        assert!(deadlock.detector.is_some());
+        assert_eq!(names(KNOWN_GAMES), "Deadlock");
     }
 }

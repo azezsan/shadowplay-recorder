@@ -1,5 +1,5 @@
-//! The background loop: polls the game process and its console log, feeds the
-//! match session, and applies the retention rule: the size cap after the
+//! The background loop: asks which known game is running, polls that game's
+//! detector, feeds the match session, and applies the retention rule: the size cap after the
 //! game closes, or fill the disk's free-space reserve every minute and as a
 //! recordable map loads.
 //!
@@ -14,13 +14,13 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
-use crate::game::GameProfile;
+use crate::detector::{Detector, Signals};
+use crate::game::{self, KnownGame};
 use crate::platform::DiskSpace;
 use crate::recorder::Recorder;
 use crate::retention::{GIB, ReserveOutcome};
 use crate::session::{GameWindow, Phase, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
-use crate::tail::Tailer;
 use crate::test_recording::{self, TestRecordingError};
 use crate::{platform, retention, setup};
 
@@ -29,7 +29,6 @@ pub const STEP_INTERVAL: Duration = Duration::from_secs(1);
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// Wait after the game closes before applying the size cap.
 const CLEANUP_DELAY: Duration = Duration::from_secs(30);
-const MISSING_LOG_WARNING_AFTER: Duration = Duration::from_secs(30);
 /// How often the overlay config is re-read for the debug switch, which an
 /// NVIDIA App update can remove while the app runs.
 const SWITCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
@@ -38,7 +37,8 @@ const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What the engine needs to ask the operating system.
 pub trait Host {
-    fn is_game_running(&self, game: &GameProfile) -> bool;
+    /// True if a process with this executable name exists.
+    fn is_process_running(&self, process: &str) -> bool;
     fn steam_root(&self) -> Option<PathBuf>;
     /// True if the overlay config exists and lacks the debug switch.
     fn overlay_switch_missing(&self) -> bool;
@@ -50,8 +50,8 @@ pub trait Host {
 pub struct SystemHost;
 
 impl Host for SystemHost {
-    fn is_game_running(&self, game: &GameProfile) -> bool {
-        platform::is_process_running(game.process)
+    fn is_process_running(&self, process: &str) -> bool {
+        platform::is_process_running(process)
     }
 
     fn steam_root(&self) -> Option<PathBuf> {
@@ -119,12 +119,14 @@ fn whole_gb(bytes: u64) -> u32 {
 
 impl Status {
     /// The status before the engine's first step.
-    pub fn idle(game: &GameProfile) -> Self {
-        Self::new(game, Phase::Idle, None, false)
+    pub fn idle(known: &[KnownGame]) -> Self {
+        Self::new(&game::names(known), Phase::Idle, None, false)
     }
 
+    /// `game` is the name of the game that is running or, while idle, of
+    /// the games waited for.
     pub fn new(
-        game: &GameProfile,
+        game: &str,
         phase: Phase,
         match_id: Option<String>,
         test_recording_running: bool,
@@ -141,8 +143,7 @@ impl Status {
 }
 
 /// The phase in words.
-fn label(game: &GameProfile, phase: Phase, match_id: Option<&str>) -> String {
-    let name = game.name;
+fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
     let of_match = |id: &str| format!(" of match {id}");
     match (phase, match_id) {
         (Phase::Idle, _) => format!("Waiting for {name}"),
@@ -163,7 +164,11 @@ fn label(game: &GameProfile, phase: Phase, match_id: Option<&str>) -> String {
 }
 
 pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
-    game: &'static GameProfile,
+    known: &'static [KnownGame],
+    /// One per known game, in the same order; `None` for a game without one.
+    detectors: Vec<Option<Box<dyn Detector>>>,
+    /// The position in `known` of the game that is running.
+    running: Option<usize>,
     host: H,
     session: Session<R, W>,
     settings: Settings,
@@ -171,11 +176,8 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     /// out of a match, so a recording is always stopped and named in the
     /// folder it was started in.
     folder: Option<String>,
-    tailer: Option<Tailer>,
     next_process_poll: Duration,
     cleanup_at: Option<Duration>,
-    log_missing_since: Option<Duration>,
-    warned_log_missing: bool,
     warned_no_folder: bool,
     next_switch_check: Duration,
     /// Whether the debug switch was missing at the last check; `None`
@@ -191,20 +193,22 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     /// `recorder` is the recorder every match is recorded with; `window` is
     /// the game's window, focused when a match starts.
-    pub fn new(game: &'static GameProfile, mut recorder: R, window: W, host: H) -> Self {
+    pub fn new(known: &'static [KnownGame], mut recorder: R, window: W, host: H) -> Self {
         recorder.apply_settings(&Settings::default());
         let mut engine = Self {
-            game,
+            known,
+            detectors: known
+                .iter()
+                .map(|game| game.detector.map(|make| make()))
+                .collect(),
+            running: None,
             host,
-            session: Session::new(game, SessionConfig::default(), recorder, window),
+            session: Session::new(SessionConfig::default(), recorder, window),
             settings: Settings::default(),
             folder: None,
-            tailer: None,
             next_process_poll: Duration::ZERO,
             // Also apply the cap once at startup.
             cleanup_at: Some(Duration::ZERO),
-            log_missing_since: None,
-            warned_log_missing: false,
             warned_no_folder: false,
             next_switch_check: Duration::ZERO,
             switch_missing: None,
@@ -236,9 +240,6 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         self.session.config.focus_on_match_start = settings.focus_on_match_start;
         self.session.config.stop_delay = Duration::from_secs(settings.stop_delay_seconds.into());
-        if settings.console_log != self.settings.console_log {
-            self.tailer = None;
-        }
         let retention_changed = (
             settings.retention_rule,
             settings.manual_reserve,
@@ -286,7 +287,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         Status {
             storage: self.storage.clone(),
             ..Status::new(
-                self.game,
+                &self.game_name(),
                 self.session.phase(),
                 self.session.match_id().map(str::to_string),
                 test_recording_running,
@@ -351,24 +352,49 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.session.end_now();
     }
 
+    /// The running game's name or, while none runs, the known games'.
+    fn game_name(&self) -> String {
+        match self.running {
+            Some(game) if self.session.is_running() => self.known[game].identity.name.to_string(),
+            _ => game::names(self.known),
+        }
+    }
+
+    /// Asks which known game is running and tells the session. A game that
+    /// is running is followed until it closes, whatever else starts.
+    fn poll_processes(&mut self, now: Duration) {
+        let host = &self.host;
+        let is_running = |process: &str| host.is_process_running(process);
+        let running = if self.session.is_running() {
+            self.running
+                .is_some_and(|game| is_running(self.known[game].identity.process))
+        } else {
+            self.running = game::running(self.known, is_running);
+            if let Some(game) = self.running {
+                self.session.on_game(&self.known[game].identity);
+            }
+            self.running.is_some()
+        };
+        if self.session.on_running(running) {
+            self.cleanup_at = Some(now + CLEANUP_DELAY);
+            if let Some(detector) = self.running.and_then(|game| self.detectors[game].as_mut()) {
+                detector.game_closed();
+            }
+            self.running = None;
+        }
+    }
+
     pub fn step(&mut self, now: Duration, wall: SystemTime) -> Status {
         self.take_up_folder();
         self.check_switch(now);
         if now >= self.next_process_poll {
             self.next_process_poll = now + PROCESS_POLL_INTERVAL;
-            let exited = self
-                .session
-                .on_running(self.host.is_game_running(self.game));
-            if exited {
-                self.cleanup_at = Some(now + CLEANUP_DELAY);
-                // The game may be reinstalled elsewhere before its next run.
-                self.tailer = None;
-            }
+            self.poll_processes(now);
         }
 
         let was_starting = self.session.phase() == Phase::Starting;
         if self.session.is_running() {
-            self.read_console_log(now, wall);
+            self.poll_detector(now, wall);
         }
         // A recordable map has just loaded: make room before the recording
         // starts.
@@ -461,35 +487,22 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         });
     }
 
-    fn read_console_log(&mut self, now: Duration, wall: SystemTime) {
-        if self.tailer.is_none() {
-            let steam_root = self.host.steam_root();
-            self.tailer = setup::console_log_path(&self.settings, self.game, steam_root.as_deref())
-                .inspect(|path| log::info!("following {path:?}"))
-                .map(Tailer::new);
-        }
-        let Some(result) = self.tailer.as_mut().and_then(Tailer::poll) else {
-            let since = *self.log_missing_since.get_or_insert(now);
-            if !self.warned_log_missing && now - since >= MISSING_LOG_WARNING_AFTER {
-                self.warned_log_missing = true;
-                log::warn!(
-                    "{} is running but writes no console log; add {} to its Steam launch options",
-                    self.game.name,
-                    self.game.console_log_launch_option
-                );
-            }
+    /// Hands the running game's match events to the session. A game
+    /// without a detector has none.
+    fn poll_detector(&mut self, now: Duration, wall: SystemTime) {
+        let Some(game) = self.running else {
             return;
         };
-        self.log_missing_since = None;
-        self.warned_log_missing = false;
-        if result.truncated {
-            log::info!("the console log was restarted; reading it from the beginning");
-        }
-
-        for line in result.lines {
-            let Some(event) = (self.game.parse_line)(&line) else {
-                continue;
-            };
+        let Some(detector) = self.detectors[game].as_mut() else {
+            return;
+        };
+        let host = &self.host;
+        let signals = Signals {
+            game: &self.known[game].identity,
+            settings: &self.settings,
+            steam_root: &|| host.steam_root(),
+        };
+        for event in detector.poll(&signals, now) {
             // Without a folder a recording could be started but never
             // confirmed or stopped, so nothing is recorded at all.
             if self.folder.is_none() {
@@ -512,7 +525,8 @@ mod tests {
     use std::rc::Rc;
 
     use super::*;
-    use crate::game::DEADLOCK;
+    use crate::detector::deadlock;
+    use crate::game::{DEADLOCK, GameIdentity};
     use crate::recorder::testing::{Call, FakeRecorder};
     use crate::update;
 
@@ -520,15 +534,33 @@ mod tests {
     /// folder, or `None` for a disk that cannot be read.
     type FakeDisk = Rc<Cell<Option<(u64, u64)>>>;
 
+    /// Deadlock, and a game without a detector.
+    static KNOWN: &[KnownGame] = &[
+        KnownGame {
+            identity: DEADLOCK,
+            detector: Some(deadlock::detector),
+        },
+        KnownGame {
+            identity: GameIdentity {
+                name: "Plain",
+                process: "plain.exe",
+                steam_app_id: None,
+            },
+            detector: None,
+        },
+    ];
+
     struct FakeHost {
+        /// The process `running` is about.
+        process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
     }
 
     impl Host for FakeHost {
-        fn is_game_running(&self, _game: &GameProfile) -> bool {
-            self.running.get()
+        fn is_process_running(&self, process: &str) -> bool {
+            self.running.get() && process == self.process.get()
         }
 
         fn overlay_switch_missing(&self) -> bool {
@@ -560,6 +592,8 @@ mod tests {
     }
 
     impl GameWindow for FakeWindow {
+        fn follow(&mut self, _game: &GameIdentity) {}
+
         fn focus(&mut self) -> bool {
             self.focuses.set(self.focuses.get() + 1);
             true
@@ -573,6 +607,7 @@ mod tests {
     struct Fixture {
         engine: Engine<FakeRecorder, FakeWindow, FakeHost>,
         settings: Settings,
+        process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
@@ -590,11 +625,13 @@ mod tests {
             fs::create_dir(&recordings).unwrap();
             let log = dir.path().join("console.log");
             fs::write(&log, "old session line\n").unwrap();
+            let process = Rc::new(Cell::new(DEADLOCK.process));
             let running = Rc::new(Cell::new(false));
             let switch_missing = Rc::new(Cell::new(false));
             let disk = Rc::new(Cell::new(Some((1000 * GIB, 0))));
 
             let host = FakeHost {
+                process: process.clone(),
                 running: running.clone(),
                 switch_missing: switch_missing.clone(),
                 disk: disk.clone(),
@@ -603,7 +640,7 @@ mod tests {
             let window = FakeWindow {
                 focuses: focuses.clone(),
             };
-            let mut engine = Engine::new(&DEADLOCK, FakeRecorder::new(), window, host);
+            let mut engine = Engine::new(KNOWN, FakeRecorder::new(), window, host);
             let settings = Settings {
                 recordings_folder: with_folder.then(|| recordings.to_string_lossy().into()),
                 console_log: Some(log.to_string_lossy().into()),
@@ -615,6 +652,7 @@ mod tests {
             Self {
                 engine,
                 settings,
+                process,
                 running,
                 switch_missing,
                 disk,
@@ -697,6 +735,38 @@ mod tests {
         assert_eq!(f.run(1).phase, Phase::GameRunning);
         assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(f.recordings.join("81038409.mp4").exists());
+    }
+
+    #[test]
+    fn a_game_without_a_detector_runs_but_has_no_matches() {
+        let mut f = Fixture::new(true);
+        assert_eq!(f.run(1).label, "Waiting for Deadlock or Plain");
+
+        f.process.set("plain.exe");
+        f.running.set(true);
+        let status = f.run(3);
+        assert_eq!(status.phase, Phase::GameRunning);
+        assert_eq!(status.label, "Plain is running");
+
+        f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
+        assert_eq!(f.run(2).phase, Phase::GameRunning);
+        assert_eq!(f.calls(), []);
+
+        f.running.set(false);
+        assert_eq!(f.run(6).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn follows_the_running_game_until_it_closes() {
+        let mut f = Fixture::new(true);
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "Deadlock is running");
+
+        // Deadlock closes and the other game is found on the same poll.
+        f.process.set("plain.exe");
+        assert_eq!(f.run(3).label, "Deadlock is running", "one missed poll");
+        assert_eq!(f.run(3).phase, Phase::Idle);
+        assert_eq!(f.run(3).label, "Plain is running");
     }
 
     #[test]

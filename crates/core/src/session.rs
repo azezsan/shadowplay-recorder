@@ -1,9 +1,9 @@
 //! The match lifecycle: decides when to start and stop a recording.
 //!
 //! Driven entirely from outside, with no clock or I/O of its own:
-//! `on_running` reports whether the game process exists, `on_event` feeds
-//! parsed console-log events, and `tick` advances the timers. `now` is a
-//! monotonic time; wall-clock times are only used to compare against file
+//! `on_game` names the game being followed, `on_running` reports whether
+//! its process exists, `on_event` feeds its detector's events, and `tick`
+//! advances the timers. `now` is a monotonic time; wall-clock times are only used to compare against file
 //! modification times.
 //!
 //! Rules it enforces:
@@ -19,7 +19,8 @@
 
 use std::time::{Duration, SystemTime};
 
-use crate::game::{GameEvent, GameProfile};
+use crate::detector::GameEvent;
+use crate::game::GameIdentity;
 use crate::recorder::{Recorder, StartState, name_recording};
 
 /// Consecutive missed process polls before the game counts as closed.
@@ -27,6 +28,8 @@ const MISSES_BEFORE_EXIT: u32 = 2;
 
 /// The game's window, as far as the session cares.
 pub trait GameWindow {
+    /// Takes `game`'s window as the one to act on from now on.
+    fn follow(&mut self, game: &GameIdentity);
     /// Brings the game to the foreground. Best effort: returns whether it
     /// worked, and a refusal must not stall anything.
     fn focus(&mut self) -> bool;
@@ -84,7 +87,8 @@ struct Match {
 
 pub struct Session<R: Recorder, W: GameWindow> {
     pub config: SessionConfig,
-    game: &'static GameProfile,
+    /// The name of the game being followed, for the activity.
+    game: &'static str,
     recorder: R,
     window: W,
     running: bool,
@@ -98,10 +102,10 @@ pub struct Session<R: Recorder, W: GameWindow> {
 }
 
 impl<R: Recorder, W: GameWindow> Session<R, W> {
-    pub fn new(game: &'static GameProfile, config: SessionConfig, recorder: R, window: W) -> Self {
+    pub fn new(config: SessionConfig, recorder: R, window: W) -> Self {
         Self {
             config,
-            game,
+            game: "The game",
             recorder,
             window,
             running: false,
@@ -156,13 +160,21 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         }
     }
 
+    /// Names the game whose process `on_running` reports on from now on.
+    /// Call it only while no game is running.
+    pub fn on_game(&mut self, game: &GameIdentity) {
+        self.game = game.name;
+        self.window.follow(game);
+        self.recorder.follow(game);
+    }
+
     /// Reports a process poll. Returns true when the game has just closed.
     pub fn on_running(&mut self, running: bool) -> bool {
         if running {
             self.misses = 0;
             if !self.running {
                 self.running = true;
-                log::info!("{} is running", self.game.name);
+                log::info!("{} is running", self.game);
             }
             return false;
         }
@@ -175,7 +187,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         }
         self.running = false;
         self.misses = 0;
-        log::info!("{} closed", self.game.name);
+        log::info!("{} closed", self.game);
         self.game_exit();
         true
     }
@@ -198,11 +210,11 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                     self.window.focus();
                 }
             }
-            GameEvent::MapLoaded { map } => {
+            GameEvent::MapLoaded { map, recordable } => {
                 let Some(current) = &mut self.current else {
                     return;
                 };
-                if current.entered || !self.game.is_recordable(&map) {
+                if current.entered || !recordable {
                     return;
                 }
                 current.entered = true;
@@ -320,6 +332,7 @@ pub(crate) mod testing {
     use std::rc::Rc;
 
     use super::GameWindow;
+    use crate::game::GameIdentity;
 
     #[derive(Clone)]
     pub struct FakeWindow {
@@ -346,6 +359,8 @@ pub(crate) mod testing {
     }
 
     impl GameWindow for FakeWindow {
+        fn follow(&mut self, _game: &GameIdentity) {}
+
         fn focus(&mut self) -> bool {
             self.focuses.set(self.focuses.get() + 1);
             self.focus_works
@@ -382,7 +397,7 @@ mod tests {
         window: FakeWindow,
     ) -> TestSession {
         recorder.set_recordings_folder(folder);
-        Session::new(&DEADLOCK, config, recorder, window)
+        Session::new(config, recorder, window)
     }
 
     fn session(folder: &Path, config: SessionConfig) -> TestSession {
@@ -400,7 +415,10 @@ mod tests {
     }
 
     fn map(name: &str) -> GameEvent {
-        GameEvent::MapLoaded { map: name.into() }
+        GameEvent::MapLoaded {
+            map: name.into(),
+            recordable: name == "start",
+        }
     }
 
     fn calls(s: &TestSession) -> &[Call] {
@@ -416,6 +434,15 @@ mod tests {
         s.tick(secs(100.0));
         s.tick(secs(101.0));
         assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn tells_the_recorder_which_game_is_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path(), config());
+        assert_eq!(s.recorder().following, None);
+        s.on_game(&DEADLOCK);
+        assert_eq!(s.recorder().following, Some("Deadlock"));
     }
 
     #[test]

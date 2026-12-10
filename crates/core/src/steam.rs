@@ -8,7 +8,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::game::GameProfile;
+use crate::detector::deadlock::ConsoleLog;
+use crate::game::GameIdentity;
 
 /// A value in Valve's KeyValues text format.
 #[derive(Debug, PartialEq, Eq)]
@@ -109,15 +110,20 @@ fn library_folders(steam_root: &Path) -> Vec<PathBuf> {
 
 /// Where the game writes its console log, if the game is installed. The log
 /// itself may not exist yet.
-pub fn console_log_path(steam_root: &Path, game: &GameProfile) -> Option<PathBuf> {
+pub fn console_log_path(
+    steam_root: &Path,
+    game: &GameIdentity,
+    log: &ConsoleLog,
+) -> Option<PathBuf> {
+    let app_id = game.steam_app_id?;
     library_folders(steam_root).into_iter().find_map(|library| {
         let steamapps = library.join("steamapps");
-        let manifest = steamapps.join(format!("appmanifest_{}.acf", game.steam_app_id));
+        let manifest = steamapps.join(format!("appmanifest_{app_id}.acf"));
         manifest.is_file().then(|| {
             steamapps
                 .join("common")
-                .join(game.install_dir)
-                .join(game.console_log)
+                .join(log.install_dir)
+                .join(log.path)
         })
     })
 }
@@ -125,7 +131,12 @@ pub fn console_log_path(steam_root: &Path, game: &GameProfile) -> Option<PathBuf
 /// Whether the game's Steam launch options include the console-log option.
 /// `None` when Steam's per-user config could not be read. With several Steam
 /// accounts on the machine, one that has the option is enough.
-pub fn has_console_log_option(steam_root: &Path, game: &GameProfile) -> Option<bool> {
+pub fn has_console_log_option(
+    steam_root: &Path,
+    game: &GameIdentity,
+    log: &ConsoleLog,
+) -> Option<bool> {
+    let app_id = game.steam_app_id?;
     let users = fs::read_dir(steam_root.join("userdata")).ok()?;
     let mut answer = None;
     for user in users.flatten() {
@@ -136,13 +147,13 @@ pub fn has_console_log_option(steam_root: &Path, game: &GameProfile) -> Option<b
         let options = ["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"]
             .iter()
             .try_fold(&vdf, |node, key| node.get(key))
-            .and_then(|apps| apps.get(game.steam_app_id))
+            .and_then(|apps| apps.get(app_id))
             .and_then(|app| app.get("LaunchOptions"))
             .and_then(Vdf::text)
             .unwrap_or_default();
         let has_option = options
             .split_whitespace()
-            .any(|o| o.eq_ignore_ascii_case(game.console_log_launch_option));
+            .any(|o| o.eq_ignore_ascii_case(log.launch_option));
         if has_option {
             return Some(true);
         }
@@ -154,6 +165,7 @@ pub fn has_console_log_option(steam_root: &Path, game: &GameProfile) -> Option<b
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detector::deadlock::CONSOLE_LOG;
     use crate::game::DEADLOCK;
 
     #[test]
@@ -206,7 +218,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (steam, library) = steam_with_deadlock(dir.path());
         assert_eq!(
-            console_log_path(&steam, &DEADLOCK),
+            console_log_path(&steam, &DEADLOCK, &CONSOLE_LOG),
             Some(
                 library
                     .join("steamapps")
@@ -216,7 +228,7 @@ mod tests {
             )
         );
         fs::remove_file(library.join("steamapps").join("appmanifest_1422450.acf")).unwrap();
-        assert_eq!(console_log_path(&steam, &DEADLOCK), None);
+        assert_eq!(console_log_path(&steam, &DEADLOCK, &CONSOLE_LOG), None);
     }
 
     fn write_launch_options(steam: &Path, user: &str, options: &str) {
@@ -238,12 +250,18 @@ mod tests {
     fn reads_the_launch_options() {
         let dir = tempfile::tempdir().unwrap();
         let steam = dir.path();
-        assert_eq!(has_console_log_option(steam, &DEADLOCK), None);
+        assert_eq!(has_console_log_option(steam, &DEADLOCK, &CONSOLE_LOG), None);
 
         write_launch_options(steam, "1", "-novid");
-        assert_eq!(has_console_log_option(steam, &DEADLOCK), Some(false));
+        assert_eq!(
+            has_console_log_option(steam, &DEADLOCK, &CONSOLE_LOG),
+            Some(false)
+        );
 
         write_launch_options(steam, "2", "-novid -CONDEBUG");
-        assert_eq!(has_console_log_option(steam, &DEADLOCK), Some(true));
+        assert_eq!(
+            has_console_log_option(steam, &DEADLOCK, &CONSOLE_LOG),
+            Some(true)
+        );
     }
 }

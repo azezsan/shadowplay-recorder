@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::game::GameIdentity;
 use crate::overlay::{OverlayError, RecordChannel, RecordCommand};
 use crate::recorder::{
     Capabilities, RECORDING_EXTENSIONS, Recorder, RecorderCheck, StartState, has_extension,
@@ -174,6 +175,12 @@ impl<C: RecordChannel, W: GameWindow> Recorder for ShadowPlayRecorder<C, W> {
 
     fn apply_settings(&mut self, settings: &Settings) {
         self.focus_before_start = settings.focus_on_match_start;
+    }
+
+    /// ShadowPlay records whichever game is in the foreground, so all there
+    /// is to follow is the game's window.
+    fn follow(&mut self, game: &GameIdentity) {
+        self.window.follow(game);
     }
 
     /// ShadowPlay saves where the NVIDIA App is set to; this is where its

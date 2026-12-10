@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::game::GameProfile;
+use crate::detector::deadlock::{self, CONSOLE_LOG};
+use crate::game::GameIdentity;
 use crate::overlay::{Overlay, Probe};
 use crate::recorder::RecorderCheck;
 use crate::settings::Settings;
@@ -70,7 +71,7 @@ impl SetupReport {
 /// use needs.
 pub fn check(
     settings: &Settings,
-    game: &GameProfile,
+    game: &GameIdentity,
     recorder_checks: &[RecorderCheck],
 ) -> SetupReport {
     SetupReport {
@@ -116,29 +117,16 @@ fn overlay_state_from(probe: Probe, config: Option<&str>) -> OverlayState {
     }
 }
 
-/// The console log to follow: the manual override, else the Steam install.
-pub fn console_log_path(
-    settings: &Settings,
-    game: &GameProfile,
-    steam_root: Option<&Path>,
-) -> Option<PathBuf> {
-    settings
-        .console_log
-        .as_ref()
-        .map(PathBuf::from)
-        .or_else(|| steam::console_log_path(steam_root?, game))
-}
-
 fn console_log_state(
     settings: &Settings,
-    game: &GameProfile,
+    game: &GameIdentity,
     steam_root: Option<&Path>,
 ) -> ConsoleLogState {
-    let Some(log) = console_log_path(settings, game, steam_root) else {
+    let Some(log) = deadlock::console_log_path(settings, game, steam_root) else {
         return ConsoleLogState::GameNotFound;
     };
     let has_option = steam_root
-        .and_then(|root| steam::has_console_log_option(root, game))
+        .and_then(|root| steam::has_console_log_option(root, game, &CONSOLE_LOG))
         // Steam's config was unreadable: an existing log is the next best sign.
         .unwrap_or_else(|| log.is_file());
     if has_option {
@@ -157,14 +145,14 @@ fn folder_state(settings: &Settings) -> FolderState {
 }
 
 /// ShadowPlay's usual folder for the game, if it exists.
-pub fn default_recordings_folder(game: &GameProfile) -> Option<PathBuf> {
+pub fn default_recordings_folder(game: &GameIdentity) -> Option<PathBuf> {
     let videos = Path::new(&std::env::var_os("USERPROFILE")?).join("Videos");
     usual_recordings_folder(&videos, game)
 }
 
 /// The first of ShadowPlay's usual folders for the game under `videos` that
 /// exists.
-fn usual_recordings_folder(videos: &Path, game: &GameProfile) -> Option<PathBuf> {
+fn usual_recordings_folder(videos: &Path, game: &GameIdentity) -> Option<PathBuf> {
     [
         videos.join("NVIDIA").join(game.name),
         videos.join(game.name),

@@ -8,7 +8,8 @@
 //! today. Which recorder runs is chosen by the app that builds the engine
 //! (`Engine::new`), never by a setting.
 //!
-//! One recording is in progress at a time: the session calls `start`, polls
+//! One recording is in progress at a time: the session names the game with
+//! `follow`, calls `start`, polls
 //! `start_state` on every tick until it leaves [`StartState::Starting`],
 //! and later calls `stop` and then `finished_file`. The session names the
 //! file with [`name_recording`].
@@ -17,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::game::GameIdentity;
 use crate::settings::Settings;
 use crate::test_recording::TestRecordingError;
 
@@ -64,6 +66,10 @@ pub trait Recorder {
     /// Takes changed settings into use. Called with the first settings and
     /// then whenever they change.
     fn apply_settings(&mut self, _settings: &Settings) {}
+
+    /// The game recordings are of from now on. Called before the game's
+    /// first recording, and only while nothing is recording.
+    fn follow(&mut self, game: &GameIdentity);
 
     /// The folder recordings are saved to from now on. Only called while
     /// nothing is recording.
@@ -167,6 +173,8 @@ pub(crate) mod testing {
         pub test_failure: Option<TestRecordingError>,
         pub capabilities: Capabilities,
         pub checks: &'static [RecorderCheck],
+        /// The name of the game last followed.
+        pub following: Option<&'static str>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -184,6 +192,7 @@ pub(crate) mod testing {
                 test_failure: None,
                 capabilities: Capabilities::default(),
                 checks: &[],
+                following: None,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -214,6 +223,10 @@ pub(crate) mod testing {
 
         fn setup_checks(&self) -> &'static [RecorderCheck] {
             self.checks
+        }
+
+        fn follow(&mut self, game: &GameIdentity) {
+            self.following = Some(game.name);
         }
 
         fn set_recordings_folder(&mut self, folder: &Path) {

@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::overlay::Overlay;
 use recorder_core::platform::ProcessWindow;
 use recorder_core::recorder::{Recorder, RecorderCheck};
@@ -95,23 +95,16 @@ pub fn export_bindings() {
         .expect("failed to export the TypeScript bindings");
 }
 
-/// The game's window.
-fn game_window() -> ProcessWindow {
-    ProcessWindow {
-        process: DEADLOCK.process,
-    }
-}
-
 /// The recorder this app records with. This is the one place that decides
 /// it; the engine and the setup checklist work with whatever it returns.
 fn recorder() -> impl Recorder + Send {
-    ShadowPlayRecorder::new(Overlay::default(), game_window())
+    ShadowPlayRecorder::new(Overlay::default(), ProcessWindow::default())
 }
 
 /// Steps the engine once a second for the life of the app, and handles
 /// requests between steps.
 fn run_engine(app: AppHandle, recorder: impl Recorder, requests: Receiver<EngineRequest>) {
-    let mut engine = Engine::new(&DEADLOCK, recorder, game_window(), SystemHost);
+    let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     let started = Instant::now();
     loop {
         let state = app.state::<AppState>();
@@ -204,7 +197,7 @@ pub fn run() {
                 })
                 .unwrap_or_default();
             let (request_sender, request_receiver) = mpsc::channel();
-            let status = Status::idle(&DEADLOCK);
+            let status = Status::idle(KNOWN_GAMES);
             tray::install(app.handle(), &status)?;
             let recorder = recorder();
             app.manage(AppState {
