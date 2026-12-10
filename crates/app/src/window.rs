@@ -4,8 +4,10 @@ use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, Window, div};
+use recorder_core::activity::Recent;
 use recorder_core::engine::Status;
 
+use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 
@@ -35,11 +37,21 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
-    pub fn new(status: Entity<Status>, checklist: Entity<Checklist>, cx: &mut App) -> Entity<Self> {
+    pub fn new(
+        status: Entity<Status>,
+        checklist: Entity<Checklist>,
+        activity: Entity<Recent>,
+        report: Entity<Report>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         // Every page, in the order of the tabs. A new page is one line here.
         let pages = vec![
             Page::new(status::PAGE, cx.new(|cx| StatusPage::new(status, cx))),
             Page::new(setup::PAGE, cx.new(|cx| SetupPage::new(checklist, cx))),
+            Page::new(
+                activity::PAGE,
+                cx.new(|cx| ActivityPage::new(activity, report, cx)),
+            ),
         ];
         cx.new(|_| Self { pages, shown: 0 })
     }
