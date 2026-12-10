@@ -73,7 +73,7 @@ impl Default for PlayerOptions {
 
 /// Which way [`Player::step`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
+pub enum Direction {
     /// To the picture before the one on show.
     Back,
     /// To the picture after it.
@@ -292,7 +292,7 @@ impl Player {
     /// picture a step back does nothing, as does a step forward at the
     /// last. The picture is the next one
     /// [`take_picture`](Self::take_picture) returns.
-    pub fn step(&self, step: Step) {
+    pub fn step(&self, direction: Direction) {
         let now = Instant::now();
         let mut state = self.shared.settled(now);
         state.clock.hold(now);
@@ -302,8 +302,8 @@ impl Player {
         let owed = state.first_due;
         let position = state.clock.position(now);
         let frame = self.shared.frame_time;
-        match step {
-            Step::Forward => {
+        match direction {
+            Direction::Forward => {
                 if owed {
                     if state.pictures.len() < 2 {
                         // The owed picture is still being decoded, so the
@@ -326,7 +326,7 @@ impl Player {
                     }
                 }
             }
-            Step::Back => {
+            Direction::Back => {
                 // A time in the middle of the picture wanted, so that a
                 // rounded time stamp cannot give its neighbour.
                 let to = match state.pictures.front().filter(|_| owed) {

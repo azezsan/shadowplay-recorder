@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
-use recorder_media::{Picture, Player, PlayerOptions, SoundFormat, Step};
+use recorder_media::{Picture, Player, PlayerOptions, SoundFormat, Direction};
 
 const FORMAT: SoundFormat = SoundFormat {
     sample_rate: 48_000,
@@ -357,7 +357,7 @@ fn a_step_moves_exactly_one_picture_and_pauses() {
 
         // Forwards, one at a time.
         for steps in 1..=3 {
-            player.step(Step::Forward);
+            player.step(Direction::Forward);
             assert!(!player.is_playing(), "{codec:?}");
             let picture = next_picture(&player);
             assert_eq!(number(&picture), playing + steps, "{codec:?}");
@@ -365,13 +365,13 @@ fn a_step_moves_exactly_one_picture_and_pauses() {
         }
         // And back past where it was paused.
         for steps in 1..=5 {
-            player.step(Step::Back);
+            player.step(Direction::Back);
             let picture = next_picture(&player);
             assert_eq!(number(&picture), playing + 3 - steps, "{codec:?}");
             assert!(!player.is_playing(), "{codec:?}");
         }
         // Forwards again from a picture a step back gave.
-        player.step(Step::Forward);
+        player.step(Direction::Forward);
         assert_eq!(number(&next_picture(&player)), playing - 1, "{codec:?}");
     }
 }
@@ -382,14 +382,14 @@ fn steps_taken_faster_than_pictures_are_shown_each_count() {
     next_picture(&player);
     until("decoded ahead", || player.readout().pictures_waiting >= 4);
 
-    player.step(Step::Forward);
-    player.step(Step::Forward);
-    player.step(Step::Forward);
+    player.step(Direction::Forward);
+    player.step(Direction::Forward);
+    player.step(Direction::Forward);
 
     assert_eq!(number(&next_picture(&player)), 3);
 
-    player.step(Step::Back);
-    player.step(Step::Back);
+    player.step(Direction::Back);
+    player.step(Direction::Back);
 
     assert_eq!(number(&next_picture(&player)), 1);
 }
@@ -399,18 +399,18 @@ fn a_step_stops_at_the_first_and_the_last_picture() {
     let (player, _file) = player(TestCodec::H264, Some(FORMAT));
     next_picture(&player);
 
-    player.step(Step::Back);
+    player.step(Direction::Back);
     assert!(!player.picture_due());
 
     player.seek(player.facts().length);
     let last = next_picture(&player);
     assert_eq!(number(&last), 59);
     until("decoded to the end", || player.decoded_to_the_end());
-    player.step(Step::Forward);
+    player.step(Direction::Forward);
     std::thread::sleep(Duration::from_millis(50));
     assert!(player.take_picture().is_none());
 
-    player.step(Step::Back);
+    player.step(Direction::Back);
     assert_eq!(number(&next_picture(&player)), 58);
 }
 
@@ -419,7 +419,7 @@ fn sound_resumes_in_step_with_the_picture_after_a_step() {
     let (player, _file) = player(TestCodec::H264, Some(FORMAT));
     next_picture(&player);
     until("decoded ahead", || player.readout().pictures_waiting >= 4);
-    player.step(Step::Forward);
+    player.step(Direction::Forward);
     let stepped_to = next_picture(&player).at;
 
     player.play();
