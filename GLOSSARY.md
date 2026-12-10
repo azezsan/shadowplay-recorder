@@ -109,6 +109,25 @@ _Avoid_: Master, main track
 Everything the PC plays, captured in one piece. It stands in as the full mix while an app's sound cannot be captured by itself, and never while a sound row of PC sound is muted.
 _Avoid_: Desktop audio, system sound
 
+**Quality level**:
+One of Light, Balanced, High, Ultra and Custom: a quality value the encoder aims for and a top bitrate it never goes over.
+_Avoid_: Preset, profile
+
+**Top bitrate**:
+The most bits a second a recording may use. A level's top bitrate is scaled by the picture's size, the frame rate and the codec.
+_Avoid_: Max bitrate, cap
+
+**Encoder**:
+The part of the built-in recorder that turns pictures into video: one on a graphics card (NVIDIA's, AMD's, Intel's) or the processor's. Encoders are tried in that order. It is not a word for the recorder.
+_Avoid_: Codec (that is H.264, HEVC or AV1, the kind of video an encoder writes)
+
+**Attempt**:
+One way to make a recording: an encoder with a picture size, a frame rate, a quality value and a top bitrate. A start lists its attempts in order and uses the first that starts.
+
+**Left out**:
+Said of an encoder that failed and is not tried for a while: 30 minutes, doubling to a day, and a week once it failed in two runs of the app.
+_Avoid_: Blacklisted, disabled, banned
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer
@@ -229,8 +248,24 @@ _Avoid_: Audio stream, channel
 The time of the sound being heard right now. It decides which picture is on screen: the picture follows the sound, never the other way round.
 _Avoid_: Audio clock, master clock
 
+**Player**:
+The view that plays one video over the whole window, opened from a card of the library and closed back to it.
+_Avoid_: Viewer, lightbox, player page
+
+**Floating bar**:
+The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+_Avoid_: Toolbar, control strip
+
+**Speed**:
+How many times as fast as it was recorded a video plays. 1 is as recorded.
+_Avoid_: Rate, tempo
+
+**Loudness**:
+The player's volume and mute together, remembered between videos and between runs.
+_Avoid_: Volume settings, audio level
+
 **Readout**:
-The player's own figures, off unless switched on: pictures shown, pictures dropped, processor and memory use.
+The player's own figures, off unless switched on with the I key: pictures shown, pictures dropped, processor and memory use.
 _Avoid_: Stats, debug overlay, HUD
 
 ### Posting

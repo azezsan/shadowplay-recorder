@@ -14,8 +14,10 @@
 //!   `THUMBNAILS_HELD` of them. They are kept by the item's key, so a
 //!   rescan that finds a file unchanged keeps its thumbnail.
 //!
-//! Clicking a video's card plays it on the player page. A screenshot opens
-//! in the system's own viewer until the app has one.
+//! Clicking a video's card plays it in the player, over the page; the
+//! player's previous and next are the video's neighbours among the cards
+//! shown. A screenshot opens in the system's own viewer until the app has
+//! one.
 //!
 //! A match recording's card says which match it is of, and its right-click
 //! menu copies that match id. The search box narrows the cards as the user
@@ -52,7 +54,7 @@ use recorder_core::library::{
 };
 
 use crate::library::{LibraryFiles, Made, thumbnail};
-use crate::pages::player;
+use crate::player::{self, ItemRequest, PlayerEvent};
 use crate::settings::SettingsStore;
 use crate::window::SIDEBAR_WIDTH;
 
@@ -302,6 +304,27 @@ impl LibraryPage {
         .detach();
     }
 
+    /// Does what was asked in the player about the item it plays.
+    pub fn asked_in_the_player(&mut self, event: &PlayerEvent, cx: &mut Context<Self>) {
+        let shown = self.listing.shown();
+        let items = self.listing.items();
+        let playing = shown
+            .iter()
+            .position(|place| items[*place].path == event.path);
+        // The nearest video on that side among the cards shown. A
+        // screenshot is passed over: the player plays videos.
+        let is_video = |place: &&usize| items[**place].kind.is_video();
+        let neighbour = match (event.request, playing) {
+            (ItemRequest::Previous, Some(at)) => shown[..at].iter().rev().find(is_video),
+            (ItemRequest::Next, Some(at)) => shown[at + 1..].iter().find(is_video),
+            // Edit, share, recycle and keep are not built yet.
+            _ => None,
+        };
+        if let Some(place) = neighbour.copied() {
+            self.open(place, cx);
+        }
+    }
+
     fn show(&mut self, show: Show, cx: &mut Context<Self>) {
         self.listing.show(show);
         self.layout.current = false;
@@ -339,7 +362,14 @@ impl LibraryPage {
             return;
         };
         if item.kind.is_video() {
-            player::play(item.path.clone(), cx);
+            let video = player::Video {
+                path: item.path.clone(),
+                title: item.title.clone(),
+                made: item.modified,
+                size: item.size,
+                match_id: item.match_id.clone(),
+            };
+            player::play(video, cx);
         } else {
             cx.open_with_system(&item.path);
         }
@@ -1186,10 +1216,38 @@ mod tests {
         click(card_id(0), cx);
 
         until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
-        assert_eq!(
-            shown(player::FACTS, cx),
-            "320 × 240 · 30 fps · H.264 · AAC · 0:02"
-        );
+        assert_eq!(shown(player::TITLE, cx), "a");
+        assert_eq!(shown(player::TIME, cx), "0:00 / 0:02");
+    }
+
+    #[gpui_kit::test]
+    fn page_down_and_page_up_in_the_player_play_the_videos_beside_it(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/newest.mp4", HOUR);
+        f.put_screenshot("Deadlock/shot.png", 2 * HOUR);
+        f.put_video("Deadlock/middle.mp4", 3 * HOUR);
+        f.put_video("Deadlock/oldest.mp4", 4 * HOUR);
+        f.start(cx);
+        let press = |key: &str, cx: &mut TestAppContext| {
+            let window = cx.windows()[0];
+            cx.update_window(window, |_, window, cx| window.press(key, cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        click(card_id(2), cx);
+        assert_eq!(shown(player::TITLE, cx), "middle");
+
+        press("pagedown", cx);
+        assert_eq!(shown(player::TITLE, cx), "oldest");
+        // Nothing comes after the last one.
+        press("pagedown", cx);
+        assert_eq!(shown(player::TITLE, cx), "oldest");
+
+        // Back up the list, passing over the screenshot.
+        press("pageup", cx);
+        press("pageup", cx);
+        assert_eq!(shown(player::TITLE, cx), "newest");
+        until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
     }
 
     #[gpui_kit::test]
@@ -1392,11 +1450,13 @@ mod tests {
         until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
         assert_eq!(shown(player::MATCH, cx), "Match 81038409");
 
-        open_page(PAGE, cx);
-        click(card_id(1), cx);
+        // The next video is of no match.
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| window.press("pagedown", cx))
+            .unwrap();
+        cx.run_until_parked();
 
-        until("showed the other video", cx, |cx| {
-            shown(player::FACTS, cx).ends_with("0:02") && !is_shown(player::MATCH, cx)
-        });
+        assert_eq!(shown(player::TITLE, cx), "first run");
+        assert!(!is_shown(player::MATCH, cx));
     }
 }

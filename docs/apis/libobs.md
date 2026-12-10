@@ -43,15 +43,16 @@ All **read**, unless marked.
 - **The log** arrives through an `ObsLogger`. The default one prints to standard output, which is the recorder process's event pipe, so the recorder sets its own.
 - **The crash handler** with `default-features = false` prints to standard error. The default feature shows a dialog, which a background process must not.
 - **Sources**: `MonitorCaptureSourceBuilder` (from `libobs-simple`) for the screen, with `set_monitor` and `add_to_scene`. Any other source by OBS's id: `ObsContext::source_type(id)`, `default_settings_mut()`, `create_source`, then `ObsSceneRef::add`. A sound source is heard only while it is in the scene.
-- **OBS's ids** the recorder uses: the sound sources and filters under Sound below; `mp4_output`; the H.264 encoders `obs_nvenc_h264_tex`, `h264_texture_amf`, `obs_qsv11_v2` and `obs_x264`.
-- **Encoders are discovered, not assumed.** `ObsContext::capabilities()` lists what the loaded modules registered. A module registers its encoder only when its test program says the card can do it, so the list is the PC's cards. The bindings sort hardware first and then by name, which would put AMD before NVIDIA; `encoder::in_order` sorts them the spec's way.
-- **Encoder settings** are set through `EncoderTypeInfo::settings_schema_for`, which knows the encoder's own setting names and refuses a value it does not list. The recorder logs each setting it applied, each one the encoder does not have and each one it refused. The names it sets are `rate_control`, `bitrate`, and for NVIDIA `preset` (`p5`), `multipass` (`disabled`) and `lookahead` (`false`). **The NVIDIA names are from OBS 32's source and have not met a real card**: read the recorder's log on the first real recording.
-- **A failed start is reported at once.** `ObsOutputTrait::start` returns OBS's last error when the output or its encoder would not begin, which is what lets the recorder try the next encoder.
+- **OBS's ids** the recorder uses: the sound sources and filters under Sound below; `mp4_output`; and the video encoders in the table under "Video encoders" below.
+- **Encoders are discovered, not assumed.** `ObsContext::capabilities()` lists what the loaded modules registered. A module registers its encoder only when its test program says the card can do it, so the list is the PC's cards. `select_video_encoder().matches()` leaves out the encoders OBS marks internal or deprecated, which are each maker's fallbacks and old versions. The bindings sort by name; the app sorts and chooses (`recorder_core::encoders`).
+- **Encoder settings** are set through `EncoderTypeInfo::settings_schema_for`, which knows the encoder's own setting names and refuses a value it does not list. The recorder logs each setting it applied, each one the encoder does not have and each one it refused. The names and values are under "Video encoders" below.
+- **The picture's size and frame rate** are OBS's, not the encoder's: `ObsVideoInfoBuilder` with `output_width`, `output_height` and `fps_num`, applied with `ObsContext::reset_video`, which refuses while an output is active. The recorder resets only when an attempt's size or rate differs from the last, always before starting. The scene stays at the screen's size (`base_width`, `base_height`); OBS scales it down (Lanczos, the bindings' default).
+- **A failed start is reported at once.** `ObsOutputTrait::start` returns OBS's last error when the output or its encoder would not begin, which is what lets the recorder try the next attempt.
 - **Encoded pictures are counted.** `ObsOutputStatisticsExt::status_snapshot` gives `total_output_frames`, which is libobs's `obs_output_get_total_frames`: the video packets the output took from its encoder. The recorder process reports it when asked (`Command::Progress`), and the app counts a recording as started only once it is above zero, and as stalled when it stops growing for 10 s. **Not run against a real output yet.** If the count stays at zero on a recording that plays back, no recording will ever count as started: the activity then says "the engine started but encoded no picture for 10 s" at every start. `Engine::frames` returning `None` makes the app take the engine at its word instead.
-- **The encoders found are told at the start.** The `ready` event lists the H.264 encoders in the order a recording tries them. An empty list is what the setup checklist calls "found no video encoder".
+- **The encoders found are told at the start.** The `ready` event lists the video encoders OBS has, of every codec. The app keeps the ones it uses; none of those is what the setup checklist calls "found no video encoder".
 - **`stop_with_timeout`** waits for OBS's stop and deactivate signals, so the file is complete when it returns.
 - **A recording is paused in place.** `ObsOutputTrait::pause` and `unpause` call `obs_output_pause` and wait for OBS's `pause` or `unpause` signal. While paused the output takes no pictures and no sound, and the file goes on from the same point afterwards, so it stays one file. `total_output_frames` stops growing meanwhile, which the app does not take for a stall. **Not run against a real output yet**: OBS refuses to pause an output whose encoders it shares with a stream, which the recorder never does.
-- **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path`.
+- **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path` and the encoder's settings.
 - **A rebuild makes new outputs and encoders.** Because outputs are never released, `Engine::rebuild` forgets the ones it has, numbers the names of the next ones (`file with obs_x264 #1`) and calls `ObsContext::reset_video`, which is `obs_reset_video` and refuses while an output is active. The old ones stay in the context, unused, until the process ends. **Not run against real OBS.**
 - **A lost graphics device is read from OBS's log.** OBS's Direct3D 11 code rebuilds its device itself when Windows reports it removed or reset, and logs `Device Remove/Reset!  Rebuilding all assets...` at warning level first (`gs_device::RebuildDevice` in `libobs-d3d11/d3d11-rebuild.cpp`, read at tag 32.1.0). The recorder's logger looks for `Device Remove/Reset` and the recorder process then says `device_lost`. The bindings have no call for it: `gs_register_loss_callbacks` is in the raw bindings only and must run inside OBS's graphics thread.
 - **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
@@ -121,6 +122,34 @@ Record a match with Discord in a call and a browser playing, then open the file 
 8. **A Bluetooth headset as the default microphone**, with another microphone plugged in: the activity names the other microphone's device id in `capturing Microphone`, and the headset's sound does not drop to phone quality when a recording starts. With the headset as the only microphone it is used.
 9. **An added app** gets its own row and track, and its sound leaves Other sounds. **An added device** is recorded.
 
+## Video encoders
+
+Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-amf.cpp`, `plugins/obs-qsv11`, `plugins/obs-x264`) on 2026-12-10. **None of it has met a real card.** `crates/recorder/src/encoder.rs` holds the names; `recorder_core::encoders` tells an encoder's card and codec from its id.
+
+| Card      | H.264                | HEVC                 | AV1                 |
+| --------- | -------------------- | -------------------- | ------------------- |
+| NVIDIA    | `obs_nvenc_h264_tex` | `obs_nvenc_hevc_tex` | `obs_nvenc_av1_tex` |
+| AMD       | `h264_texture_amf`   | `h265_texture_amf`   | `av1_texture_amf`   |
+| Intel     | `obs_qsv11_v2`       | `obs_qsv11_hevc`     | `obs_qsv11_av1`     |
+| Processor | `obs_x264`           | not used             | not used            |
+
+- **Not used**: each maker's fallback that takes frames from memory (`obs_nvenc_*_soft`, `*_fallback_amf`, `obs_qsv11_*soft*`), which OBS marks internal, the old `obs_qsv11`, and OBS's processor encoders for AV1 (`ffmpeg_svt_av1`, `ffmpeg_aom_av1`).
+- **Every encoder is asked for a quality under a top bitrate**, in its maker's way:
+
+| Card      | `rate_control` | The quality's name | The top bitrate's name                   | B-frames  |
+| --------- | -------------- | ------------------ | ---------------------------------------- | --------- |
+| NVIDIA    | `CQVBR`        | `target_quality`   | `max_bitrate`                            | `bf`      |
+| AMD       | `QVBR`         | `cqp`              | none: OBS sets no peak in this mode      | `bf`      |
+| Intel     | `ICQ`          | `icq_quality`      | none: the mode has none                  | `bframes` |
+| Processor | `VBR`          | `crf`              | `bitrate` (x264's "VBR" is a capped CRF) | `bf`      |
+
+- **`bitrate` is set on all four** to the top bitrate. NVIDIA ignores it under `CQVBR` (OBS sets the average to 0), and AMD and Intel ignore it in their quality modes. It is what an encoder falls back on if it refuses the rate control.
+- **NVIDIA**: `preset` = `p5`, `multipass` = `disabled`, `lookahead` = `false`. OBS turns look-ahead on when the setting says so **or the preset's own configuration has it**, which is the case for `p6` and `p7`; so those two are never used. OBS's default for `lookahead` is whatever the card supports, so it is always set.
+- **AMD**: `pre_analysis` = `false`. `cqp` is passed to AMF as the QVBR quality level; for AV1 OBS divides it by 4. **Which way AMF's quality level runs was not confirmed**: the app sends the same number as to the others, where lower is sharper.
+- **Intel**: OBS stores bitrates as 16-bit numbers of kilobits, so the recorder never sends more than 65,000. `ICQ` is not offered before Haswell; the schema then refuses it and the encoder stays on its default (`CBR` at `bitrate`). In `CBR` and `VBR` OBS's default latency (`normal`) turns Intel's look-ahead on; `ICQ` does not.
+- **B-frames**: an encoder without the setting (AMD's AV1) gets it reported in the log as a name it does not have, and both of its attempts are then the same.
+- **Two quality scales.** OBS lets NVIDIA's `target_quality` and the `cqp` settings run from 1 to 63 for AV1 and 1 to 51 for H.264 and HEVC; Intel's `icq_quality` and x264's `crf` stop at 51 for every codec. The levels' quality values (22 to 34) and Custom's (12 to 45) are on AV1's scale, as the reference's table is for AV1. For an encoder that counts to 51 the recorder sends the value × 51 ÷ 63, rounded: Balanced's 30 is 24 for H.264. **This conversion is the project's own reading**, not something the reference states; a recorded match shows whether it lands where the comparison did.
+
 ## What a first run must show
 
 CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
@@ -139,7 +168,9 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - Whether a paused and resumed recording plays back without a jump in its sound, and what length the file states.
 - How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.
 - Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
-- Whether the NVIDIA setting names are right, and what AMD's and Intel's encoders need for a single pass with no look-ahead. They get the bitrate alone.
+- Whether the setting names and values under "Video encoders" are accepted by real encoders. The recorder's log says for each: `<encoder>: <name> = <value>` when taken, `has no setting` or `refused` when not.
+- What a quality level averages in real play. The top bitrate is a ceiling; the comparison's 16 Mbps at 1080p60 should fall under Balanced's 24 Mbps, and only a recorded match can say where.
+- Whether `reset_video` to a smaller output size or another frame rate between recordings works with the scene and the encoders already made.
 - How long OBS takes to come up on a real PC. The app waits 30 s.
 - Whether the game capture attaches to a real game from the recorder process, and how long that takes. A try is 7 s.
 - Whether a look gets a frame. If three in a row get none the recorder stops looking and says so in its log; a black picture then goes unnoticed.

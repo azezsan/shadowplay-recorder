@@ -148,6 +148,24 @@ pub fn shadowplay_instant_replay_is_on() -> bool {
     imp::shadowplay_instant_replay_is_on()
 }
 
+/// The main screen: its size in real pixels and its refresh rate. `None`
+/// when Windows does not say.
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    imp::main_screen()
+}
+
+/// The graphics drivers installed and their versions, as one text. It
+/// changes when a driver is updated. Empty when it cannot be read.
+pub fn graphics_drivers() -> String {
+    imp::graphics_drivers()
+}
+
+/// When the PC was started, in seconds since 1970. Two readings can differ
+/// by a second or two.
+pub fn pc_started() -> u64 {
+    imp::pc_started()
+}
+
 /// The command Windows runs under `name` when this user logs in. `None` when
 /// there is none, or Task Manager's startup list has it switched off.
 pub fn login_command(name: &str) -> io::Result<Option<String>> {

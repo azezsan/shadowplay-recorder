@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
 use recorder_core::engine::Status;
-use recorder_core::settings::{Draft, Field, Refusal, RetentionRule, Settings};
+use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
 
 use crate::pages::sound::SoundPage;
 use crate::settings::{SaveError, SettingsStore};
@@ -137,6 +137,9 @@ impl SettingsPage {
 
             // The sound section saves its own changes at once.
             sound: self.store.read(cx).saved.sound.clone(),
+
+            // The Quality page's to change; this page saves it as it is.
+            quality: QualityDraft::of(&self.store.read(cx).saved.quality),
         }
     }
 
@@ -600,6 +603,7 @@ mod tests {
                 engine: Some(requests),
                 disk_total: |_| Some(1000 * GIB),
                 start_with_windows: windows.clone(),
+                screen: || None,
             };
             cx.update(|cx| {
                 gpui_kit::init(cx);
