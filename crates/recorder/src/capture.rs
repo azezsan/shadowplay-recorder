@@ -4,8 +4,10 @@
 //!
 //! The engine is set up once, when the process starts: the main screen, the
 //! PC's sound and the default microphone in one scene. Each recording
-//! writes that scene into a file with the first video encoder that starts,
-//! in the order `encoder` gives.
+//! writes that scene into a file in the first of the ways the app planned
+//! that starts (`recorder_core::encoders::plan`): each way names an
+//! encoder, a picture size, a frame rate and what `encoder::settings` turns
+//! into the encoder's own settings.
 //!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
@@ -29,7 +31,9 @@ use libobs_wrapper::scenes::ObsSceneRef;
 use libobs_wrapper::settings::PropertyValue;
 use libobs_wrapper::sources::ObsSourceBuilder;
 use libobs_wrapper::utils::{ObsError, ObsPath, StartupInfo};
-use recorder_core::recorder_process::protocol::{EngineKind, VideoSettings};
+use recorder_core::recorder_process::protocol::{Attempt, EngineKind, VideoSettings};
+
+use recorder_core::encoders::{in_order, is_hardware};
 
 use crate::encoder::{self, Value};
 use crate::{Engine, Started};
@@ -43,12 +47,18 @@ const MICROPHONE: &str = "wasapi_input_capture";
 const DEFAULT_DEVICE: &str = "default";
 /// The sound's bitrate, in kilobits a second.
 const SOUND_KBPS: i64 = 192;
+/// The frame rate OBS runs at until the first recording says its own.
+const STARTING_FRAMES_PER_SECOND: u32 = 60;
 /// How long a stopping recording may take to finish its file.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
 
 pub struct Obs {
     context: ObsContext,
-    frames_per_second: u32,
+    /// The main screen's size, which the scene is drawn at.
+    screen: (u32, u32),
+    /// The size and frame rate OBS is set to encode: (width, height, frames
+    /// a second).
+    picture: (u32, u32, u32),
     /// The scene and what is in it. Held so they live as long as the engine.
     _scene: Vec<Box<dyn Any>>,
     /// One per video encoder tried so far. OBS keeps an output for as long
@@ -56,6 +66,8 @@ pub struct Obs {
     pipelines: Vec<Pipeline>,
     /// The index in `pipelines` of the one recording now.
     recording: Option<usize>,
+    /// The encoders the last start tried in vain, each with its reason.
+    failures: Vec<(String, String)>,
 }
 
 /// A video encoder wired to a file writer.
@@ -63,10 +75,6 @@ struct Pipeline {
     kind: EncoderTypeInfo,
     encoder: std::sync::Arc<ObsVideoEncoder>,
     output: ObsOutputRef,
-    /// Set when it would not start. It is left out until the process is
-    /// started again, so one bad encoder costs one attempt, not one a
-    /// recording.
-    failed: bool,
 }
 
 /// OBS's own log, onto the process's log.
@@ -88,7 +96,10 @@ impl Obs {
     /// Starts OBS's engine from the OBS runtime beside the exe and builds
     /// the scene every recording is of.
     pub fn start_engine() -> Result<Self, String> {
-        let video = VideoSettings::default();
+        // The builder starts from the main screen's size in real pixels.
+        let native = ObsVideoInfoBuilder::new().build();
+        let size = (native.get_base_width(), native.get_base_height());
+        let picture = (size.0, size.1, STARTING_FRAMES_PER_SECOND);
         let settings_folder = std::env::temp_dir().join("recorder-process-obs");
         let startup = StartupInfo::new()
             .set_logger(Box::new(EngineLog))
@@ -99,7 +110,7 @@ impl Obs {
                 0,
                 false,
             ))
-            .set_video_info(video_info(video.frames_per_second));
+            .set_video_info(video_info(picture));
         let mut context = startup.start().map_err(explain("OBS did not start"))?;
 
         let mut scene = context
@@ -118,10 +129,12 @@ impl Obs {
 
         Ok(Self {
             context,
-            frames_per_second: video.frames_per_second,
+            screen: size,
+            picture,
             _scene: held,
             pipelines: Vec::new(),
             recording: None,
+            failures: Vec::new(),
         })
     }
 
@@ -165,17 +178,16 @@ impl Obs {
             kind: kind.clone(),
             encoder,
             output,
-            failed: false,
         });
         Ok(self.pipelines.len() - 1)
     }
 
     /// Points the pipeline at `file`, sets its encoder up and starts it.
-    fn start_with(&self, index: usize, file: &Path, video: VideoSettings) -> Result<(), ObsError> {
+    fn start_with(&self, index: usize, file: &Path, attempt: &Attempt) -> Result<(), ObsError> {
         let pipeline = &self.pipelines[index];
         let mut settings = pipeline.kind.default_settings_mut()?;
         let schema = pipeline.kind.settings_schema_for(&settings)?;
-        for (name, value) in encoder::settings(pipeline.kind.id(), video) {
+        for (name, value) in encoder::settings(attempt) {
             let value = match value {
                 Value::Text(text) => PropertyValue::String(text.into()),
                 Value::Number(number) => PropertyValue::Integer(number),
@@ -198,6 +210,31 @@ impl Obs {
         pipeline.output.update_settings(target)?;
         pipeline.output.start()
     }
+
+    /// Makes one attempt at recording into `file`: sets the picture's size
+    /// and frame rate, then starts the attempt's encoder.
+    fn attempt(
+        &mut self,
+        attempt: &Attempt,
+        found: &[&EncoderTypeInfo],
+        capabilities: &ObsCapabilities,
+        file: &Path,
+    ) -> Result<usize, ObsError> {
+        let kind = found
+            .iter()
+            .find(|kind| kind.id() == attempt.encoder)
+            .ok_or_else(|| ObsError::InvalidOperation("OBS has no such encoder".into()))?;
+        let (width, height) = encoder::output_size(self.screen.0, self.screen.1, attempt);
+        let picture = (width, height, attempt.frames_per_second);
+        if picture != self.picture {
+            self.context.reset_video(video_info(picture))?;
+            self.picture = picture;
+            log::info!("recording at {width}×{height}, {} frames a second", picture.2);
+        }
+        let index = self.pipeline(kind, capabilities)?;
+        self.start_with(index, file, attempt)?;
+        Ok(index)
+    }
 }
 
 impl Engine for Obs {
@@ -211,55 +248,61 @@ impl Engine for Obs {
             .unwrap_or_else(|e| format!("unknown ({e})"))
     }
 
-    fn start(&mut self, file: &Path, video: VideoSettings) -> Result<Started, String> {
-        if video.frames_per_second != self.frames_per_second {
-            self.context
-                .reset_video(video_info(video.frames_per_second))
-                .map_err(explain("could not change the frame rate"))?;
-            self.frames_per_second = video.frames_per_second;
-        }
+    fn start(&mut self, file: &Path, video: &VideoSettings) -> Result<Started, String> {
         let capabilities = self
             .context
             .capabilities()
             .map_err(explain("could not list the encoders"))?;
-        let found = capabilities.select_video_encoder().codec("h264").matches();
-        let order = encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect());
-        log::info!("H.264 encoders, in the order tried: {order:?}");
+        let found = capabilities.select_video_encoder().matches();
+        let attempts = if video.attempts.is_empty() {
+            let ids: Vec<String> = found.iter().map(|kind| kind.id().to_string()).collect();
+            encoder::default_plan(self.screen.0, self.screen.1, &ids)
+        } else {
+            video.attempts.clone()
+        };
 
-        let mut failures = Vec::new();
-        for id in order {
-            let Some(kind) = found.iter().find(|kind| kind.id() == id) else {
-                continue;
-            };
-            let attempt = self.pipeline(kind, &capabilities).and_then(|index| {
-                if self.pipelines[index].failed {
-                    return Err(ObsError::InvalidOperation(
-                        "left out after failing earlier".into(),
-                    ));
-                }
-                self.start_with(index, file, video).inspect_err(|_| {
-                    self.pipelines[index].failed = true;
-                })?;
-                Ok(index)
-            });
-            match attempt {
+        let mut outcomes = Vec::new();
+        let mut started = None;
+        for attempt in &attempts {
+            match self.attempt(attempt, &found, &capabilities, file) {
                 Ok(index) => {
-                    self.recording = Some(index);
-                    return Ok(Started {
-                        hardware: encoder::is_hardware(&id),
-                        encoder: id,
-                    });
+                    outcomes.push(Ok(()));
+                    started = Some((index, attempt));
+                    break;
                 }
                 Err(e) => {
-                    log::warn!("{id} did not start: {e}");
-                    failures.push(format!("{id}: {e}"));
+                    log::warn!(
+                        "{} with {} B-frames did not start: {e}",
+                        attempt.encoder,
+                        attempt.b_frames
+                    );
+                    outcomes.push(Err(e.to_string()));
                 }
             }
         }
-        Err(match failures.is_empty() {
-            true => "OBS found no H.264 encoder".into(),
-            false => format!("no encoder started ({})", failures.join("; ")),
-        })
+        self.failures = encoder::failed_encoders(&attempts, &outcomes);
+        match started {
+            Some((index, attempt)) => {
+                self.recording = Some(index);
+                Ok(Started {
+                    hardware: is_hardware(&attempt.encoder),
+                    encoder: attempt.encoder.clone(),
+                })
+            }
+            None if attempts.is_empty() => Err("OBS found no video encoder the app uses".into()),
+            None => Err(format!(
+                "no encoder started ({})",
+                self.failures
+                    .iter()
+                    .map(|(encoder, reason)| format!("{encoder}: {reason}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )),
+        }
+    }
+
+    fn failed_encoders(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.failures)
     }
 
     fn stop(&mut self) -> Result<(), String> {
@@ -280,8 +323,9 @@ impl Engine for Obs {
                 return Vec::new();
             }
         };
-        let found = capabilities.select_video_encoder().codec("h264").matches();
-        encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect())
+        let found = capabilities.select_video_encoder().matches();
+        let ids: Vec<String> = found.iter().map(|kind| kind.id().to_string()).collect();
+        in_order(&ids)
     }
 
     fn frames(&mut self) -> Option<u64> {
@@ -294,12 +338,17 @@ impl Engine for Obs {
     }
 }
 
-/// The main screen at its own size, `frames_per_second` times a second.
-fn video_info(frames_per_second: u32) -> libobs_wrapper::data::video::ObsVideoInfo {
+/// The main screen drawn at its own size and encoded at `width`×`height`,
+/// `frames_per_second` times a second.
+fn video_info(
+    (width, height, frames_per_second): (u32, u32, u32),
+) -> libobs_wrapper::data::video::ObsVideoInfo {
     // The builder starts from the main screen's size in real pixels.
     ObsVideoInfoBuilder::new()
         .fps_num(frames_per_second)
         .fps_den(1)
+        .output_width(width)
+        .output_height(height)
         .build()
 }
 

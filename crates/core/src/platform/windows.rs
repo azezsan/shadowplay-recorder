@@ -512,16 +512,17 @@ pub fn main_screen() -> Option<crate::quality::Screen> {
     // SAFETY: `mode` is a DEVMODEW with its size set, as the API requires.
     // No device name asks for the main screen.
     let read = unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
-    (read.as_bool() && mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0).then(|| {
-        crate::quality::Screen {
-            width: mode.dmPelsWidth,
-            height: mode.dmPelsHeight,
-            // Windows gives 0 or 1 for "the screen's own rate".
-            refresh: match mode.dmDisplayFrequency {
-                0 | 1 => crate::quality::Screen::ASSUMED.refresh,
-                rate => rate,
-            },
-        }
+    if !read.as_bool() || mode.dmPelsWidth == 0 || mode.dmPelsHeight == 0 {
+        return None;
+    }
+    Some(crate::quality::Screen {
+        width: mode.dmPelsWidth,
+        height: mode.dmPelsHeight,
+        // Windows gives 0 or 1 for "the screen's own rate".
+        refresh: match mode.dmDisplayFrequency {
+            0 | 1 => crate::quality::Screen::ASSUMED.refresh,
+            rate => rate,
+        },
     })
 }
 
