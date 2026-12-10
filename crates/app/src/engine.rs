@@ -2,7 +2,7 @@
 //! life of the app and sends each new status to the main thread. It also
 //! checks the setup checklist every few seconds and sends it when it changes.
 
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,6 +24,8 @@ const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 
 /// What the engine thread is asked to do between steps.
 pub enum EngineRequest {
+    /// Take these settings into use before the next step.
+    ApplySettings(Settings),
     /// Stop or save what is in progress, then send [`AppEvent::Quit`].
     Quit,
 }
@@ -39,7 +41,7 @@ pub fn spawn(settings: Settings, events: Sender<AppEvent>) -> mpsc::Sender<Engin
     requests
 }
 
-fn run(settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<EngineRequest>) {
+fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<EngineRequest>) {
     // The one place that decides which recorder this app records with.
     let recorder = ShadowPlayRecorder::new(Overlay::default(), ProcessWindow::default());
     let recorder_checks = recorder.setup_checks();
@@ -68,14 +70,23 @@ fn run(settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<Engine
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
-        match requests.try_recv() {
+        // Wait for the next step, or for a request, whichever is first.
+        match requests.recv_timeout(STEP_INTERVAL) {
+            Ok(EngineRequest::ApplySettings(saved)) => {
+                engine.apply_settings(saved.clone());
+                settings = saved;
+                // Step and check the setup checklist again now, so the
+                // window shows the change's effect without a wait.
+                setup_checked = None;
+            }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
                 let _ = events.send_blocking(AppEvent::Quit);
                 return;
             }
-            Err(_) => {}
+            Err(RecvTimeoutError::Timeout) => {}
+            // Nobody is left to ask for anything; keep stepping.
+            Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
         }
-        thread::sleep(STEP_INTERVAL);
     }
 }

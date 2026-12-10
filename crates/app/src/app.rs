@@ -8,8 +8,6 @@
 //! without a window. Pages observe them. Closing the window removes it, so
 //! nothing is drawn until it is shown again; the app keeps running.
 
-use std::path::PathBuf;
-
 use async_channel::Receiver;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds,
@@ -21,6 +19,7 @@ use recorder_core::setup::Check;
 
 use crate::pages::activity::Report;
 use crate::pages::setup::Checklist;
+use crate::settings::SettingsStore;
 use crate::tray::Tray;
 use crate::update::LiveStatus;
 use crate::window::{self, MainWindow};
@@ -48,7 +47,7 @@ struct Shell {
     checklist: Entity<Checklist>,
     window: WindowSlot,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: Entity<SettingsStore>,
 }
 
 impl Global for Shell {}
@@ -66,12 +65,13 @@ pub fn start(
     status: Status,
     events: Receiver<AppEvent>,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: SettingsStore,
     report: Report,
     hidden: bool,
     cx: &mut App,
 ) {
     let status = cx.new(|_| status);
+    let settings = cx.new(|_| settings);
     let activity = cx.new(|_| Recent::default());
     let report = cx.new(|_| report);
     let checklist = cx.new(|_| None);
@@ -82,7 +82,7 @@ pub fn start(
         checklist,
         window: WindowSlot::Closed,
         tray,
-        recordings_folder,
+        settings,
     });
     cx.on_window_closed(|cx, closed| {
         let shell = cx.global_mut::<Shell>();
@@ -138,7 +138,7 @@ fn handle(event: AppEvent, cx: &mut App) {
                 });
         }
         AppEvent::ShowWindow => show_window(cx),
-        AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
+        AppEvent::OpenRecordingsFolder => match recordings_folder(cx) {
             Some(folder) => cx.open_with_system(&folder),
             None => {
                 log::warn!("no recordings folder is set");
@@ -147,6 +147,11 @@ fn handle(event: AppEvent, cx: &mut App) {
         },
         AppEvent::Quit => cx.quit(),
     }
+}
+
+/// The recordings folder in the saved settings.
+fn recordings_folder(cx: &App) -> Option<std::path::PathBuf> {
+    cx.global::<Shell>().settings.read(cx).recordings_folder()
 }
 
 /// Brings the window to the front, opening it if it is closed.
@@ -165,11 +170,12 @@ pub fn show_window(cx: &mut App) {
 
 fn open_window(cx: &mut App) {
     let shell = cx.global::<Shell>();
-    let (status, checklist, activity, report) = (
+    let (status, checklist, activity, report, settings) = (
         shell.status.clone(),
         shell.checklist.clone(),
         shell.activity.clone(),
         shell.report.clone(),
+        shell.settings.clone(),
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -184,8 +190,8 @@ fn open_window(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    let opening = gpui_kit::open_window(options, cx, |_, cx| {
-        MainWindow::new(status, checklist, activity, report, cx)
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+        MainWindow::new(status, checklist, activity, report, settings, window, cx)
     });
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
@@ -254,7 +260,8 @@ mod tests {
         let report = Report::new(source, folder.map(Path::to_path_buf));
         cx.update(|cx| {
             gpui_kit::init(cx);
-            start(Status::idle(), received, None, None, report, hidden, cx);
+            let settings = SettingsStore::detached(Default::default());
+            start(Status::idle(), received, None, settings, report, hidden, cx);
         });
         cx.run_until_parked();
         events

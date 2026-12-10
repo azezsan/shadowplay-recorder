@@ -34,6 +34,8 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **`App::spawn`** runs a future on the main thread. That is how another thread's messages reach the window: the thread sends into an `async-channel`, and a spawned loop receives.
 - **`App::background_spawn`** runs a future on another thread and returns a task the main thread can await. Saving a report does its file work there.
 - **`App::open_with_system(path)`** opens a folder in the file manager.
+- **`App::prompt_for_paths(PathPromptOptions)`** shows the OS's own folder or file picker and answers on a channel: `None` when it was cancelled. It takes no starting folder and no file-type filter, so the settings page's pickers have neither.
+- **A page scrolls its own content.** The window gives a page the space under the tabs and no scrolling, so a page can keep a part of itself, such as a save button, in view.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
 - **A release build for Windows compiles shaders with `fxc.exe`,** from the Windows SDK. GitHub's Windows runners have it.
@@ -44,7 +46,9 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 
 - `#[gpui_kit::test]` with a `&mut TestAppContext` argument: an app with no graphics card and a fake platform. `cx.run_until_parked()` runs everything that is ready, including spawned loops and pending window opens.
 - `gpui_kit::test::TestWindowExt`: inside `cx.update_window`, `window.render_frame(cx)` draws a frame and `window.find("id")` returns a snapshot of the element with that id.
-- `window.click("id", cx)` clicks an element where it is drawn. A Kit `Button` takes its id from `Button::new`.
+- `window.click("id", cx)`, `window.press("secondary-a", cx)` and `window.input(text, cx)` act as the mouse and keyboard do, with real hit testing: an element scrolled or pushed out of the window cannot be clicked. A Kit `Button` takes its id from `Button::new`.
+- An `Input` given an `.id(...)` reports what it holds as `value()`; a `Switch` and a `Radio` report `checked()`.
+- `cx.simulate_path_prompt_response(|_| Some(vec![path]))` answers the picker `prompt_for_paths` opened, and `cx.opened_path()` is what `open_with_system` was last given.
 - `window.within("id")` narrows `find` and `click` to one element's children. The tabs of a Kit `TabBar` are its children by place, `0usize` onwards, and so are `Label`s given a number as their id.
 - A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
 
