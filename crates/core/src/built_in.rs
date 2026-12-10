@@ -368,8 +368,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Notice::Event(Event::EngineFailed { reason }) => {
                 // The exit that follows is what restarts it.
                 log::warn!("the recorder's engine did not start: {reason}");
-                self.engine_trouble =
-                    Some(format!("The recorder's engine did not start: {reason}"));
+                self.engine_trouble = Some(format!(
+                    "The recorder's engine did not start: {}.",
+                    reason.trim_end_matches('.')
+                ));
             }
             Notice::Exited(code) => {
                 let engine_trouble = self.engine_trouble.take();
@@ -1353,7 +1355,7 @@ mod tests {
 
         assert_eq!(
             f.recorder.readiness(),
-            Readiness::Failed("The recorder's engine did not start: obs.dll is missing".into())
+            Readiness::Failed("The recorder's engine did not start: obs.dll is missing.".into())
         );
     }
 

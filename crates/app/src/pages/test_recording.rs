@@ -1,34 +1,32 @@
-//! The test recording: a button that records the main screen for ten
-//! seconds with the built-in recorder and shows what the file turned out to
-//! be. It is how the owner tries the recorder process on a real PC before
-//! matches are recorded with it.
+//! The test recording: a button under the setup checklist that records
+//! the screen for a few seconds with the app's recorder and shows what the
+//! file turned out to be.
 //!
-//! What records is a [`TestRecorder`] global, which `main` installs. With
-//! none installed the page shows nothing.
+//! What records is a [`TestRecorder`] global, which `main` installs: it
+//! asks the engine thread, so the test uses the same recorder process that
+//! records matches and never runs during one. With none installed nothing
+//! is shown.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Global, SharedString, Window};
-use recorder_core::recorder_process::protocol::VideoSettings;
-use recorder_core::recorder_process::{RecorderProcess, ShortRecording};
+use recorder_core::recorder_process::ShortRecording;
+use recorder_core::test_recording::TestRecordingError;
 
-/// The page's name, shown on its tab.
-pub const PAGE: &str = "Recorder";
+use crate::engine::EngineRequest;
+
 /// The element id of the button.
-pub const RECORD: &str = "record-ten-seconds";
+pub const RECORD: &str = "make-test-recording";
 /// The element id of the line that says how it went.
 pub const RESULT: &str = "test-recording-result";
-/// Shown while the ten seconds run.
-pub const RECORDING: &str = "Recording the screen for ten seconds…";
-
-/// How long the button records.
-const LENGTH: Duration = Duration::from_secs(10);
+/// Shown while the test records.
+pub const RECORDING: &str = "Recording the screen for a few seconds…";
+const CLOSING: &str = "The app is closing.";
 
 /// Makes one test recording and returns what it was, or a sentence saying
 /// why there is none. Called off the main thread; it takes as long as the
@@ -46,21 +44,31 @@ impl TestRecorder {
     }
 }
 
-/// Installs the real test recorder: the recorder process beside the app's
-/// exe, started on the first recording and kept for the next ones.
-pub fn install(cx: &mut App) {
-    let process = Mutex::new(RecorderProcess::beside_current_exe());
+/// Installs the real test recorder: the engine thread, which records with
+/// the app's own recorder between two steps.
+pub fn install(engine: mpsc::Sender<EngineRequest>, cx: &mut App) {
     cx.set_global(TestRecorder::new(move || {
-        let mut process = process.lock().unwrap_or_else(|e| e.into_inner());
-        let process = process
-            .as_mut()
-            .map_err(|e| format!("The app cannot tell where it is installed: {e}"))?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs());
-        let file = std::env::temp_dir().join(format!("test-recording-{stamp}.mp4"));
-        process.record_for(file, VideoSettings::default(), LENGTH)
+        let (answer, answered) = mpsc::channel();
+        engine
+            .send(EngineRequest::TestRecording(answer))
+            .map_err(|_| CLOSING.to_string())?;
+        answered.recv().map_err(|_| CLOSING.to_string())?
     }));
+}
+
+/// Why a test recording was refused or failed, as a sentence.
+pub fn explain(error: &TestRecordingError) -> String {
+    match error {
+        TestRecordingError::Busy { .. } => {
+            "A match is in progress, so the test was not run. Try again once it is over.".into()
+        }
+        TestRecordingError::NoRecordingsFolder => {
+            "No recordings folder is set. Choose one in Settings, then test again.".into()
+        }
+        TestRecordingError::RecorderFailed { detail } => detail.clone(),
+        // ShadowPlay's failures, which this app's recorder never has.
+        other => format!("The test recording failed: {other:?}"),
+    }
 }
 
 enum State {
@@ -153,10 +161,9 @@ impl Render for TestRecordingPage {
         };
         v_flex()
             .gap_2()
-            .p_6()
             .child(
                 Button::new(RECORD)
-                    .label("Record ten seconds")
+                    .label("Make a test recording")
                     .outline()
                     .loading(recording)
                     .disabled(recording)
@@ -168,9 +175,13 @@ impl Render for TestRecordingPage {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{TestAppContext, WindowOptions};
     use recorder_core::mp4::Mp4Facts;
+    use recorder_core::session::Phase;
 
     use super::*;
 
@@ -305,6 +316,45 @@ mod tests {
             .unwrap();
 
         assert!(!button);
+    }
+
+    #[gpui_kit::test]
+    fn the_installed_recorder_asks_the_engine_thread(cx: &mut TestAppContext) {
+        let (requests, received) = mpsc::channel();
+        // An engine thread that answers one request with a failure.
+        let engine = std::thread::spawn(move || match received.recv() {
+            Ok(EngineRequest::TestRecording(answer)) => {
+                answer.send(Err("from the engine thread".into())).unwrap();
+            }
+            _ => panic!("expected a test recording to be asked for"),
+        });
+        cx.update(|cx| install(requests, cx));
+        let recorder = cx.update(|cx| cx.global::<TestRecorder>().clone());
+
+        let result = (recorder.0)();
+
+        engine.join().unwrap();
+        assert_eq!(result.unwrap_err(), "from the engine thread");
+    }
+
+    #[test]
+    fn a_refused_or_failed_test_is_put_into_a_sentence() {
+        assert_eq!(
+            explain(&TestRecordingError::Busy {
+                phase: Phase::Recording
+            }),
+            "A match is in progress, so the test was not run. Try again once it is over."
+        );
+        assert_eq!(
+            explain(&TestRecordingError::NoRecordingsFolder),
+            "No recordings folder is set. Choose one in Settings, then test again."
+        );
+        assert_eq!(
+            explain(&TestRecordingError::RecorderFailed {
+                detail: "The recorder found no video encoder.".into()
+            }),
+            "The recorder found no video encoder."
+        );
     }
 
     #[test]

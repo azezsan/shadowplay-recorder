@@ -234,6 +234,7 @@ mod tests {
     use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
     use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
+    use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -573,6 +574,23 @@ mod tests {
         assert_eq!(shown(SUMMARY, cx), "Ready to record");
         assert_eq!(shown(setup::state_id("recordings-folder"), cx), "Ready");
         assert_eq!(try_shown(setup::help_id("recordings-folder"), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_page_has_a_test_recording_under_the_checks(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        cx.update(|cx| {
+            cx.set_global(TestRecorder::new(|| {
+                Err("The recorder found no video encoder.".into())
+            }));
+        });
+        open_page(setup::PAGE, cx);
+        let checks = vec![check("recorder", true, "The recorder is ready")];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        click(RECORD, cx);
+
+        assert_eq!(shown(RESULT, cx), "The recorder found no video encoder.");
     }
 
     #[gpui_kit::test]

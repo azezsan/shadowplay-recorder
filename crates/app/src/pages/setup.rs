@@ -1,12 +1,15 @@
 //! The setup page: the setup checklist, live. It shows every check the core
 //! reports, in the core's words, and knows none of them by name, so a
-//! recorder can add a check without this page changing.
+//! recorder can add a check without this page changing. Under the checks is
+//! the test recording.
 
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div};
 use recorder_core::setup::Check;
+
+use crate::pages::test_recording::TestRecordingPage;
 
 /// The checks as last reported, `None` until the first report arrives.
 pub type Checklist = Option<Vec<Check>>;
@@ -54,6 +57,7 @@ fn summary(checklist: &Checklist) -> String {
 
 pub struct SetupPage {
     checklist: Entity<Checklist>,
+    test_recording: Entity<TestRecordingPage>,
     _checklist_changed: Subscription,
 }
 
@@ -62,6 +66,7 @@ impl SetupPage {
         let _checklist_changed = cx.observe(&checklist, |_, _, cx| cx.notify());
         Self {
             checklist,
+            test_recording: cx.new(|_| TestRecordingPage::new()),
             _checklist_changed,
         }
     }
@@ -83,6 +88,7 @@ impl Render for SetupPage {
             .p_6()
             .child(Label::new(summary(checklist)).id(SUMMARY).text_xl())
             .children(rows)
+            .child(self.test_recording.clone())
     }
 }
 

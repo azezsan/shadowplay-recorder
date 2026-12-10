@@ -574,14 +574,14 @@ mod tests {
         );
 
         let failed = recorder_check(Readiness::Failed(
-            "The recorder's engine did not start: obs.dll is missing".into(),
+            "The recorder's engine did not start: obs.dll is missing.".into(),
         ));
         assert!(!failed.ready);
         assert_eq!(failed.title, "The recorder is not running");
         assert_eq!(
             failed.help.as_deref(),
             Some(
-                "The recorder's engine did not start: obs.dll is missing The app keeps trying \
+                "The recorder's engine did not start: obs.dll is missing. The app keeps trying \
                  to start it. If this stays, install the app again."
             )
         );
