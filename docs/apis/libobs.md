@@ -1,0 +1,69 @@
+# libobs and its Rust bindings
+
+What the built-in recorder relies on from OBS Studio's engine (libobs) and from the Rust crates that bind it. Checked against crates.io, the crates' published source and OBS's GitHub releases on 2026-12-10. Only `crates/recorder/src/capture.rs` uses the bindings; everything else talks to the recorder process in the project's own messages.
+
+None of this has run on Windows yet. Each claim below is marked **read** (taken from the crates' or OBS's source) or **checked** (done on the development Mac). The first run of CI's `recorder` job, and then the owner's PC (#77), are what prove the rest.
+
+## Versions
+
+| Part                  | Version        | Licence          | From                                          |
+| --------------------- | -------------- | ---------------- | --------------------------------------------- |
+| `libobs`              | `6.0.1+32.1.0` | GPL-3.0          | `libobs-rs/libobs-rs`, raw bindings           |
+| `libobs-wrapper`      | `=10.0.2`      | GPL-3.0          | same repository, the safe layer               |
+| `libobs-simple`       | `=9.0.1`       | GPL-3.0          | same repository, ready-made sources           |
+| `libobs-simple-macro` | `8.0.0`        | GPL-3.0          | same repository                               |
+| `getters0`            | `0.1.1`        | GPL-2.0          | a derive macro `libobs-wrapper` is built with |
+| OBS Studio            | `32.1.0`       | GPL-2.0-or-later | `obsproject/obs-studio`, the official build   |
+
+- **One main author** writes the bindings, and several of each crate's earlier releases were yanked. That is why the recorder sits behind an interface and in its own process (`docs/adr/0004-built-in-recorder-only.md`).
+- **The bindings follow OBS 32.1.0**, the part after the plus in each version, while OBS stable is 33.0.3. The Windows bindings are a generated file checked into the `libobs` crate, so the OBS runtime must be 32.1.0 exactly. `libobs-wrapper` only checks the major version at start.
+- **`getters0` is GPL-2.0 without "or later"**, which GPL-3.0 code may not be combined with. It is a derive macro that runs while `libobs-wrapper` is compiled and none of its code is in the app. `deny.toml` allows it by name for that reason. The owner should know it is there.
+- **`cargo-obs-build` and `libobs-bootstrapper` are not used.** They fetch OBS, but check the download against whatever checksum GitHub reports at that moment, and by default take the newest 32.1.x. The project pins its own checksum instead (below).
+
+**To raise a version:** the three `libobs` crates move together. Change both lines in `crates/recorder/Cargo.toml`, then `VERSION`, `URL` and `SHA256` in `crates/recorder/src/obs_runtime.rs` to the OBS release named after the plus, run `pnpm check`, and read the `recorder` job's summary in CI.
+
+## The OBS runtime
+
+- **Pinned** in `crates/recorder/src/obs_runtime.rs`: OBS Studio 32.1.0, `OBS-Studio-32.1.0-Windows-x64.zip` from OBS's GitHub release, SHA-256 `7c742f250dc1355ca4a7ccfbcd07a1b63f53ea46f4e052bce2426d8d324ee90d`. **Checked**: the file was downloaded and hashed, and the hash is the one GitHub publishes for the release asset.
+- **Fetched at build time** by `crates/recorder/build.rs`, for Windows builds on Windows. It downloads with `curl`, refuses a file whose hash differs, unpacks with `tar` (both from `System32`), and copies the files that ship beside the recorder process's exe. The unpacked build is cached in `OBS_RUNTIME_CACHE`, or `obs-runtime` in Cargo's target folder. **Checked** on macOS by setting `OBS_RUNTIME_STAGE`: 512 files, about 60 MB.
+- **Shipped in the package.** The build script lists what it placed in `obs-runtime.txt` beside the exe, and `scripts/app-package.ts` puts the recorder process and exactly those files into the Setup, in the same layout.
+- **Unmodified.** Files are copied as OBS published them. Anti-cheat acceptance rests on OBS's signature on `graphics-hook64.dll` and its helpers, so nothing is rebuilt, patched or re-signed.
+- **A subset ships.** `obs_runtime::placement` decides: everything from OBS's `bin/64bit` except OBS Studio's own window (Qt, `obs64.exe`, scripting) goes beside the exe; seven modules keep OBS's layout under `obs-plugins/64bit` and `data/obs-plugins`; `data/libobs` and OBS's licence text come along. Debug symbols do not.
+- **The modules**: `win-capture` (screen, window and game capture, and the hook), `win-wasapi` (sound), `obs-nvenc`, `obs-qsv11`, `obs-x264`, `obs-ffmpeg` (AMD's encoder, AAC, the muxer) and `obs-outputs` (the MP4 writer).
+- **Linking needs no runtime.** The `libobs` crate carries `obs.lib` and links it; `obs.dll` is only needed to run. **Checked**: the crate and the capture code compile and lint for `x86_64-pc-windows-msvc` from macOS, which is why `pnpm check` lints the recorder process for Windows there.
+- **The exe will not start without `obs.dll` beside it**, even with `--stand-in`, because Windows loads it before `main` runs.
+
+## What the project relies on
+
+All **read**, unless marked.
+
+- **Paths are relative to the exe.** `StartupInfo::default()` looks for `data/libobs`, `obs-plugins/64bit` and `data/obs-plugins/%module%` beside the running exe, which is the layout the build script makes. OBS starts its helper programs (`obs-ffmpeg-mux.exe`, the three encoder test programs) from the exe's folder too.
+- **`StartupInfo::start()`** makes the `ObsContext`: it starts OBS on a thread of its own, loads every module in the plugin folder, and resets video and sound. Every call afterwards is sent to that thread.
+- **`ObsVideoInfoBuilder::new()`** takes the main screen's size in real pixels (from `display-info`, which reads the display mode) and Direct3D 11. The recorder sets 60 frames a second on it.
+- **The log** arrives through an `ObsLogger`. The default one prints to standard output, which is the recorder process's event pipe, so the recorder sets its own.
+- **The crash handler** with `default-features = false` prints to standard error. The default feature shows a dialog, which a background process must not.
+- **Sources**: `MonitorCaptureSourceBuilder` (from `libobs-simple`) for the screen, with `set_monitor` and `add_to_scene`. Any other source by OBS's id: `ObsContext::source_type(id)`, `default_settings_mut()`, `create_source`, then `ObsSceneRef::add`. Sound sources in the scene are mixed into track 1.
+- **OBS's ids** the recorder uses: `wasapi_output_capture` and `wasapi_input_capture` with `device_id` = `default`; `mp4_output`; the H.264 encoders `obs_nvenc_h264_tex`, `h264_texture_amf`, `obs_qsv11_v2` and `obs_x264`.
+- **Encoders are discovered, not assumed.** `ObsContext::capabilities()` lists what the loaded modules registered. A module registers its encoder only when its test program says the card can do it, so the list is the PC's cards. The bindings sort hardware first and then by name, which would put AMD before NVIDIA; `encoder::in_order` sorts them the spec's way.
+- **Encoder settings** are set through `EncoderTypeInfo::settings_schema_for`, which knows the encoder's own setting names and refuses a value it does not list. The recorder logs each setting it applied, each one the encoder does not have and each one it refused. The names it sets are `rate_control`, `bitrate`, and for NVIDIA `preset` (`p5`), `multipass` (`disabled`) and `lookahead` (`false`). **The NVIDIA names are from OBS 32's source and have not met a real card**: read the recorder's log on the first real recording.
+- **A failed start is reported at once.** `ObsOutputTrait::start` returns OBS's last error when the output or its encoder would not begin, which is what lets the recorder try the next encoder.
+- **`stop_with_timeout`** waits for OBS's stop and deactivate signals, so the file is complete when it returns.
+- **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path`.
+- **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
+
+## What a first run must show
+
+CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
+
+1. **OBS's engine comes up**: the process answers `ready`. If it does not, the reason is in the `engine_failed` event the test prints. A runner has no graphics card, so Direct3D 11 may refuse.
+2. **Three seconds become a normal MP4**: one video track, a picture size, a stated length of 2 to 6 s, and no fragments at the top level. On a runner the encoder should be `obs_x264`, and the log should say recording goes on without the PC's sound and the microphone.
+3. **A recorder process killed while recording** leaves a file whose header and tracks can still be read.
+
+If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `recorder_core::mp4` expects, and that module's test files need correcting from a real file.
+
+## Not known yet
+
+- Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
+- Whether the NVIDIA setting names are right, and what AMD's and Intel's encoders need for a single pass with no look-ahead. They get the bitrate alone.
+- How long OBS takes to come up on a real PC. The app waits 30 s.
+- Real capture, on any card: #77.

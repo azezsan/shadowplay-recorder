@@ -15,10 +15,18 @@ function folder(...files: string[]): string {
   return dir;
 }
 
+/** A build folder with the recorder process and `runtime` as its OBS runtime. */
+function recorder(...runtime: string[]): string {
+  const dir = folder("recorder-process.exe", "left-by-the-build.pdb", ...runtime);
+  writeFileSync(join(dir, "obs-runtime.txt"), runtime.map((file) => `${file}\n`).join(""));
+  return dir;
+}
+
 function build() {
   return {
     repo: folder("THIRD-PARTY-NOTICES.md", "LICENSE"),
     exe: join(folder("recorder-app.exe"), "recorder-app.exe"),
+    recorder: recorder("obs.dll"),
     into: join(folder(), "files"),
   };
 }
@@ -34,7 +42,9 @@ test("the package holds the app, the licence, the notices and FFmpeg's libraries
     "THIRD-PARTY-NOTICES.md",
     "avcodec-62.dll",
     "avutil-60.dll",
+    "obs.dll",
     "recorder-app.exe",
+    "recorder-process.exe",
   ]);
   assert.equal(readFileSync(join(paths.into, "avutil-60.dll"), "utf8"), "bin/avutil-60.dll");
 });
@@ -49,8 +59,38 @@ test("a package is rebuilt from nothing, so no file of an older build ships", ()
   assert.deepEqual(readdirSync(paths.into).sort(), [
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
+    "obs.dll",
     "recorder-app.exe",
+    "recorder-process.exe",
   ]);
+});
+
+test("the package holds the recorder process and the OBS runtime in the layout it was built in", () => {
+  const built = recorder("obs.dll", "obs-plugins/64bit/win-capture.dll", "data/libobs/a.effect");
+  const paths = { ...build(), recorder: built };
+
+  const staged = stage({ ...paths, ffmpeg: undefined });
+
+  for (const file of ["obs-plugins/64bit/win-capture.dll", "data/libobs/a.effect"]) {
+    assert.equal(readFileSync(join(paths.into, file), "utf8"), file);
+    assert.ok(staged.includes(file));
+  }
+  assert.deepEqual(readdirSync(paths.into).sort(), [
+    "LICENSE",
+    "THIRD-PARTY-NOTICES.md",
+    "data",
+    "obs-plugins",
+    "obs.dll",
+    "recorder-app.exe",
+    "recorder-process.exe",
+  ]);
+});
+
+test("a recorder process that was not built, or has no OBS runtime, is refused", () => {
+  const unbuilt = { ...build(), recorder: folder("obs.dll") };
+  assert.throws(() => stage({ ...unbuilt, ffmpeg: undefined }), /recorder-process\.exe/);
+  const bare = { ...build(), recorder: recorder() };
+  assert.throws(() => stage({ ...bare, ffmpeg: undefined }), /lists no file/);
 });
 
 test("a folder with no FFmpeg library in it is refused", () => {

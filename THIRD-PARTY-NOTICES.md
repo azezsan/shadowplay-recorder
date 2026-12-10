@@ -36,6 +36,18 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: <https://github.com/tauri-apps/tray-icon> at 0.25.
 - **Licence**: MIT or Apache License 2.0.
 
+## OBS Studio
+
+- **What**: the engine that captures, encodes and writes recordings (libobs), with its capture, sound and encoder modules, and the FFmpeg and x264 builds it comes with. It ships inside the app as the OBS runtime: the files of the official Windows build, unmodified.
+- **Source**: <https://github.com/obsproject/obs-studio> at 32.1.0. The build is `OBS-Studio-32.1.0-Windows-x64.zip` from that release; `crates/recorder/src/obs_runtime.rs` holds its checksum and says which files ship.
+- **Licence**: GNU General Public License, version 2 or later. Its text ships with the runtime at `data/obs-studio/license/gplv2.txt`.
+
+## libobs-rs
+
+- **What**: the Rust bindings to OBS's engine: the `libobs`, `libobs-wrapper`, `libobs-simple` and `libobs-simple-macro` crates.
+- **Source**: <https://github.com/libobs-rs/libobs-rs>, at the versions in `docs/apis/libobs.md`.
+- **Licence**: GNU General Public License, version 3.
+
 ## Velopack
 
 - **What**: the new app's Setup and the updater installed beside it (`Update.exe`), and the library the app checks for updates with.

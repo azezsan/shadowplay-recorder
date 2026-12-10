@@ -54,6 +54,18 @@ _Avoid_: Capturer, encoder
 **Built-in recorder**:
 The recorder the rewrite ships inside the app, so that no other recording program is needed.
 
+**Recorder process**:
+The separate program that hosts OBS's engine for the built-in recorder. The app starts it, tells it to start and stop, and starts it again if it dies.
+_Avoid_: Worker, helper, daemon
+
+**OBS runtime**:
+The files of the official OBS Studio build that ship inside the app, unmodified, for the recorder process to run on.
+_Avoid_: OBS binaries, OBS install
+
+**Stand-in recorder**:
+The recorder process's engine that answers every command and records nothing. It is what runs on macOS and in tests.
+_Avoid_: Mock, dummy, stub
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer

@@ -5,7 +5,8 @@
 //   node scripts/app-package.ts publish <tag>
 //   node scripts/app-package.ts vpk-version
 //
-// `pack` expects `cargo build --release -p recorder-app` to have run and
+// `pack` expects `cargo build --release -p recorder-app -p recorder-process`
+// to have run and
 // Velopack's packer `vpk` to be installed. It leaves everything under
 // `<target>/app-package/`. What is relied on from Velopack, and why a release
 // is published the way it is, is in docs/apis/velopack.md.
@@ -48,15 +49,27 @@ export function ffmpegLibraries(env: NodeJS.ProcessEnv): string | undefined {
   return env.FFMPEG_DIR ? join(env.FFMPEG_DIR, "bin") : undefined;
 }
 
+/** The recorder process's exe, which the app starts from its own folder. */
+const RECORDER_EXE = "recorder-process.exe";
+/**
+ * The list the recorder process's build script writes beside its exe: every
+ * file of the OBS runtime it placed there, one path a line
+ * (`PLACED_LIST` in crates/recorder/src/obs_runtime.rs).
+ */
+const OBS_RUNTIME_LIST = "obs-runtime.txt";
+
 /**
  * Fills the folder `into` with exactly what is installed: the app, the
- * licence, the notices, and every library in the folder `ffmpeg` beside the
- * app, where Windows looks for them. Returns the file names.
+ * licence, the notices, every library in the folder `ffmpeg` beside the
+ * app, where Windows looks for them, and from the folder `recorder` the
+ * recorder process with the OBS runtime, laid out as it was built. Returns
+ * the file names.
  */
 export function stage(from: {
   repo: string;
   exe: string;
   ffmpeg: string | undefined;
+  recorder: string;
   into: string;
 }): string[] {
   if (!existsSync(from.exe)) {
@@ -74,9 +87,20 @@ export function stage(from: {
     if (!libraries.length) throw new Error(`no FFmpeg libraries (*.dll) in ${from.ffmpeg}`);
     for (const name of libraries) files.push([name, join(from.ffmpeg, name)]);
   }
+  const list = join(from.recorder, OBS_RUNTIME_LIST);
+  if (!existsSync(join(from.recorder, RECORDER_EXE)) || !existsSync(list)) {
+    throw new Error(
+      `${from.recorder} has no ${RECORDER_EXE} with its ${OBS_RUNTIME_LIST}; build recorder-process for release first`,
+    );
+  }
+  const runtime = readFileSync(list, "utf8").split("\n").filter(Boolean);
+  if (!runtime.length) throw new Error(`${list} lists no file of the OBS runtime`);
+  for (const name of [RECORDER_EXE, ...runtime]) files.push([name, join(from.recorder, name)]);
   rmSync(from.into, { recursive: true, force: true });
-  mkdirSync(from.into, { recursive: true });
-  for (const [name, source] of files) copyFileSync(source, join(from.into, name));
+  for (const [name, source] of files) {
+    mkdirSync(join(from.into, name, ".."), { recursive: true });
+    copyFileSync(source, join(from.into, name));
+  }
   return files.map(([name]) => name);
 }
 
@@ -187,11 +211,18 @@ if (import.meta.main) {
     rmSync(out, { recursive: true, force: true });
     let staged: string[];
     try {
-      staged = stage({ repo, exe: join(target, "release", PACKAGE.mainExe), ffmpeg, into: files });
+      const built = join(target, "release");
+      staged = stage({
+        repo,
+        exe: join(built, PACKAGE.mainExe),
+        ffmpeg,
+        recorder: built,
+        into: files,
+      });
     } catch (e) {
       fail(e instanceof Error ? e.message : String(e));
     }
-    console.log(`staged ${staged.join(", ")}`);
+    console.log(`staged ${staged.length} files`);
     mkdirSync(previous, { recursive: true });
     mkdirSync(releases, { recursive: true });
     if (!args.includes("--no-previous")) downloadPrevious(previous);

@@ -459,6 +459,14 @@ pub fn focus_process(name: &str) -> bool {
     }
 }
 
+pub fn hide_console(process: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    process.creation_flags(CREATE_NO_WINDOW.0);
+}
+
 /// The commands Windows runs when this user logs in, by name.
 const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's startup list: a value here can switch a `Run` entry off

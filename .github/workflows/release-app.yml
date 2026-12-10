@@ -55,7 +55,10 @@ jobs:
       # the pinned FFmpeg for the build belongs here, before the build, and
       # must export FFMPEG_DIR to $GITHUB_ENV. Until it does, the pack step
       # fails rather than publish an app without them.
-      - run: cargo build --release --locked -p recorder-app
+      # The recorder process's build script downloads the pinned OBS runtime
+      # and places it beside the exe (crates/recorder/build.rs); the package
+      # takes it from there.
+      - run: cargo build --release --locked -p recorder-app -p recorder-process
 
       - uses: actions/setup-dotnet@v6
         with:

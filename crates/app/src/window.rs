@@ -11,6 +11,7 @@ use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
+use crate::pages::test_recording::{self, TestRecordingPage};
 use crate::settings::SettingsStore;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
@@ -63,6 +64,7 @@ impl MainWindow {
                 settings::PAGE,
                 cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
             ),
+            Page::new(test_recording::PAGE, cx.new(|_| TestRecordingPage::new())),
         ];
         cx.new(|_| Self { pages, shown: 0 })
     }
