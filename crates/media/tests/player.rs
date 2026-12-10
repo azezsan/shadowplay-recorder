@@ -176,7 +176,9 @@ fn play_pause_and_seek_work_for_each_codec() {
 
         // Seeking while paused shows the picture at that time.
         player.seek(Duration::from_millis(1200));
+        assert!(player.picture_due());
         let picture = next_picture(&player);
+        assert!(!player.picture_due());
         assert_eq!(picture.at, Duration::from_millis(1200), "{codec:?}");
         assert_eq!(colour(&picture), COLOURS[1], "{codec:?}");
         assert_eq!(player.position(), Duration::from_millis(1200));

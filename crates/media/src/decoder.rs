@@ -622,10 +622,10 @@ impl SoundDecoder {
             let context = resampler.context.as_mut_ptr();
             let room = ffi::swr_get_out_samples(context, decoded.samples() as c_int).max(0);
             let mut samples = vec![0f32; room as usize * channels];
-            let mut out = samples.as_mut_ptr().cast::<u8>();
+            let out = samples.as_mut_ptr().cast::<u8>();
             let made = ffi::swr_convert(
                 context,
-                &mut out,
+                &out,
                 room,
                 (*decoded.as_ptr()).extended_data.cast(),
                 decoded.samples() as c_int,

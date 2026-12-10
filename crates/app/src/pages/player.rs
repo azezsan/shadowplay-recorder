@@ -252,8 +252,9 @@ impl PlayerPage {
             }
         }
         // Draw again on the next refresh while there is more to come: the
-        // video is playing, or its first picture is still being decoded.
-        if video.player.is_playing() || video.picture.is_none() {
+        // video is playing, or the picture for where it was opened or
+        // moved to is still being decoded.
+        if video.player.is_playing() || video.player.picture_due() {
             window.request_animation_frame();
             video.summarised = false;
         } else if video.player.ended() && !video.summarised {
@@ -284,6 +285,11 @@ impl Render for PlayerPage {
                 .children(error);
         };
         let player = &video.player;
+        // A video that stopped decoding part-way says why.
+        let error = error.or_else(|| {
+            let error = player.error()?.to_string();
+            Some(Label::new(error).id(ERROR).text_color(cx.theme().danger))
+        });
         let position = format!(
             "{} / {}",
             clock_time(player.position()),

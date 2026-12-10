@@ -280,6 +280,13 @@ impl Player {
         Some(picture)
     }
 
+    /// Whether a picture is owed to the window even though nothing is
+    /// playing: the first one after opening or seeking, which may still
+    /// be on its way through the decoder.
+    pub fn picture_due(&self) -> bool {
+        self.shared.settled(Instant::now()).first_due
+    }
+
     pub fn readout(&self) -> Readout {
         let state = self.shared.lock();
         Readout {
