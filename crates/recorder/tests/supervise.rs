@@ -2,7 +2,10 @@
 //! its stand-in engine: the pipe, the messages, and noticing its death.
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use recorder_core::built_in::{BuiltInRecorder, Readiness, ThisPc};
+use recorder_core::recorder::Recorder;
 
 use recorder_core::recorder_process::protocol::{
     Command, EngineKind, Event, FollowedGame, VideoSettings,
@@ -182,6 +185,33 @@ fn a_short_recording_with_no_recorder_process_says_so() {
         error.starts_with("The recorder process could not be started"),
         "{error}"
     );
+}
+
+#[test]
+fn progress_is_answered_with_no_frames_while_nothing_records() {
+    let mut process = started_and_ready();
+
+    process.send(&Command::Progress).unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+}
+
+#[test]
+fn the_built_in_recorder_starts_the_process_and_knows_a_stand_in() {
+    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc);
+    assert_eq!(recorder.readiness(), Readiness::Starting);
+
+    let begun = Instant::now();
+    while recorder.readiness() != Readiness::StandIn {
+        assert!(begun.elapsed() < WAIT, "{:?}", recorder.readiness());
+        recorder.tick(begun.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    assert!(recorder.test_recording().is_err(), "it records nothing");
 }
 
 fn kill(id: u32) {

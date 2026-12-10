@@ -121,9 +121,9 @@ fn main() -> ExitCode {
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             gpui_kit::init(cx);
-            pages::test_recording::install(cx);
             let status = Status::idle();
             let engine = engine::spawn(settings.clone(), events.clone());
+            pages::test_recording::install(engine.clone(), cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
                 saved: settings,

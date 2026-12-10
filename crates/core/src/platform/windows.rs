@@ -10,6 +10,9 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows::Win32::System::Power::{
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
@@ -374,6 +377,18 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     }
     .ok()?;
     Some(DiskSpace { free, total })
+}
+
+pub fn keep_awake(awake: bool) {
+    let state = match awake {
+        true => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+        false => ES_CONTINUOUS,
+    };
+    // SAFETY: takes flags only. The state lasts until this thread changes
+    // it or ends.
+    if unsafe { SetThreadExecutionState(state) }.0 == 0 {
+        log::warn!("Windows refused to change whether the PC is kept awake");
+    }
 }
 
 pub fn run_elevated(program: &Path, arguments: &str) -> Result<u32, ElevationError> {

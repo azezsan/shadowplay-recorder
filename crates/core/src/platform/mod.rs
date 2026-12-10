@@ -1,8 +1,8 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, running a command with administrator rights, and the command
-//! Windows runs at login.
+//! free space, keeping the PC awake, running a command with administrator
+//! rights, and the command Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -86,6 +86,13 @@ pub struct DiskSpace {
 /// The disk holding `path`, which must exist.
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     imp::disk_space(path)
+}
+
+/// Keeps the PC from going to sleep or turning its screen off, or lets it
+/// again. Windows holds this for the calling thread, so both calls must
+/// come from the same one.
+pub fn keep_awake(awake: bool) {
+    imp::keep_awake(awake);
 }
 
 /// The command Windows runs under `name` when this user logs in. `None` when

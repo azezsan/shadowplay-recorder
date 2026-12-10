@@ -54,6 +54,8 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
 }
 
+pub fn keep_awake(_awake: bool) {}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {

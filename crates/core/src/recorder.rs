@@ -9,10 +9,14 @@
 //! (`Engine::new`), never by a setting.
 //!
 //! One recording is in progress at a time: the session names the game with
-//! `follow`, calls `start`, polls
-//! `start_state` on every tick until it leaves [`StartState::Starting`],
-//! and later calls `stop` and then `finished_file`. The session names the
-//! file with [`name_recording`].
+//! `follow`, calls `start`, polls `start_state` on every tick while the
+//! recording starts and while it runs, and later calls `stop` and then
+//! `finished_file`. A recording that stops answering [`StartState::Started`]
+//! ended by itself; the session then saves what there is of it. The session
+//! names the file with [`name_recording`].
+//!
+//! The engine also calls `tick` on every step, in a match or not, for a
+//! recorder that has something to keep going between recordings.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,6 +46,9 @@ pub struct Capabilities {
 pub enum RecorderCheck {
     /// The NVIDIA overlay is reachable through its debug port.
     Overlay,
+    /// The built-in recorder is ready: its process runs OBS's engine and
+    /// the engine found a video encoder.
+    BuiltIn,
 }
 
 /// How far a recording asked for with [`Recorder::start`] has got.
@@ -51,8 +58,8 @@ pub enum StartState {
     Starting,
     /// The recording is running.
     Started,
-    /// The recorder gave up, or nothing was asked for. Nothing is recording
-    /// as far as the recorder knows.
+    /// The recorder gave up, the recording ended by itself, or nothing was
+    /// asked for. Nothing is recording as far as the recorder knows.
     Failed,
 }
 
@@ -83,8 +90,15 @@ pub trait Recorder {
 
     /// Whether the recording asked for has started. Polled on every tick
     /// while it is [`StartState::Starting`], so a recorder may do here
-    /// whatever starting takes over time.
+    /// whatever starting takes over time. Polled on every tick while the
+    /// recording runs too: [`StartState::Failed`] then says it ended by
+    /// itself, and `stop` and `finished_file` are called for what was
+    /// recorded.
     fn start_state(&mut self, now: Duration) -> StartState;
+
+    /// Called on every step of the engine, recording or not, before
+    /// anything else is asked. For what a recorder keeps going by itself.
+    fn tick(&mut self, _now: Duration) {}
 
     /// Stops the recording and saves it. Also called when the start never
     /// succeeded or is still in progress, which ends the start; a recorder
@@ -103,21 +117,40 @@ pub trait Recorder {
     fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError>;
 }
 
+/// How many recordings of one match are told apart by a number.
+const MOST_PARTS: u32 = 99;
+
 /// Names a finished recording after its match id, keeping its extension and
-/// folder. Returns the new path, or `None` if the file keeps its old name.
+/// folder. A match recorded before keeps that recording: this one gets a
+/// number after the id, as in `81038409 (2).mp4`. Returns the new path, or
+/// `None` if the file keeps its old name.
 pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {
     let name = sanitize(match_id);
     if name.is_empty() {
         log::warn!("match id {match_id:?} gives an empty file name; leaving the file as is");
         return None;
     }
-    let target = match recording.extension() {
+    let named = |name: String| match recording.extension() {
         Some(ext) => recording.with_file_name(format!("{name}.{}", ext.to_string_lossy())),
         None => recording.with_file_name(name),
     };
+    let target = named(name.clone());
     if target == recording {
         return Some(target);
     }
+    let target = match target.exists() {
+        false => target,
+        true => {
+            let free = (2..=MOST_PARTS)
+                .map(|part| named(format!("{name} ({part})")))
+                .find(|target| !target.exists());
+            let Some(free) = free else {
+                log::warn!("match {match_id} has {MOST_PARTS} recordings; leaving {recording:?}");
+                return None;
+            };
+            free
+        }
+    };
     match fs::rename(recording, &target) {
         Ok(()) => Some(target),
         Err(e) => {
@@ -175,6 +208,8 @@ pub(crate) mod testing {
         pub checks: &'static [RecorderCheck],
         /// The name of the game last followed.
         pub following: Option<String>,
+        /// How often `tick` was called.
+        pub ticks: u32,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -193,11 +228,18 @@ pub(crate) mod testing {
                 capabilities: Capabilities::default(),
                 checks: &[],
                 following: None,
+                ticks: 0,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
                 finished: None,
             }
+        }
+
+        /// Ends the recording as a recorder would by itself: what was
+        /// recorded stays, to be asked for with `stop`.
+        pub fn end_recording(&mut self) {
+            self.state = StartState::Failed;
         }
 
         pub fn stops(&self) -> usize {
@@ -253,6 +295,10 @@ pub(crate) mod testing {
             self.state
         }
 
+        fn tick(&mut self, _now: Duration) {
+            self.ticks += 1;
+        }
+
         fn stop(&mut self) -> bool {
             self.state = StartState::Failed;
             self.finished = self.in_progress.take();
@@ -292,6 +338,21 @@ mod tests {
         assert_eq!(named, dir.path().join("81038409.mp4"));
         assert!(named.exists());
         assert!(!recording.exists());
+    }
+
+    #[test]
+    fn a_second_recording_of_a_match_does_not_replace_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("81038409.mp4"), b"first").unwrap();
+        for (raw, expected) in [("b.mp4", "81038409 (2).mp4"), ("c.mp4", "81038409 (3).mp4")] {
+            let recording = dir.path().join(raw);
+            fs::write(&recording, b"later").unwrap();
+
+            let named = name_recording(&recording, "81038409").unwrap();
+
+            assert_eq!(named, dir.path().join(expected));
+        }
+        assert_eq!(fs::read(dir.path().join("81038409.mp4")).unwrap(), b"first");
     }
 
     #[test]

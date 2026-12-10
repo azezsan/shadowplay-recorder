@@ -47,6 +47,8 @@ All **read**, unless marked.
 - **Encoders are discovered, not assumed.** `ObsContext::capabilities()` lists what the loaded modules registered. A module registers its encoder only when its test program says the card can do it, so the list is the PC's cards. The bindings sort hardware first and then by name, which would put AMD before NVIDIA; `encoder::in_order` sorts them the spec's way.
 - **Encoder settings** are set through `EncoderTypeInfo::settings_schema_for`, which knows the encoder's own setting names and refuses a value it does not list. The recorder logs each setting it applied, each one the encoder does not have and each one it refused. The names it sets are `rate_control`, `bitrate`, and for NVIDIA `preset` (`p5`), `multipass` (`disabled`) and `lookahead` (`false`). **The NVIDIA names are from OBS 32's source and have not met a real card**: read the recorder's log on the first real recording.
 - **A failed start is reported at once.** `ObsOutputTrait::start` returns OBS's last error when the output or its encoder would not begin, which is what lets the recorder try the next encoder.
+- **Encoded pictures are counted.** `ObsOutputStatisticsExt::status_snapshot` gives `total_output_frames`, which is libobs's `obs_output_get_total_frames`: the video packets the output took from its encoder. The recorder process reports it when asked (`Command::Progress`), and the app counts a recording as started only once it is above zero, and as stalled when it stops growing for 10 s. **Not run against a real output yet.** If the count stays at zero on a recording that plays back, no recording will ever count as started: the activity then says "the engine started but encoded no picture for 10 s" at every start. `Engine::frames` returning `None` makes the app take the engine at its word instead.
+- **The encoders found are told at the start.** The `ready` event lists the H.264 encoders in the order a recording tries them. An empty list is what the setup checklist calls "found no video encoder".
 - **`stop_with_timeout`** waits for OBS's stop and deactivate signals, so the file is complete when it returns.
 - **Outputs are never released.** The context keeps every output it made until it is dropped. The recorder therefore builds one output and encoder pair per encoder kind and reuses it, changing its `path`.
 - **`mp4_output` is OBS's hybrid MP4**: fragments while recording, and a normal MP4's index written at a clean stop. The crates call it `OutputFormat::HybridMP4` and make it their default.
@@ -89,6 +91,8 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 
 ## Not known yet
 
+- Whether `total_output_frames` grows as described above on `mp4_output`.
+- How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.
 - Whether GitHub's Windows runner can start Direct3D 11 for OBS, record its desktop, or encode.
 - Whether the NVIDIA setting names are right, and what AMD's and Intel's encoders need for a single pass with no look-ahead. They get the bitrate alone.
 - How long OBS takes to come up on a real PC. The app waits 30 s.

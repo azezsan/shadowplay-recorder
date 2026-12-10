@@ -19,7 +19,7 @@ use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
-use crate::recorder::Recorder;
+use crate::recorder::{Recorder, RecorderCheck};
 use crate::retention::{GIB, ReserveOutcome};
 use crate::session::{GameWindow, Phase, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
@@ -361,6 +361,14 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     }
 
     fn check_switch(&mut self, now: Duration) {
+        // Only a recorder that records through the overlay needs the switch.
+        if !self
+            .recorder()
+            .setup_checks()
+            .contains(&RecorderCheck::Overlay)
+        {
+            return;
+        }
         if now < self.next_switch_check {
             return;
         }
@@ -452,6 +460,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     }
 
     pub fn step(&mut self, now: Duration, wall: SystemTime) -> Status {
+        self.session.recorder_mut().tick(now);
         self.take_up_folder();
         self.check_switch(now);
         if now >= self.next_process_poll {
@@ -1064,6 +1073,7 @@ mod tests {
     #[test]
     fn asks_for_the_window_once_when_the_debug_switch_disappears() {
         let mut f = Fixture::new(true);
+        f.engine.recorder_mut().checks = &[RecorderCheck::Overlay];
         f.run(SWITCH_CHECK_INTERVAL.as_secs() + 1);
         assert!(!f.engine.take_window_request(), "the switch is there");
 
@@ -1087,8 +1097,45 @@ mod tests {
     }
 
     #[test]
+    fn a_recorder_that_does_not_use_the_overlay_never_asks_about_its_switch() {
+        let mut f = Fixture::new(true);
+        f.run(SWITCH_CHECK_INTERVAL.as_secs() + 1);
+
+        f.switch_missing.set(true);
+        f.run(SWITCH_CHECK_INTERVAL.as_secs() * 2);
+
+        assert!(!f.engine.take_window_request());
+    }
+
+    #[test]
+    fn the_recorder_is_ticked_on_every_step_in_a_match_or_not() {
+        let mut f = Fixture::new(true);
+
+        f.run(4);
+
+        assert_eq!(f.engine.recorder().ticks, 4);
+    }
+
+    #[test]
+    fn a_recording_that_ends_by_itself_is_named_and_the_match_recorded_on() {
+        let mut f = Fixture::new(true);
+        f.running.set(true);
+        f.run(3);
+        f.write_log("Lobby 5 for Match 7 created\n[Client] Map: \"start\"\n");
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        f.engine.recorder_mut().end_recording();
+        assert_eq!(f.run(1).phase, Phase::Starting);
+
+        assert!(f.recordings.join("7.mp4").exists());
+        assert_eq!(f.run(2).phase, Phase::Recording);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop, Call::Start]);
+    }
+
+    #[test]
     fn a_switch_missing_at_startup_is_left_to_the_startup_check() {
         let mut f = Fixture::new(true);
+        f.engine.recorder_mut().checks = &[RecorderCheck::Overlay];
         f.switch_missing.set(true);
         f.run(SWITCH_CHECK_INTERVAL.as_secs() * 2);
         assert!(!f.engine.take_window_request());
