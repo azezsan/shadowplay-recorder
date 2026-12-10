@@ -378,6 +378,9 @@ impl Picture {
 
     /// The window in front, as the chooser wants it described.
     fn front(&mut self) -> Option<Front> {
+        if !self.chooser.is_following() {
+            return None;
+        }
         let app = platform::front_app()?;
         let (pid, class) = platform::front_window_class()?;
         if pid != app.pid {
@@ -454,7 +457,10 @@ impl Picture {
         }
         if let (Some(game), Some(target)) = (&mut self.game, &wanted.game) {
             let aim = (target.pid, target.exe.clone());
-            if game.aimed.as_ref() != Some(&aim) {
+            // Aimed again each time it is shown, not only at a new process:
+            // the window's title may have changed, and OBS stops trying for
+            // good after a helper that failed until its settings are set.
+            if !game.shown || game.aimed.as_ref() != Some(&aim) {
                 log::info!("the game capture is aimed at {}", target.window_id());
                 game.aimed = Some(aim);
                 if let Err(e) = game.aim(target) {

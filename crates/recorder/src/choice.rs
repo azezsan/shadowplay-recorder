@@ -208,7 +208,7 @@ impl fmt::Display for Why {
             Self::NotInFront => "the game is not in front",
             Self::Attaching => "the game capture is attaching to the game",
             Self::Hooked => "the game capture has the game",
-            Self::Returning => "the game is back in front",
+            Self::Returning => "the game capture is taking the game again",
             Self::Comparing => "the game's picture is black, so the screen is looked at",
             Self::GaveUp(GaveUp::CannotOpen) => {
                 "the game cannot be opened: it runs as administrator or under anti-cheat"
@@ -392,6 +392,12 @@ impl Chooser {
     /// is kept: following the same game again does not earn it new tries.
     pub fn follow(&mut self, game: Option<FollowedGame>) {
         self.game = game;
+    }
+
+    /// True if a game is followed. Without one the window in front does
+    /// not matter and need not be looked up.
+    pub fn is_following(&self) -> bool {
+        self.game.is_some()
     }
 
     /// True if `exe` is the followed game's.
