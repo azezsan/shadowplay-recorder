@@ -144,7 +144,7 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 ### App
 
 **Setup checklist**:
-The three conditions that must hold before a match can be recorded: the overlay is reachable, Deadlock writes its console log, and a recordings folder is set.
+The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.

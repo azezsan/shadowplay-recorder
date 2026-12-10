@@ -1,201 +1,130 @@
-//! Starts and stops a ShadowPlay recording and names the resulting file.
+//! The recorder interface: what the engine and the match session ask of
+//! whatever makes the video file, and the one place a finished recording is
+//! named.
 //!
-//! A recording counts as started only once a new video file appears in the
-//! recordings folder: the overlay's reply is not trusted as proof. A command
-//! that was sent but not acknowledged is treated as sent for the same reason.
-//! After the stop, the file is renamed from ShadowPlay's default name to the
-//! match id once it has stopped growing.
+//! The interface says nothing about how a recorder works. How a recording is
+//! started, how it is known to have started and where its file comes from
+//! are each recorder's own business; `shadowplay` holds the only recorder
+//! today. Which recorder runs is chosen by the app that builds the engine
+//! (`Engine::new`), never by a setting.
+//!
+//! One recording is in progress at a time: the session names the game with
+//! `follow`, calls `start`, polls
+//! `start_state` on every tick until it leaves [`StartState::Starting`],
+//! and later calls `stop` and then `finished_file`. The session names the
+//! file with [`name_recording`].
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
-use crate::overlay::{OverlayError, RecordChannel, RecordCommand};
+use crate::game::GameIdentity;
+use crate::settings::Settings;
+use crate::test_recording::TestRecordingError;
 
-const RECORDING_EXTENSIONS: [&str; 3] = ["mp4", "mkv", "mov"];
+pub(crate) const RECORDING_EXTENSIONS: [&str; 3] = ["mp4", "mkv", "mov"];
 
-/// What the match session needs from a recorder.
+/// What a recorder can do besides record. The app offers only what its
+/// recorder has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// A recording can be paused and resumed.
+    pub pause: bool,
+    /// The last minutes of play can be saved without a recording running.
+    pub instant_replay: bool,
+    /// A still picture of the game can be saved.
+    pub screenshots: bool,
+}
+
+/// A check of the setup checklist that only some recorders need. A recorder
+/// lists the ones it needs; the checklist runs and explains them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecorderCheck {
+    /// The NVIDIA overlay is reachable through its debug port.
+    Overlay,
+}
+
+/// How far a recording asked for with [`Recorder::start`] has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartState {
+    /// Asked for; the recorder is still working on it.
+    Starting,
+    /// The recording is running.
+    Started,
+    /// The recorder gave up, or nothing was asked for. Nothing is recording
+    /// as far as the recorder knows.
+    Failed,
+}
+
+/// What the engine and the match session need from a recorder.
 pub trait Recorder {
-    /// Sends the start command once. Confirmation comes from
-    /// [`Recorder::has_recording_since`], never from this call.
-    fn start(&mut self);
-    /// True if a recording file newer than `since` exists.
-    fn has_recording_since(&self, since: SystemTime) -> bool;
-    /// Sends stop-and-save if a recording exists. `confirmed` is the caller's
-    /// belief; when false the folder is checked for a manually started one, so
-    /// a stop is never sent blind (which would start a recording instead).
-    /// Returns whether the stop was sent.
-    fn stop(&mut self, confirmed: bool, since: SystemTime) -> bool;
-    /// Waits for the newest recording to stop growing, then names it after
-    /// the match. Returns the new path.
-    fn rename(&mut self, match_id: &str, since: SystemTime) -> Option<PathBuf>;
+    fn capabilities(&self) -> Capabilities;
+
+    /// The setup checks this recorder needs before it can record.
+    fn setup_checks(&self) -> &'static [RecorderCheck];
+
+    /// Takes changed settings into use. Called with the first settings and
+    /// then whenever they change.
+    fn apply_settings(&mut self, _settings: &Settings) {}
+
+    /// The game recordings are of from now on. Called before the game's
+    /// first recording, and only while nothing is recording.
+    fn follow(&mut self, game: &GameIdentity);
+
+    /// The folder recordings are saved to from now on. Only called while
+    /// nothing is recording.
+    fn set_recordings_folder(&mut self, folder: &Path);
+
+    /// Asks for a recording to start. Does not block and does not report
+    /// success: [`Recorder::start_state`] does. `since` is the wall-clock
+    /// time the match began, the earliest the recording could have begun;
+    /// `now` is the monotonic time `start_state` is later called with.
+    fn start(&mut self, since: SystemTime, now: Duration);
+
+    /// Whether the recording asked for has started. Polled on every tick
+    /// while it is [`StartState::Starting`], so a recorder may do here
+    /// whatever starting takes over time.
+    fn start_state(&mut self, now: Duration) -> StartState;
+
+    /// Stops the recording and saves it. Also called when the start never
+    /// succeeded or is still in progress, which ends the start; a recorder
+    /// must then stop only what really is recording. Returns whether there
+    /// was a recording to stop.
+    fn stop(&mut self) -> bool;
+
+    /// Where the recording just stopped was saved, once the file is complete
+    /// and safe to rename. May block while the recorder finishes writing.
+    /// `None` if no file came of it.
+    fn finished_file(&mut self) -> Option<PathBuf>;
+
+    /// Records a few seconds to prove the recorder works, for the setup
+    /// checklist, and returns the file it recorded. Blocks for the test's
+    /// length. Only called while nothing is recording.
+    fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError>;
 }
 
-/// How long `rename` waits for the file to settle.
-#[derive(Debug, Clone, Copy)]
-pub struct RenameTiming {
-    pub stable_for: Duration,
-    pub poll: Duration,
-    pub give_up_after: Duration,
-}
-
-impl Default for RenameTiming {
-    fn default() -> Self {
-        Self {
-            stable_for: Duration::from_secs(1),
-            poll: Duration::from_millis(500),
-            give_up_after: Duration::from_secs(30),
-        }
+/// Names a finished recording after its match id, keeping its extension and
+/// folder. Returns the new path, or `None` if the file keeps its old name.
+pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {
+    let name = sanitize(match_id);
+    if name.is_empty() {
+        log::warn!("match id {match_id:?} gives an empty file name; leaving the file as is");
+        return None;
     }
-}
-
-pub struct ShadowPlayRecorder<C: RecordChannel> {
-    folder: PathBuf,
-    channel: C,
-    timing: RenameTiming,
-}
-
-impl<C: RecordChannel> ShadowPlayRecorder<C> {
-    pub fn new(folder: impl Into<PathBuf>, channel: C) -> Self {
-        Self {
-            folder: folder.into(),
-            channel,
-            timing: RenameTiming::default(),
-        }
+    let target = match recording.extension() {
+        Some(ext) => recording.with_file_name(format!("{name}.{}", ext.to_string_lossy())),
+        None => recording.with_file_name(name),
+    };
+    if target == recording {
+        return Some(target);
     }
-
-    pub fn with_timing(mut self, timing: RenameTiming) -> Self {
-        self.timing = timing;
-        self
-    }
-
-    pub fn set_folder(&mut self, folder: impl Into<PathBuf>) {
-        self.folder = folder.into();
-    }
-
-    pub fn set_timing(&mut self, timing: RenameTiming) {
-        self.timing = timing;
-    }
-
-    pub fn channel(&self) -> &C {
-        &self.channel
-    }
-
-    pub fn channel_mut(&mut self) -> &mut C {
-        &mut self.channel
-    }
-
-    fn wait_until_stable(&self, since: SystemTime) -> Option<PathBuf> {
-        let deadline = Instant::now() + self.timing.give_up_after;
-        let mut last: Option<(PathBuf, u64, Instant)> = None;
-        while Instant::now() < deadline {
-            if let Some(path) = newest_recording_since(&self.folder, since) {
-                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX);
-                match &last {
-                    Some((p, s, unchanged_since)) if *p == path && *s == size => {
-                        if unchanged_since.elapsed() >= self.timing.stable_for {
-                            return Some(path);
-                        }
-                    }
-                    _ => last = Some((path, size, Instant::now())),
-                }
-            }
-            thread::sleep(self.timing.poll);
-        }
-        None
-    }
-}
-
-impl<C: RecordChannel> Recorder for ShadowPlayRecorder<C> {
-    fn start(&mut self) {
-        let _ = send(&mut self.channel, RecordCommand::Start);
-    }
-
-    fn has_recording_since(&self, since: SystemTime) -> bool {
-        newest_recording_since(&self.folder, since).is_some()
-    }
-
-    fn stop(&mut self, confirmed: bool, since: SystemTime) -> bool {
-        if !confirmed {
-            match newest_recording_since(&self.folder, since) {
-                Some(path) => log::info!("found a manually started recording ({path:?})"),
-                None => {
-                    log::info!("no recording in progress; nothing to stop");
-                    return false;
-                }
-            }
-        }
-        let _ = send(&mut self.channel, RecordCommand::Stop);
-        true
-    }
-
-    fn rename(&mut self, match_id: &str, since: SystemTime) -> Option<PathBuf> {
-        let Some(recording) = self.wait_until_stable(since) else {
-            log::warn!(
-                "no finished recording appeared in {:?} within {:?}",
-                self.folder,
-                self.timing.give_up_after
-            );
-            return None;
-        };
-        let name = sanitize(match_id);
-        if name.is_empty() {
-            log::warn!("match id {match_id:?} gives an empty file name; leaving the file as is");
-            return None;
-        }
-        let target = match recording.extension() {
-            Some(ext) => recording.with_file_name(format!("{name}.{}", ext.to_string_lossy())),
-            None => recording.with_file_name(name),
-        };
-        if target == recording {
-            return Some(target);
-        }
-        match fs::rename(&recording, &target) {
-            Ok(()) => Some(target),
-            Err(e) => {
-                log::warn!("could not rename {recording:?}: {e}");
-                None
-            }
-        }
-    }
-}
-
-/// Sends a record command. One sent without a reply counts as sent, because
-/// the overlay's reply is not trusted either way: the file is the proof.
-pub(crate) fn send(
-    channel: &mut impl RecordChannel,
-    command: RecordCommand,
-) -> Result<(), OverlayError> {
-    match channel.send(command) {
-        Ok(()) => {
-            log::info!("{command:?} command accepted by the overlay");
-            Ok(())
-        }
-        Err(OverlayError::NoAck(e)) => {
-            log::info!("{command:?} command sent, no reply ({e})");
-            Ok(())
-        }
+    match fs::rename(recording, &target) {
+        Ok(()) => Some(target),
         Err(e) => {
-            log::warn!("{command:?} command failed: {e}");
-            Err(e)
+            log::warn!("could not rename {recording:?}: {e}");
+            None
         }
     }
-}
-
-/// Newest recording in `folder` modified at or after `since`.
-pub fn newest_recording_since(folder: &Path, since: SystemTime) -> Option<PathBuf> {
-    fs::read_dir(folder)
-        .ok()?
-        .flatten()
-        .filter(|e| has_extension(&e.path(), &RECORDING_EXTENSIONS))
-        .filter_map(|e| {
-            let meta = e.metadata().ok()?;
-            let modified = meta.modified().ok()?;
-            (meta.is_file() && modified >= since).then(|| (modified, e.path()))
-        })
-        .max_by_key(|(modified, _)| *modified)
-        .map(|(_, path)| path)
 }
 
 pub(crate) fn has_extension(path: &Path, extensions: &[&str]) -> bool {
@@ -225,167 +154,163 @@ pub(crate) mod testing {
 
     use super::*;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub enum Mode {
-        Ok,
-        Fail,
-        NoAck,
-        /// The overlay answers and refuses every command.
-        Reject,
+    /// What a [`FakeRecorder`] was asked to do that a real one would act on.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Call {
+        Start,
+        Stop,
     }
 
-    /// Stands in for the overlay. A start that takes effect creates a
-    /// recording file the way ShadowPlay would, so file confirmation works.
-    pub struct FakeChannel {
-        pub sent: Vec<RecordCommand>,
-        pub folder: Option<PathBuf>,
-        pub mode: Mode,
-        /// The first N start commands fail, to exercise the resend loop.
-        pub fail_first: usize,
-        /// A start's file appears this long after the command, as when
-        /// ShadowPlay is slow to create it.
-        pub late_by: Option<Duration>,
+    /// A recorder for the engine and session tests. A recording it starts is
+    /// a real file in its recordings folder, so naming and the retention
+    /// rules work on it.
+    pub struct FakeRecorder {
+        /// The starts asked for and the stops that had something to stop.
+        pub calls: Vec<Call>,
+        /// False for a recorder whose recordings never start.
+        pub starts: bool,
+        /// What a test recording fails with; `None` lets it pass.
+        pub test_failure: Option<TestRecordingError>,
+        pub capabilities: Capabilities,
+        pub checks: &'static [RecorderCheck],
+        /// The name of the game last followed.
+        pub following: Option<&'static str>,
+        folder: PathBuf,
+        state: StartState,
+        in_progress: Option<PathBuf>,
+        finished: Option<PathBuf>,
     }
 
-    impl FakeChannel {
-        pub fn new(folder: Option<&Path>, mode: Mode) -> Self {
+    impl FakeRecorder {
+        /// The file a recording is written to until it is named.
+        pub const IN_PROGRESS: &str = "in-progress.mp4";
+
+        pub fn new() -> Self {
             Self {
-                sent: Vec::new(),
-                folder: folder.map(Path::to_path_buf),
-                mode,
-                fail_first: 0,
-                late_by: None,
+                calls: Vec::new(),
+                starts: true,
+                test_failure: None,
+                capabilities: Capabilities::default(),
+                checks: &[],
+                following: None,
+                folder: PathBuf::new(),
+                state: StartState::Failed,
+                in_progress: None,
+                finished: None,
             }
         }
 
         pub fn stops(&self) -> usize {
-            self.sent
-                .iter()
-                .filter(|c| **c == RecordCommand::Stop)
-                .count()
+            self.calls.iter().filter(|c| **c == Call::Stop).count()
         }
 
-        fn create_recording(&self) {
-            let Some(folder) = &self.folder else { return };
-            let path = folder.join("DefaultShadowPlay.mp4");
-            let write = move || {
-                if !path.exists() {
-                    fs::write(&path, vec![b'x'; 1024]).unwrap();
-                    let file = File::options().write(true).open(&path).unwrap();
-                    file.set_modified(SystemTime::now() + Duration::from_secs(5))
-                        .unwrap();
-                }
-            };
-            match self.late_by {
-                Some(delay) => {
-                    thread::spawn(move || {
-                        thread::sleep(delay);
-                        write();
-                    });
-                }
-                None => write(),
-            }
+        /// Writes the recording's file, last modified a little in the
+        /// future as a file still being written would be.
+        fn write_recording(&mut self) {
+            let path = self.folder.join(Self::IN_PROGRESS);
+            fs::write(&path, vec![b'x'; 1024]).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() + Duration::from_secs(5))
+                .unwrap();
+            self.in_progress = Some(path);
         }
     }
 
-    impl RecordChannel for FakeChannel {
-        fn send(&mut self, command: RecordCommand) -> Result<(), OverlayError> {
-            self.sent.push(command);
-            let is_start = command == RecordCommand::Start;
-            let starts = self.sent.len() - self.stops();
-            if is_start && starts <= self.fail_first {
-                return Err(OverlayError::Unavailable("overlay busy (test)".into()));
-            }
-            match self.mode {
-                Mode::Fail => Err(OverlayError::Unavailable("unreachable (test)".into())),
-                Mode::Reject => Err(OverlayError::Rejected("busy (test)".into())),
-                Mode::NoAck => {
-                    if is_start {
-                        self.create_recording();
-                    }
-                    Err(OverlayError::NoAck("no ack (test)".into()))
-                }
-                Mode::Ok => {
-                    if is_start {
-                        self.create_recording();
-                    }
-                    Ok(())
-                }
-            }
+    impl Recorder for FakeRecorder {
+        fn capabilities(&self) -> Capabilities {
+            self.capabilities
         }
-    }
 
-    pub fn fast_recorder(folder: &Path, channel: FakeChannel) -> ShadowPlayRecorder<FakeChannel> {
-        ShadowPlayRecorder::new(folder, channel).with_timing(RenameTiming {
-            stable_for: Duration::from_millis(20),
-            poll: Duration::from_millis(10),
-            give_up_after: Duration::from_millis(500),
-        })
+        fn setup_checks(&self) -> &'static [RecorderCheck] {
+            self.checks
+        }
+
+        fn follow(&mut self, game: &GameIdentity) {
+            self.following = Some(game.name);
+        }
+
+        fn set_recordings_folder(&mut self, folder: &Path) {
+            self.folder = folder.to_path_buf();
+        }
+
+        fn start(&mut self, _since: SystemTime, _now: Duration) {
+            self.calls.push(Call::Start);
+            self.state = StartState::Starting;
+        }
+
+        /// A recording takes one poll to start: the first poll after `start`
+        /// still reports it starting.
+        fn start_state(&mut self, _now: Duration) -> StartState {
+            if self.state == StartState::Starting {
+                if !self.starts {
+                    self.state = StartState::Failed;
+                } else if self.in_progress.is_none() {
+                    self.write_recording();
+                } else {
+                    self.state = StartState::Started;
+                }
+            }
+            self.state
+        }
+
+        fn stop(&mut self) -> bool {
+            self.state = StartState::Failed;
+            self.finished = self.in_progress.take();
+            if self.finished.is_some() {
+                self.calls.push(Call::Stop);
+            }
+            self.finished.is_some()
+        }
+
+        fn finished_file(&mut self) -> Option<PathBuf> {
+            self.finished.take()
+        }
+
+        fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError> {
+            if let Some(failure) = self.test_failure.clone() {
+                return Err(failure);
+            }
+            self.calls.push(Call::Start);
+            self.write_recording();
+            self.calls.push(Call::Stop);
+            Ok(self.in_progress.take().unwrap())
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::testing::*;
     use super::*;
 
     #[test]
-    fn finds_only_recordings_newer_than_the_threshold() {
+    fn names_a_recording_after_its_match_id() {
         let dir = tempfile::tempdir().unwrap();
-        let before = SystemTime::now() - Duration::from_secs(1);
-        fs::write(dir.path().join("rec.MP4"), b"x").unwrap();
-        fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        let recording = dir.path().join("Deadlock 2026.11.18.mp4");
+        fs::write(&recording, b"x").unwrap();
 
-        let found = newest_recording_since(dir.path(), before).unwrap();
-        assert_eq!(found.file_name().unwrap(), "rec.MP4");
-        let later = SystemTime::now() + Duration::from_secs(100);
-        assert_eq!(newest_recording_since(dir.path(), later), None);
-        assert_eq!(
-            newest_recording_since(&dir.path().join("gone"), before),
-            None
-        );
+        let named = name_recording(&recording, "81038409").unwrap();
+        assert_eq!(named, dir.path().join("81038409.mp4"));
+        assert!(named.exists());
+        assert!(!recording.exists());
     }
 
     #[test]
-    fn never_stops_when_nothing_is_recording() {
+    fn a_match_id_with_unsafe_characters_still_names_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let mut recorder = fast_recorder(dir.path(), FakeChannel::new(None, Mode::Ok));
-        assert!(!recorder.stop(false, SystemTime::now()));
-        assert_eq!(recorder.channel().stops(), 0);
+        let recording = dir.path().join("raw.mkv");
+        fs::write(&recording, b"x").unwrap();
+
+        let named = name_recording(&recording, " a/b:c ").unwrap();
+        assert_eq!(named, dir.path().join("a_b_c.mkv"));
     }
 
     #[test]
-    fn stops_a_manually_started_recording() {
+    fn a_recording_keeps_its_name_when_the_match_id_gives_none() {
         let dir = tempfile::tempdir().unwrap();
-        let since = SystemTime::now() - Duration::from_secs(1);
-        fs::write(dir.path().join("manual.mp4"), b"x").unwrap();
-        let mut recorder = fast_recorder(dir.path(), FakeChannel::new(None, Mode::Ok));
-        assert!(recorder.stop(false, since));
-        assert_eq!(recorder.channel().stops(), 1);
-    }
+        let recording = dir.path().join("raw.mp4");
+        fs::write(&recording, b"x").unwrap();
 
-    #[test]
-    fn renames_the_recording_to_the_match_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let since = SystemTime::now() - Duration::from_secs(1);
-        fs::write(dir.path().join("Deadlock 2026.11.18.mp4"), b"x").unwrap();
-        let mut recorder = fast_recorder(dir.path(), FakeChannel::new(None, Mode::Ok));
-
-        let renamed = recorder.rename("81038409", since).unwrap();
-        assert_eq!(renamed, dir.path().join("81038409.mp4"));
-        assert!(renamed.exists());
-    }
-
-    #[test]
-    fn rename_gives_up_when_no_recording_appears() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut recorder = fast_recorder(dir.path(), FakeChannel::new(None, Mode::Ok));
-        assert_eq!(recorder.rename("1", SystemTime::now()), None);
-    }
-
-    #[test]
-    fn sanitize_replaces_unsafe_characters() {
-        assert_eq!(sanitize("81038409"), "81038409");
-        assert_eq!(sanitize(" a/b:c "), "a_b_c");
+        assert_eq!(name_recording(&recording, "  "), None);
+        assert!(recording.exists());
     }
 }
