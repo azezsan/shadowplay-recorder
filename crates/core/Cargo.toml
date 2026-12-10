@@ -28,6 +28,9 @@ windows = { version = "0.62", features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+# The safe registry API, for the login entry. The version Tauri's autostart
+# plugin already locks.
+windows-registry = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -409,4 +410,64 @@ pub fn focus_process(name: &str) -> bool {
         }
         GetForegroundWindow() == window
     }
+}
+
+/// The commands Windows runs when this user logs in, by name.
+const RUN_KEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+/// Task Manager's startup list: a value here can switch a `Run` entry off
+/// without removing it.
+const STARTUP_APPROVED_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// What Task Manager writes for an entry that is switched on.
+const STARTUP_APPROVED: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+/// `Ok(None)` when the key or value a registry call asked for is not there.
+fn if_present<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
+    // ERROR_FILE_NOT_FOUND as an HRESULT.
+    const NOT_FOUND: i32 = 0x8007_0002_u32 as i32;
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if e.code().0 == NOT_FOUND => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn login_command(name: &str) -> io::Result<Option<String>> {
+    use windows_registry::CURRENT_USER;
+
+    let run = CURRENT_USER
+        .open(RUN_KEY)
+        .and_then(|key| key.get_string(name));
+    let Some(command) = if_present(run)? else {
+        return Ok(None);
+    };
+    let approved = CURRENT_USER
+        .open(STARTUP_APPROVED_KEY)
+        .and_then(|key| key.get_value(name));
+    // Switched on unless Task Manager wrote a time it was switched off at,
+    // which is the last eight bytes.
+    let switched_off = if_present(approved)?.is_some_and(|value| {
+        let bytes: &[u8] = &value;
+        bytes.len() >= 8 && bytes[bytes.len() - 8..].iter().any(|&byte| byte != 0)
+    });
+    Ok((!switched_off).then_some(command))
+}
+
+pub fn set_login_command(name: &str, command: Option<&str>) -> io::Result<()> {
+    use windows_registry::{CURRENT_USER, Type};
+
+    let Some(command) = command else {
+        let removed = CURRENT_USER
+            .options()
+            .write()
+            .open(RUN_KEY)
+            .and_then(|key| key.remove_value(name));
+        return if_present(removed).map(|_| ());
+    };
+    CURRENT_USER.create(RUN_KEY)?.set_string(name, command)?;
+    let approved = CURRENT_USER.options().write().open(STARTUP_APPROVED_KEY);
+    if let Some(key) = if_present(approved)? {
+        key.set_bytes(name, Type::Bytes, &STARTUP_APPROVED)?;
+    }
+    Ok(())
 }
