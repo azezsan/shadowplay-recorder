@@ -11,8 +11,9 @@ use std::rc::Rc;
 use std::sync::mpsc::Sender;
 
 use gpui_kit::Context;
-use recorder_core::game::{DEADLOCK, GameIdentity};
+use recorder_core::game::GameIdentity;
 use recorder_core::hotkeys::Hotkeys;
+use recorder_core::quality::Screen;
 use recorder_core::settings::{Draft, Refusal, Settings};
 use recorder_core::start_with_windows::StartWithWindows;
 
@@ -30,6 +31,9 @@ pub struct SettingsStore {
     pub disk_total: fn(&Path) -> Option<u64>,
     /// Held by Windows, not by the settings file.
     pub start_with_windows: Rc<dyn StartWithWindows>,
+    /// The main screen, for what the Quality page offers. `None` when it
+    /// cannot be read.
+    pub screen: fn() -> Option<Screen>,
 }
 
 /// Why a draft was not saved.
@@ -50,11 +54,9 @@ impl SettingsStore {
     /// Saves what the window holds. On a refusal or a failed write nothing
     /// changes: not the file, not the engine, not `saved`.
     pub fn save(&mut self, draft: &Draft, cx: &mut Context<Self>) -> Result<(), SaveError> {
-        let mut settings = draft
+        let settings = draft
             .check(&self.saved, self.disk_total)
             .map_err(SaveError::Refused)?;
-        // ShadowPlay saves each game's recordings in a folder of its own.
-        settings.use_game_subfolder(&DEADLOCK);
         self.keep(settings, cx)
     }
 
@@ -182,6 +184,7 @@ pub mod testing {
                 engine: None,
                 disk_total: |_| None,
                 start_with_windows: Rc::new(FakeStartWithWindows::default()),
+                screen: || None,
             }
         }
     }

@@ -3,13 +3,13 @@
 //! headings.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Facts, Item, Kind};
+use super::{Facts, Item, Kind, title};
 
 /// The least width of a card and the space between two, in pixels.
 const CARD_WIDTH: f32 = 240.;
@@ -192,6 +192,25 @@ impl Listing {
         }
     }
 
+    /// Shows the item at `path` as kept or not, ahead of the next scan.
+    pub fn set_kept(&mut self, path: &Path, kept: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+            item.kept = kept;
+        }
+    }
+
+    /// The item at `from` was renamed to `to` by the app: it is the same
+    /// item under its new title, not one that arrived.
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == from) {
+            item.path = to.to_path_buf();
+            item.title = title(to);
+        }
+        if self.new.remove(from) {
+            self.new.insert(to.to_path_buf());
+        }
+    }
+
     /// The counts beside All, Videos and Screenshots, in the folder shown.
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
@@ -308,6 +327,7 @@ mod tests {
             size: 1,
             facts: None,
             made_by_the_app: false,
+            kept: false,
             path,
         }
     }
@@ -397,6 +417,28 @@ mod tests {
                 "g"
             ]
         );
+    }
+
+    #[test]
+    fn an_item_the_app_renamed_is_the_same_item_and_not_a_new_one() {
+        let mut listing = listing(vec![item("Deadlock/a.mp4", "2026-12-10T20:00:00")]);
+        let arrived = item("Deadlock/b 2026-12-10 20-30-00.mp4", "2026-12-10T20:30:00");
+        listing.scanned(vec![arrived.clone(), listing.items()[0].clone()]);
+        assert!(listing.is_new(&arrived));
+        let renamed = Path::new("Deadlock/ace 2026-12-10 20-30-00.mp4");
+
+        listing.renamed(&arrived.path, renamed);
+        listing.set_kept(renamed, true);
+
+        let shown = &listing.items()[0];
+        assert_eq!((shown.title.as_str(), shown.kept), ("ace", true));
+        assert!(listing.is_new(shown));
+        // The scan that follows finds nothing it did not know.
+        let mut rescanned = listing.items().to_vec();
+        rescanned[1].kept = false;
+        listing.opened();
+        listing.scanned(rescanned);
+        assert!(!listing.is_new(&listing.items()[0]));
     }
 
     #[test]

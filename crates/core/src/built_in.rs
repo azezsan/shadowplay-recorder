@@ -40,6 +40,13 @@
 //! - The recorder process is told the sound rows and the game they are for
 //!   whenever it comes up and whenever either changes. A change of level or
 //!   mute reaches a recording that is running; nothing is restarted for it.
+//! - Each start names the ways to record, first to last, planned from the
+//!   quality settings, the screen and the encoders the PC has
+//!   (`encoders::plan`). An encoder that would not start, or started and
+//!   encoded nothing, is left out of the next plans for a while
+//!   (`encoders::LeftOut`).
+//! - A change of quality is used from the next start. A recording in
+//!   progress keeps the quality it began with.
 //!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
@@ -51,8 +58,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::encoders::{self, LeftOut, LeftOutFor, PcFacts, Remembered};
 use crate::game::GameIdentity;
 use crate::platform::{self, DiskSpace};
+use crate::quality::{Quality, Screen};
 use crate::recorder::{Capabilities, Recorder, RecorderCheck, Shot, StartState};
 use crate::recorder_process::protocol::{
     Capture, Command, EngineKind, Event, FollowedGame, VideoSettings,
@@ -175,6 +184,12 @@ pub trait Pc {
     fn disk_space(&self, folder: &Path) -> Option<DiskSpace>;
     /// Keeps the PC from going to sleep, or lets it again.
     fn keep_awake(&mut self, awake: bool);
+    /// The main screen. `None` when it cannot be read.
+    fn screen(&self) -> Option<Screen>;
+    /// What can make an encoder that failed work again.
+    fn facts(&self) -> PcFacts;
+    /// The time of day, in seconds since 1970.
+    fn wall(&self) -> u64;
     /// Whether the PC woke from sleep since this was last asked.
     fn woke(&mut self) -> bool;
 }
@@ -193,6 +208,23 @@ impl Pc for ThisPc {
 
     fn keep_awake(&mut self, awake: bool) {
         platform::keep_awake(awake);
+    }
+
+    fn screen(&self) -> Option<Screen> {
+        platform::main_screen()
+    }
+
+    fn facts(&self) -> PcFacts {
+        PcFacts {
+            driver: platform::graphics_drivers(),
+            started: platform::pc_started(),
+        }
+    }
+
+    fn wall(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
     }
 
     fn woke(&mut self) -> bool {
@@ -278,7 +310,15 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// The game the recorder process is to capture. Each process is told
     /// when it is ready, because a new one knows nothing of it.
     follows: Option<FollowedGame>,
-    video: VideoSettings,
+    /// The quality the next start is planned from. `None` until the first
+    /// settings arrive.
+    quality: Option<Quality>,
+    /// The encoders that failed lately.
+    left_out: LeftOut,
+    /// Where `left_out` is kept between runs of the app.
+    memory: Option<PathBuf>,
+    /// The encoder the engine last started with.
+    encoder: Option<String>,
     process: Process,
     /// How many times in a row the recorder process ended early.
     early_ends: usize,
@@ -350,15 +390,32 @@ impl BuiltInRecorder<RecorderProcess, ThisPc> {
     }
 }
 
+/// What the file at `path` remembers about encoders. Nothing when it is
+/// missing or cannot be read.
+fn load_memory(path: &Path) -> Remembered {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str(&text)
+                .inspect_err(|e| log::warn!("the encoder memory is unreadable, starting over: {e}"))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
 impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     pub fn new(link: L, pc: P) -> Self {
+        let left_out = LeftOut::new(Remembered::default(), &pc.facts(), pc.wall());
         Self {
             link,
             pc,
             folder: PathBuf::new(),
             game: "the game".to_string(),
             follows: None,
-            video: VideoSettings::default(),
+            quality: None,
+            left_out,
+            memory: None,
+            encoder: None,
             process: Process::Down {
                 start_at: Duration::ZERO,
             },
@@ -405,6 +462,68 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         if let Err(e) = told {
             log::warn!("could not tell the recorder process the sound rows: {e}");
         }
+    }
+
+    /// Keeps what is learnt about encoders that fail in `file`, and starts
+    /// from what an earlier run of the app left there.
+    pub fn with_memory(mut self, file: PathBuf) -> Self {
+        self.left_out = LeftOut::new(load_memory(&file), &self.pc.facts(), self.pc.wall());
+        self.memory = Some(file);
+        self.save_memory();
+        self
+    }
+
+    fn save_memory(&self) {
+        let Some(file) = &self.memory else {
+            return;
+        };
+        let saved = serde_json::to_string_pretty(self.left_out.remembered())
+            .map_err(io::Error::from)
+            .and_then(|text| {
+                if let Some(folder) = file.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                std::fs::write(file, text)
+            });
+        if let Err(e) = saved {
+            log::warn!("could not keep the encoder memory: {e}");
+        }
+    }
+
+    /// The ways to make the next recording, first to last.
+    fn video(&self) -> VideoSettings {
+        let Process::Ready { encoders, .. } = &self.process else {
+            return VideoSettings::default();
+        };
+        let screen = self.pc.screen().unwrap_or_else(|| {
+            log::warn!("Windows does not say what the screen is; taking it for 1920×1080 at 60");
+            Screen::ASSUMED
+        });
+        let (now, wall) = (self.now, self.pc.wall());
+        let attempts = encoders::plan(
+            &self.quality.unwrap_or_default(),
+            screen,
+            encoders,
+            |encoder| self.left_out.is_left_out(encoder, now, wall),
+        );
+        VideoSettings { attempts }
+    }
+
+    /// Notes that `encoder` did not record, and leaves it out for a while.
+    fn encoder_failed(&mut self, encoder: &str, reason: &str) {
+        let wall = self.pc.wall();
+        match self.left_out.failed(encoder, self.now, wall) {
+            LeftOutFor::Run(wait) => log::warn!(
+                "the encoder {encoder} did not record ({reason}); it is left out for {} minutes",
+                wait.as_secs() / 60
+            ),
+            LeftOutFor::Week => log::warn!(
+                "the encoder {encoder} did not record ({reason}), as in an earlier run of the \
+                 app; it is left out for a week, or until the graphics driver is updated, the \
+                 PC is restarted or a quality is chosen again"
+            ),
+        }
+        self.save_memory();
     }
 
     /// What is wrong with recording now, for the Status page. This is where
@@ -454,7 +573,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     pub fn readiness(&self) -> Readiness {
         match &self.process {
             Process::Ready { stand_in: true, .. } => Readiness::StandIn,
-            Process::Ready { encoders, .. } if encoders.is_empty() => Readiness::NoEncoder,
+            Process::Ready { encoders, .. } if encoders::in_order(encoders).is_empty() => {
+                Readiness::NoEncoder
+            }
             Process::Ready { .. } => Readiness::Ready,
             _ => match &self.trouble {
                 Some(trouble) => Readiness::Failed(trouble.clone()),
@@ -751,6 +872,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     log::info!("the engine started recording, encoding with {encoder} on {by}");
                     self.on_processor = !hardware;
                     *attempt = Attempt::Unconfirmed { since: now, file };
+                    self.encoder = Some(encoder);
                 }
             }
             Notice::Event(Event::StartFailed { reason }) => {
@@ -765,6 +887,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 }
             }
             Notice::Event(Event::Progress { frames }) => self.hear_progress(frames),
+            Notice::Event(Event::EncoderFailed { encoder, reason }) => {
+                self.encoder_failed(&encoder, &reason);
+            }
             Notice::Event(Event::Capture {
                 capture,
                 reason,
@@ -896,6 +1021,12 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     next_disk_check: now + DISK_CHECK_INTERVAL,
                 };
                 self.pc.keep_awake(true);
+                // An encoder that records is no longer one that fails.
+                if let Some(encoder) = &self.encoder
+                    && self.left_out.worked(encoder)
+                {
+                    self.save_memory();
+                }
             }
             Recording::Running {
                 since,
@@ -960,7 +1091,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 let file = working_name(&self.folder);
                 let start = Command::Start {
                     file: file.clone(),
-                    video: self.video,
+                    video: self.video(),
                 };
                 // A start that cannot be sent means the process is going;
                 // its exit is heard next and a new one gets the start.
@@ -977,6 +1108,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 ));
             }
             (_, Some(at)) if since(at) >= NO_PICTURE_FOR => {
+                if let Some(encoder) = self.encoder.take() {
+                    self.encoder_failed(&encoder, "it started and encoded no picture");
+                }
                 self.stalled(&format!(
                     "the engine started but encoded no picture for {} s",
                     NO_PICTURE_FOR.as_secs()
@@ -1157,12 +1291,37 @@ fn working_name(folder: &Path) -> PathBuf {
         .expect("some name is free")
 }
 
+impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
+    /// Takes the quality the settings name. A changed one is used from the
+    /// next start: a recording in progress keeps the quality it began with.
+    fn choose_quality(&mut self, quality: Quality) {
+        match self.quality {
+            Some(now) if now == quality => return,
+            // Choosing again is also a wish to try every encoder again.
+            Some(_) => {
+                self.left_out.fresh_choice();
+                self.save_memory();
+                if matches!(self.recording, Recording::Idle) {
+                    log::info!("the quality changed: {quality:?}");
+                } else {
+                    log::info!(
+                        "the quality changed: {quality:?}; it is used from the next recording"
+                    );
+                }
+            }
+            None => log::info!("the quality: {quality:?}"),
+        }
+        self.quality = Some(quality);
+    }
+}
+
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
     /// Instant replay comes with later work.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             pause: true,
             play_sessions: true,
+            game_folders: true,
             screenshots: true,
             ..Capabilities::default()
         }
@@ -1217,6 +1376,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
             }
             self.tell_the_apps();
         }
+        self.choose_quality(settings.quality);
     }
 
     fn follow(&mut self, game: &GameIdentity) {
@@ -1334,7 +1494,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         log::info!("test recording: starting");
         let recording = self
             .link
-            .record_for(file, self.video, TEST_LENGTH)
+            .record_for(file, self.video(), TEST_LENGTH)
             .inspect_err(|reason| log::warn!("test recording: failed: {reason}"))
             .map_err(failed)?;
         log::info!("test recording: passed, recorded {:?}", recording.file);
@@ -1389,6 +1549,10 @@ mod tests {
         /// Whether a recording is encoded by the graphics card.
         hardware: bool,
         short: Result<ShortRecording, String>,
+        /// The encoders that will not start.
+        broken: Vec<&'static str>,
+        /// What the last short recording was asked for.
+        short_video: Option<VideoSettings>,
     }
 
     #[derive(Clone)]
@@ -1440,15 +1604,43 @@ mod tests {
             }
             wire.sent.push(command.clone());
             let answer = match command {
-                Command::Start { file, .. } => match wire.on_start.clone() {
+                Command::Start { file, video } => match wire.on_start.clone() {
                     OnStart::Starts => {
-                        fs::write(file, fragments()).unwrap();
-                        wire.recording = Some(file.clone());
-                        Some(Event::Started {
-                            file: file.clone(),
-                            encoder: "obs_nvenc_h264_tex".into(),
-                            hardware: wire.hardware,
-                        })
+                        // As the engine does: the first way that starts,
+                        // after saying which encoders would not.
+                        let broken = wire.broken.clone();
+                        let works = |id: &String| !broken.contains(&id.as_str());
+                        let mut failed: Vec<&String> = Vec::new();
+                        let mut started = None;
+                        for attempt in &video.attempts {
+                            if works(&attempt.encoder) {
+                                started = Some(attempt.encoder.clone());
+                                break;
+                            }
+                            if !failed.contains(&&attempt.encoder) {
+                                failed.push(&attempt.encoder);
+                            }
+                        }
+                        for encoder in failed {
+                            wire.notices.push_back(Notice::Event(Event::EncoderFailed {
+                                encoder: encoder.clone(),
+                                reason: "no session".into(),
+                            }));
+                        }
+                        match started {
+                            Some(encoder) => {
+                                fs::write(file, fragments()).unwrap();
+                                wire.recording = Some(file.clone());
+                                Some(Event::Started {
+                                    file: file.clone(),
+                                    hardware: wire.hardware && encoders::is_hardware(&encoder),
+                                    encoder,
+                                })
+                            }
+                            None => Some(Event::StartFailed {
+                                reason: "no encoder started".into(),
+                            }),
+                        }
                     }
                     OnStart::Fails(reason) => Some(Event::StartFailed {
                         reason: reason.into(),
@@ -1522,9 +1714,10 @@ mod tests {
         fn record_for(
             &mut self,
             _file: PathBuf,
-            _video: VideoSettings,
+            video: VideoSettings,
             _length: Duration,
         ) -> Result<ShortRecording, String> {
+            self.0.borrow_mut().short_video = Some(video);
             self.0.borrow().short.clone()
         }
     }
@@ -1534,6 +1727,9 @@ mod tests {
         free: Option<u64>,
         /// Each change of whether the PC is kept awake.
         awake: Vec<bool>,
+        screen: Option<Screen>,
+        /// The graphics driver's version.
+        driver: &'static str,
         /// The PC woke from sleep and nobody asked yet.
         woke: bool,
     }
@@ -1554,6 +1750,21 @@ mod tests {
             self.0.borrow_mut().awake.push(awake);
         }
 
+        fn screen(&self) -> Option<Screen> {
+            self.0.borrow().screen
+        }
+
+        fn facts(&self) -> PcFacts {
+            PcFacts {
+                driver: self.0.borrow().driver.to_string(),
+                started: 1_000_000,
+            }
+        }
+
+        fn wall(&self) -> u64 {
+            1_000_600
+        }
+
         fn woke(&mut self) -> bool {
             std::mem::take(&mut self.0.borrow_mut().woke)
         }
@@ -1571,6 +1782,12 @@ mod tests {
         /// A recorder whose process comes up with one graphics card
         /// encoder, counts frames, and has a disk with plenty of room.
         fn new() -> Self {
+            Self::on_pc(None, "32.0.15.6094")
+        }
+
+        /// The same, on a PC with this graphics driver, keeping what it
+        /// learns about encoders in `memory`.
+        fn on_pc(memory: Option<&Path>, driver: &'static str) -> Self {
             let wire = Rc::new(RefCell::new(Wire {
                 running: false,
                 started: 0,
@@ -1588,14 +1805,25 @@ mod tests {
                 on_screenshot: Some(Ok(false)),
                 hardware: true,
                 short: Err("not set up".into()),
+                broken: Vec::new(),
+                short_video: None,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
                 awake: Vec::new(),
+                screen: Some(Screen {
+                    width: 1920,
+                    height: 1080,
+                    refresh: 144,
+                }),
+                driver,
                 woke: false,
             }));
             let folder = tempfile::tempdir().unwrap();
             let mut recorder = BuiltInRecorder::new(FakeLink(wire.clone()), FakePc(disk.clone()));
+            if let Some(memory) = memory {
+                recorder = recorder.with_memory(memory.to_path_buf());
+            }
             recorder.set_recordings_folder(folder.path());
             recorder.follow(&DEADLOCK);
             Self {
@@ -1641,6 +1869,37 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+
+        /// The ways each start named, as (encoder, B-frames) pairs.
+        fn plans(&self) -> Vec<Vec<(String, u8)>> {
+            let wire = self.wire.borrow();
+            wire.sent
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Start { video, .. } => Some(
+                        video
+                            .attempts
+                            .iter()
+                            .map(|attempt| (attempt.encoder.clone(), attempt.b_frames))
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Stops the recording and takes its file.
+        fn finish(&mut self) {
+            assert!(self.recorder.stop());
+            assert!(self.recorder.finished_file().is_some());
+        }
+
+        fn choose(&mut self, quality: Quality) {
+            self.recorder.apply_settings(&Settings {
+                quality,
+                ..Settings::default()
+            });
         }
 
         fn sent(&self, command: &Command) -> usize {
@@ -2808,6 +3067,252 @@ mod tests {
         assert!(!f.recorder.set_paused(true));
         assert!(!f.recorder.is_paused());
         assert_eq!(f.sent(&Command::Pause { paused: true }), 0);
+    }
+
+    const NVENC: &str = "obs_nvenc_h264_tex";
+    const X264: &str = "obs_x264";
+
+    fn ways(ways: &[(&str, u8)]) -> Vec<(String, u8)> {
+        ways.iter().map(|(id, b)| (id.to_string(), *b)).collect()
+    }
+
+    #[test]
+    fn a_start_names_the_ways_to_record_from_the_quality_the_screen_and_the_encoders() {
+        use crate::recorder_process::protocol::Attempt;
+        let mut f = Fixture::new();
+        f.record();
+
+        let wire = f.wire.borrow();
+        let Some(Command::Start { video, .. }) = wire
+            .sent
+            .iter()
+            .find(|command| matches!(command, Command::Start { .. }))
+        else {
+            panic!("no start was sent");
+        };
+        // A new install on a 1080p screen: Balanced H.264 at 60, on the
+        // card with and without B-frames, then on the processor at 30.
+        let card = |b_frames| Attempt {
+            encoder: NVENC.into(),
+            height: 1080,
+            frames_per_second: 60,
+            quality: 30,
+            top_kbps: 24_357,
+            b_frames,
+        };
+        assert_eq!(
+            video.attempts,
+            [
+                card(2),
+                card(0),
+                Attempt {
+                    encoder: X264.into(),
+                    height: 1080,
+                    frames_per_second: 30,
+                    quality: 30,
+                    top_kbps: 14_483,
+                    b_frames: 2,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoder_that_would_not_start_is_left_out_for_thirty_minutes() {
+        let mut f = Fixture::new();
+        f.wire.borrow_mut().broken = vec![NVENC];
+        f.record();
+        f.finish();
+
+        f.start();
+        f.run_recording(2);
+        f.finish();
+        // Half an hour on it is tried again.
+        f.now += Duration::from_secs(30 * 60);
+        f.run(1);
+        f.start();
+
+        assert_eq!(
+            f.plans(),
+            [
+                ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]),
+                ways(&[(X264, 2)]),
+                ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoder_that_starts_and_encodes_nothing_is_left_out_of_the_next_try() {
+        let mut f = Fixture::new();
+        f.run(1);
+        f.start();
+        // No picture for ten seconds, then a new process and a new start.
+        f.run(15);
+
+        assert_eq!(
+            f.plans(),
+            [
+                ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]),
+                ways(&[(X264, 2)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoder_that_records_again_is_no_longer_left_out() {
+        let mut f = Fixture::new();
+        f.wire.borrow_mut().broken = vec![NVENC, X264];
+        f.run(1);
+        f.start();
+        f.run(1);
+        // Both failed, so both are tried again; now the card works.
+        f.wire.borrow_mut().broken = vec![X264];
+        f.wire.borrow_mut().frames = Some(Some(30));
+        assert_eq!(f.run(10), StartState::Started);
+        f.finish();
+        f.start();
+
+        let plans = f.plans();
+        assert_eq!(
+            plans.last().unwrap(),
+            &ways(&[(NVENC, 2), (NVENC, 0)]),
+            "{plans:?}"
+        );
+    }
+
+    #[test]
+    fn a_change_of_quality_waits_for_the_recording_in_progress_to_end() {
+        use crate::quality::Codec;
+        let mut f = Fixture::new();
+        f.wire.borrow_mut().ready = Some(obs(&[NVENC, "obs_nvenc_hevc_tex", X264]));
+        f.choose(Quality::default());
+        f.record();
+
+        f.choose(Quality {
+            codec: Codec::Hevc,
+            frames_per_second: 120,
+            ..Quality::default()
+        });
+        assert_eq!(f.run_recording(5), StartState::Started);
+
+        // Nothing was said to the recorder process about it.
+        assert_eq!(f.plans().len(), 1);
+        assert_eq!(f.wire.borrow().kills, 0);
+        assert_eq!(f.sent(&Command::Stop), 0);
+
+        f.finish();
+        f.start();
+        let wire = f.wire.borrow();
+        let Some(Command::Start { video, .. }) = wire.sent.last() else {
+            panic!("no second start");
+        };
+        assert_eq!(video.attempts[0].encoder, "obs_nvenc_hevc_tex");
+        assert_eq!(video.attempts[0].frames_per_second, 120);
+    }
+
+    #[test]
+    fn choosing_a_quality_again_gives_a_left_out_encoder_a_new_try() {
+        use crate::quality::Level;
+        let mut f = Fixture::new();
+        f.choose(Quality::default());
+        f.wire.borrow_mut().broken = vec![NVENC];
+        f.record();
+        f.finish();
+
+        // Saving the same settings again is no choice.
+        f.choose(Quality::default());
+        f.start();
+        f.run_recording(2);
+        f.finish();
+        f.choose(Quality {
+            level: Level::High,
+            ..Quality::default()
+        });
+        f.start();
+
+        assert_eq!(
+            f.plans()[1..],
+            [
+                ways(&[(X264, 2)]),
+                ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_encoder_that_failed_in_two_runs_of_the_app_is_left_out_from_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = dir.path().join("data").join("encoders.json");
+        for _run in 0..2 {
+            let mut f = Fixture::on_pc(Some(&memory), "32.0.15.6094");
+            f.wire.borrow_mut().broken = vec![NVENC];
+            f.record();
+            // Each of the two runs tried it first.
+            assert_eq!(f.plans()[0][0], (NVENC.to_string(), 2));
+        }
+
+        let mut third = Fixture::on_pc(Some(&memory), "32.0.15.6094");
+        third.record();
+        assert_eq!(third.plans(), [ways(&[(X264, 2)])]);
+
+        // A new graphics driver, and it is tried again.
+        let mut updated = Fixture::on_pc(Some(&memory), "32.0.15.7000");
+        updated.record();
+        assert_eq!(updated.plans()[0][0], (NVENC.to_string(), 2));
+    }
+
+    #[test]
+    fn an_encoder_memory_that_cannot_be_read_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = dir.path().join("encoders.json");
+        fs::write(&memory, "not json").unwrap();
+
+        let mut f = Fixture::on_pc(Some(&memory), "32.0.15.6094");
+        f.record();
+
+        assert_eq!(f.plans()[0][0], (NVENC.to_string(), 2));
+        assert!(
+            fs::read_to_string(&memory)
+                .unwrap()
+                .contains("32.0.15.6094")
+        );
+    }
+
+    #[test]
+    fn a_screen_windows_does_not_describe_is_taken_for_1080p() {
+        let mut f = Fixture::new();
+        f.disk.borrow_mut().screen = None;
+        f.record();
+
+        let wire = f.wire.borrow();
+        let Some(Command::Start { video, .. }) = wire
+            .sent
+            .iter()
+            .find(|command| matches!(command, Command::Start { .. }))
+        else {
+            panic!("no start");
+        };
+        assert_eq!(video.attempts[0].height, 1080);
+    }
+
+    #[test]
+    fn a_test_recording_is_made_the_way_a_recording_would_be() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        let _ = f.recorder.test_recording();
+
+        let wire = f.wire.borrow();
+        let asked: Vec<(String, u8)> = wire
+            .short_video
+            .as_ref()
+            .expect("a short recording was asked for")
+            .attempts
+            .iter()
+            .map(|attempt| (attempt.encoder.clone(), attempt.b_frames))
+            .collect();
+        assert_eq!(asked, ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]));
     }
 
     // Screenshots (#83).

@@ -4,6 +4,8 @@
 //! After every step it works out the one notice the Status page shows, from
 //! what the recorder lists and the other recorders found running, and sends
 //! it when it changes.
+//! It also notes each recording the engine saved in the library's index as
+//! one the app made.
 //!
 //! A screenshot that was taken is answered here with the shutter sound.
 //! While one is being taken the engine is stepped many times a second, so
@@ -19,18 +21,21 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use recorder_core::built_in::BuiltInRecorder;
-use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
+use recorder_core::engine::{Engine, Host, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::hotkeys::Action;
+use recorder_core::library::Kind;
 use recorder_core::notices::{self, OtherRecorders};
 use recorder_core::platform::ProcessWindow;
 use recorder_core::recorder::Recorder;
 use recorder_core::recorder_process::ShortRecording;
+use recorder_core::session::GameWindow;
 use recorder_core::session::Phase;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
 use crate::app::AppEvent;
+use crate::library::LibraryFiles;
 use crate::pages::test_recording;
 
 /// How often the setup checklist is checked again. A check reads Steam's
@@ -62,7 +67,11 @@ pub enum EngineRequest {
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
+    // Where the recorder keeps what it learns about video encoders that
+    // fail; without one that is forgotten at exit.
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    library: LibraryFiles,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
@@ -72,7 +81,9 @@ pub fn spawn(
             run(
                 settings,
                 told_file.as_deref(),
+                encoder_memory,
                 marks_file,
+                &library,
                 &events,
                 &received,
             )
@@ -84,13 +95,18 @@ pub fn spawn(
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    library: &LibraryFiles,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
 ) {
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
-    let recorder = BuiltInRecorder::beside_current_exe();
+    let mut recorder = BuiltInRecorder::beside_current_exe();
+    if let Some(file) = encoder_memory {
+        recorder = recorder.with_memory(file);
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
@@ -128,6 +144,7 @@ fn run(
             let _ = events.send_blocking(AppEvent::Status(status));
         }
         for screenshot in engine.take_screenshots() {
+            library.index(|index| index.made(&screenshot.file, Kind::Screenshot));
             // Kept out of a recording: the recorder process records no
             // sound of the app's, and says when it cannot help it.
             if !screenshot.silent {
@@ -137,6 +154,7 @@ fn run(
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
+        note_saved(&mut engine, library);
         if others_looked.is_none_or(|at| at.elapsed() >= OTHER_RECORDERS_INTERVAL) {
             others_looked = Some(Instant::now());
             let game_running = sent.phase != Phase::Idle;
@@ -192,6 +210,7 @@ fn run(
             }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
+                note_saved(&mut engine, library);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -205,5 +224,16 @@ fn run(
             // Nobody is left to ask for anything; keep stepping.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
         }
+    }
+}
+
+/// Notes the recordings the engine has just saved in the library's index,
+/// so the library knows the app made them.
+fn note_saved<R: Recorder, W: GameWindow, H: Host>(
+    engine: &mut Engine<R, W, H>,
+    library: &LibraryFiles,
+) {
+    for saved in engine.take_saved_recordings() {
+        library.index(|index| index.made(&saved.file, Kind::Recording));
     }
 }

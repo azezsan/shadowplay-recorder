@@ -51,13 +51,29 @@ How the library page (`crates/app/src/pages/library.rs`) shows thousands of card
 
 ## Showing a video
 
-How the player page (`crates/app/src/pages/player.rs`) puts decoded pictures on screen:
+How a playback (`crates/app/src/player/playback.rs`) puts decoded pictures on screen:
 
 - **A picture is an image made from memory.** `RenderImage::new` takes BGRA bytes wrapped in the `image` crate's RGBA type, and `img(Arc<RenderImage>)` draws it. GPUI uploads each new image to a texture of its own. There is no way to hand GPUI a texture that is already on the graphics card.
-- **The old image must be dropped by hand.** `Window::drop_image` removes an image's texture; without it every picture stays in GPUI's texture store. The page drops the picture it replaces in the same step that sets the new one. `App::drop_image` does the same from outside a draw.
-- **`Window::request_animation_frame`** asks for the view to be drawn again on the screen's next refresh. The page calls it on every draw while a video plays, and takes the picture that is due each time.
+- **The old image must be dropped by hand.** `Window::drop_image` removes an image's texture; without it every picture stays in GPUI's texture store. The playback drops the picture it replaces in the same step that sets the new one. `App::drop_image` does the same from outside a draw.
+- **`Window::request_animation_frame`** asks for the view to be drawn again on the screen's next refresh. The playback calls it on every draw while a video plays, and takes the picture that is due each time.
 - **No refresh arrives while the window cannot be seen** (minimized, covered, or the screen locked, on macOS at least). Nothing that must keep going may hang on a draw: the player's clock runs on sound, not on draws.
 - **`App::prompt_for_paths`** shows the system's file chooser. It cannot filter by file type; a chooser that can needs `rfd`.
+
+## The player's keys, mouse and full screen
+
+What the player (`crates/app/src/player/mod.rs`) leans on:
+
+- **Keys go to the element that tracks the focus.** The player's root has `.track_focus(&handle)` and takes the keyboard with `window.focus(&handle, cx)` when a video opens. `capture_key_down` on it sees a key before the focused control inside it does, and `cx.stop_propagation()` keeps the key from that control. Without the capture, Space would also press the button last clicked.
+- **A key's name** is `keystroke.key`: `space`, `left`, `pageup`, `delete`, `escape`, `,`, `.`, a digit or a letter. `keystroke.modifiers.control` is Ctrl.
+- **An occluding element hides the ones behind it from the mouse**, its own parent included: `.occlude()` stops clicks, hover, moves and the wheel from reaching anything drawn earlier. So `on_mouse_move` and `on_scroll` on the player's root never fire once its children occlude; the listeners sit on each occluding layer instead.
+- **A mouse move may arrive without the mouse moving,** when what is under a resting pointer changes. The player compares the position with the last one before it counts a move, so it does not depend on this either way.
+- **A double click** is a click whose `ClickEvent::click_count()` is 2, after one whose count is 1.
+- **The wheel** is `ScrollEvent::delta`: `ScrollDelta::Lines` from a wheel, `ScrollDelta::Pixels` from a touchpad. The player takes a positive `y` as up; nobody has turned a real wheel over it yet.
+- **`Window::toggle_fullscreen`** and `Window::is_fullscreen` are the whole full-screen API.
+- **There is no call that hides the pointer.** GPUI hides it by itself when a key that types a character is pressed and shows it again when the mouse moves (`CursorHideMode`, on by default). The player gets the same effect by handing the window a key press of its own (`f35`, with an empty character) through `Window::dispatch_event`, from `Window::defer` so that it runs after the draw. Nobody has seen this work on Windows yet.
+- **A popup menu gives the keyboard back to its button** when it closes. The player's speed menu puts it back on the player itself in each entry's `on_click`.
+- **`App::reveal_path(path)`** shows a file in the file manager, selected.
+- **`Context::on_release`** runs when a view is dropped, with the app at hand. The player uses it to stop the sound when the window is closed on a playing video.
 
 ## Testing
 
