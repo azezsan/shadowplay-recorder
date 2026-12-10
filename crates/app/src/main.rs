@@ -16,6 +16,9 @@
 //!
 //! The activity's logger (`activity`) sends into the same channel.
 //!
+//! A fourth thread hears the hotkeys (`hotkeys`) and hands each press to
+//! the engine thread, as the tray does for its recording items.
+//!
 //! A site's own page opens in a window apart from that one (`site_window`).
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -28,6 +31,7 @@
 mod activity;
 mod app;
 mod engine;
+mod hotkeys;
 mod pages;
 mod settings;
 mod site_window;
@@ -122,7 +126,10 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
-            let engine = engine::spawn(settings.clone(), events.clone());
+            let marks_file = dirs::data_local_dir()
+                .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
+            let engine = engine::spawn(settings.clone(), marks_file, events.clone());
+            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
             pages::test_recording::install(engine.clone(), cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
@@ -143,6 +150,10 @@ fn main() -> ExitCode {
                         Ok(()) => return,
                         Err(_) => AppEvent::Quit,
                     },
+                    TrayAction::Act(action) => {
+                        let _ = engine.send(EngineRequest::Act(action));
+                        return;
+                    }
                 };
                 let _ = events.send_blocking(event);
             })

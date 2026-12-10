@@ -1,5 +1,6 @@
 //! The tray icon and its menu. A left click opens the window; the menu
-//! opens the window, opens the recordings folder, or quits.
+//! opens the window, starts, pauses or stops a recording, opens the
+//! recordings folder, or quits.
 //!
 //! GPUI has no tray, so this uses the `tray-icon` crate, which must be
 //! created on the main thread once GPUI's event loop runs.
@@ -7,12 +8,15 @@
 use std::error::Error;
 
 use recorder_core::engine::Status;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem};
+use recorder_core::hotkeys::Action;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const OPEN: &str = "open";
 const OPEN_RECORDINGS: &str = "open-recordings";
 const QUIT: &str = "quit";
+const RECORD: &str = "record";
+const PAUSE_RECORDING: &str = "pause-recording";
 
 /// What the player chose on the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +24,8 @@ pub enum TrayAction {
     OpenWindow,
     OpenRecordingsFolder,
     Quit,
+    /// Do what a hotkey would: the tray's items for recording by hand.
+    Act(Action),
 }
 
 /// The tray icon. Dropping it removes the icon.
@@ -35,6 +41,17 @@ pub fn install(
 ) -> Result<Tray, Box<dyn Error>> {
     let menu = Menu::with_items(&[
         &MenuItem::with_id(OPEN, "Open", true, None),
+        &PredefinedMenuItem::separator(),
+        // The same words as the Hotkeys page: one item starts and stops,
+        // so the menu need not follow what is recording.
+        &MenuItem::with_id(RECORD, Action::Record.name(), true, None),
+        &MenuItem::with_id(
+            PAUSE_RECORDING,
+            Action::PauseRecording.name(),
+            true,
+            None,
+        ),
+        &PredefinedMenuItem::separator(),
         &MenuItem::with_id(OPEN_RECORDINGS, "Open recordings folder", true, None),
         &MenuItem::with_id(QUIT, "Quit", true, None),
     ])?;
@@ -50,6 +67,8 @@ pub fn install(
         OPEN => on_menu(TrayAction::OpenWindow),
         OPEN_RECORDINGS => on_menu(TrayAction::OpenRecordingsFolder),
         QUIT => on_menu(TrayAction::Quit),
+        RECORD => on_menu(TrayAction::Act(Action::Record)),
+        PAUSE_RECORDING => on_menu(TrayAction::Act(Action::PauseRecording)),
         _ => {}
     }));
     TrayIconEvent::set_event_handler(Some(move |event| {
