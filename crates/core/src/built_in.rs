@@ -1308,6 +1308,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         Capabilities {
             pause: true,
             play_sessions: true,
+            game_folders: true,
             ..Capabilities::default()
         }
     }

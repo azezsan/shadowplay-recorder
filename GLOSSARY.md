@@ -13,7 +13,7 @@ One game of Deadlock, from its lobby being created to its lobby being destroyed,
 _Avoid_: Game, round, session
 
 **Match id**:
-The number Deadlock gives a match. A recording is named after it.
+The number Deadlock gives a match. It is in the name of the match's recording, after the word "match". Today's app names the recording with the match id alone, and such a file is still read as a Deadlock match recording.
 
 **Console log**:
 The text file Deadlock writes when launched with `-condebug`. It is the only source of match events.
@@ -44,8 +44,12 @@ _Avoid_: State, mode
 ### Recording
 
 **Recording**:
-The video file the recorder writes for one match or one play session.
+The video file the recorder writes for one match or one play session. It is kept in its game's folder and named with the game, then the time the match or play session started, then for a match the word "match" and the match id, as in `Deadlock 2026-12-10 21-03-11 match 81038409.mp4`.
 _Avoid_: Capture, video
+
+**Game's folder**:
+The folder inside the recordings folder that holds one game's recordings, named after the game.
+_Avoid_: Game subfolder, game directory
 
 **Recorder**:
 What captures the game and writes the recording. Today it is ShadowPlay, driven through the overlay. The rewrite replaces it with the built-in recorder.
@@ -162,21 +166,21 @@ The time after a recordable map loads during which a start that has not worked i
 How long recording continues after a match ends, to capture the post-match screen.
 
 **Recordings folder**:
-The folder recordings are saved to, and the folder the retention rule applies to. With ShadowPlay it must be the folder ShadowPlay is set to save in.
+The folder that holds one folder per game, each with that game's recordings. It is the library's root, and the retention rule applies to the recordings in every game's folder. In today's app it is instead the one folder ShadowPlay is set to save a game's recordings in; the new app moves such a setting up to that folder's parent the first time it runs.
 
 **Retention rule**:
 How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
 _Avoid_: Mode, policy
 
 **Size cap**:
-The retention rule that deletes the oldest recordings once the recordings folder grows past a chosen total size.
+The retention rule that deletes the oldest recordings once the recordings in the recordings folder, across every game's folder, grow past a chosen total size.
 _Avoid_: Quota, limit
 
 **Fill the disk**:
 The retention rule that lets recordings use the whole disk holding the recordings folder, except the free-space reserve.
 
 **Free-space reserve**:
-The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
+The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it. Unless the user sets it, it follows the largest recording of any game.
 _Avoid_: Headroom, buffer
 
 ### Recovery

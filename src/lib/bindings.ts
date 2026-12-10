@@ -183,7 +183,12 @@ export type RetentionRule =
 "fillDisk";
 
 export type Settings = {
-	/**  Where ShadowPlay saves recordings. Nothing is recorded while unset. */
+	/**
+	 *  Where recordings are saved. Nothing is recorded while unset. For
+	 *  today's app it is the one folder ShadowPlay saves a game's
+	 *  recordings in; for the new app it holds one folder per game (see
+	 *  `holds_game_folders`).
+	 */
 	recordingsFolder?: string | null,
 	retentionRule?: RetentionRule,
 	/**
@@ -224,6 +229,13 @@ export type Settings = {
 	chosenApps?: string[],
 	/**  The sound rows the built-in recorder records, and their switches. */
 	sound?: SoundSettings,
+	/**
+	 *  The recordings folder is the one that holds the games' folders, as
+	 *  the new app means it. False in a file today's app wrote, where it is
+	 *  the one folder ShadowPlay saves a game's recordings in; the new app
+	 *  sets it the first time it runs (`take_library_root`).
+	 */
+	holdsGameFolders?: boolean,
 };
 
 export type SetupReport = {

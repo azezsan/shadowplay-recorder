@@ -51,10 +51,10 @@ use std::time::SystemTime;
 use async_channel::Sender;
 use gpui_kit::QuitMode;
 use recorder_core::engine::Status;
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::platform;
 use recorder_core::report::ReportSource;
-use recorder_core::settings::Settings;
+use recorder_core::settings::{RootChange, Settings};
 use recorder_core::setup::default_recordings_folder;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::start_with_windows::LoginEntry;
@@ -139,6 +139,10 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
+            let library = match dirs::data_local_dir() {
+                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
+                None => LibraryFiles::in_memory(),
+            };
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
             let marks_file = dirs::data_local_dir()
@@ -148,6 +152,7 @@ fn main() -> ExitCode {
                 told_file,
                 encoder_memory,
                 marks_file,
+                library.clone(),
                 events.clone(),
             );
             hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
@@ -182,10 +187,6 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            let library = match dirs::data_local_dir() {
-                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
-                None => LibraryFiles::in_memory(),
-            };
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
             );
@@ -200,7 +201,10 @@ fn main() -> ExitCode {
 }
 
 /// The app's own settings. On its first launch they start from the Tauri
-/// app's, or from ShadowPlay's usual folder when there are none.
+/// app's, or from ShadowPlay's usual folder when there are none. Either
+/// names one game's folder, where this app's recordings folder holds every
+/// game's, so the first launch moves the setting up to that folder's
+/// parent and says so in the activity.
 fn load_settings(path: &Path) -> Settings {
     let replaced = path
         .parent()
@@ -209,8 +213,7 @@ fn load_settings(path: &Path) -> Settings {
     let mut settings = Settings::load_or_import(path, replaced.as_deref(), || {
         default_recordings_folder(&DEADLOCK)
     });
-    // Heals a folder set to the game folder's parent.
-    if settings.use_game_subfolder(&DEADLOCK)
+    if settings.take_library_root(KNOWN_GAMES) != RootChange::None
         && let Err(e) = settings.save(path)
     {
         log::warn!("could not save the settings file: {e}");
