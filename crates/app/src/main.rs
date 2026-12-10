@@ -10,6 +10,10 @@
 //! - the app state and its window (`app`), which receive the events on the
 //!   main thread. The window is built from pages (`pages`).
 //!
+//! The settings in use live in `settings`. This app keeps its own settings
+//! file, `<config>/recorder-app/settings.json`; saving in the window writes
+//! it and hands the new settings to the engine thread.
+//!
 //! The activity's logger (`activity`) sends into the same channel.
 //!
 //! Nothing here may call Windows directly: that belongs in the core's
@@ -23,27 +27,33 @@ mod activity;
 mod app;
 mod engine;
 mod pages;
+mod settings;
 mod tray;
 mod update;
 mod window;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::time::SystemTime;
 
 use async_channel::Sender;
 use gpui_kit::QuitMode;
 use recorder_core::engine::Status;
+use recorder_core::game::DEADLOCK;
 use recorder_core::platform;
 use recorder_core::report::ReportSource;
 use recorder_core::settings::Settings;
+use recorder_core::setup::default_recordings_folder;
 use recorder_core::single_instance::{self, Claim};
+use recorder_core::start_with_windows::LoginEntry;
 use recorder_core::tray::starts_hidden;
 use recorder_core::update::take_relaunch_mark;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
 use crate::pages::activity::Report;
+use crate::settings::SettingsStore;
 use crate::tray::TrayAction;
 
 /// The app's own folder name inside the OS data folders. The app's name is
@@ -52,8 +62,9 @@ const DATA_FOLDER: &str = "recorder-app";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
 /// The Tauri app's folder inside the OS config folder. Its settings file is
-/// read, never written, until this app has settings of its own.
+/// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
+const SETTINGS_FILE: &str = "settings.json";
 
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
@@ -73,21 +84,22 @@ fn main() -> ExitCode {
         None => None,
     };
 
-    let settings_file = dirs::config_dir()
-        .map(|folder| folder.join(TAURI_APP_FOLDER).join("settings.json"))
+    let settings_path =
+        dirs::config_dir().map(|folder| folder.join(DATA_FOLDER).join(SETTINGS_FILE));
+    let settings = settings_path
+        .as_deref()
+        .map(load_settings)
         .unwrap_or_default();
-    let settings = Settings::load(&settings_file);
     let report = Report::new(
         ReportSource {
             log_folder: log_folder.unwrap_or_default(),
-            settings_file,
+            settings_file: settings_path.clone().unwrap_or_default(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             system_version: platform::system_version(),
             profile_folder: dirs::home_dir(),
         },
         dirs::desktop_dir(),
     );
-    let recordings_folder = settings.recordings_folder.clone().map(PathBuf::from);
     let relaunch_marker =
         dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(update::RELAUNCH_MARKER));
     let after_update = relaunch_marker
@@ -102,8 +114,15 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
-            let engine = engine::spawn(settings, events.clone());
+            let engine = engine::spawn(settings.clone(), events.clone());
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
+            let settings = SettingsStore {
+                saved: settings,
+                path: settings_path,
+                engine: Some(engine.clone()),
+                disk_total: |folder| platform::disk_space(folder).map(|space| space.total),
+                start_with_windows: Rc::new(LoginEntry::for_running_app(DATA_FOLDER)),
+            };
             let tray = tray::install(&status, move |action| {
                 let event = match action {
                     TrayAction::OpenWindow => AppEvent::ShowWindow,
@@ -120,17 +139,28 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            app::start(
-                status,
-                received,
-                tray,
-                recordings_folder,
-                report,
-                hidden,
-                cx,
-            );
+            app::start(status, received, tray, settings, report, hidden, cx);
         });
     ExitCode::SUCCESS
+}
+
+/// The app's own settings. On its first launch they start from the Tauri
+/// app's, or from ShadowPlay's usual folder when there are none.
+fn load_settings(path: &Path) -> Settings {
+    let replaced = path
+        .parent()
+        .and_then(Path::parent)
+        .map(|config| config.join(TAURI_APP_FOLDER).join(SETTINGS_FILE));
+    let mut settings = Settings::load_or_import(path, replaced.as_deref(), || {
+        default_recordings_folder(&DEADLOCK)
+    });
+    // Heals a folder set to the game folder's parent.
+    if settings.use_game_subfolder(&DEADLOCK)
+        && let Err(e) = settings.save(path)
+    {
+        log::warn!("could not save the settings file: {e}");
+    }
+    settings
 }
 
 /// `None` if the claim could not be made at all; the app then runs without

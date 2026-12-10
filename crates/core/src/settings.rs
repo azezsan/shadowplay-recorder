@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::game::GameIdentity;
 use crate::retention::{GIB, gib_to_bytes};
 
+/// The longest stop delay the app honours.
+const MAX_STOP_DELAY_SECONDS: u32 = 600;
+
 /// How the app decides when to delete the oldest recordings.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -69,7 +72,7 @@ impl Settings {
         if !self.reserve_gb.is_finite() || self.reserve_gb < 1.0 {
             self.reserve_gb = 1.0;
         }
-        self.stop_delay_seconds = self.stop_delay_seconds.min(600);
+        self.stop_delay_seconds = self.stop_delay_seconds.min(MAX_STOP_DELAY_SECONDS);
         let blank = |p: &Option<String>| p.as_deref().is_some_and(|p| p.trim().is_empty());
         if blank(&self.recordings_folder) {
             self.recordings_folder = None;
@@ -153,18 +156,8 @@ impl Settings {
         disk_total: impl FnOnce(&Path) -> Option<u64>,
     ) -> Result<Self, String> {
         let settings = self.normalized();
-        if settings.retention_rule == RetentionRule::FillDisk
-            && settings.manual_reserve
-            && let Some(total) = settings
-                .recordings_folder
-                .as_deref()
-                .and_then(|folder| disk_total(Path::new(folder)))
-            && gib_to_bytes(settings.reserve_gb) > total / 2
-        {
-            return Err(format!(
-                "The reserve can be at most half the disk, {} GB.",
-                total / 2 / GIB
-            ));
+        if let Some(refusal) = settings.reserve_refusal(disk_total) {
+            return Err(refusal.message);
         }
         let path = path.ok_or("the app has no folder to keep its settings in")?;
         settings
@@ -172,6 +165,46 @@ impl Settings {
             .map_err(|e| format!("could not save the settings: {e}"))?;
         log::info!("settings saved");
         Ok(settings)
+    }
+
+    /// Why the manual reserve in use cannot be honoured, if it cannot: it
+    /// is over half the disk holding the recordings folder.
+    fn reserve_refusal(&self, disk_total: impl FnOnce(&Path) -> Option<u64>) -> Option<Refusal> {
+        if self.retention_rule != RetentionRule::FillDisk || !self.manual_reserve {
+            return None;
+        }
+        let total = disk_total(Path::new(self.recordings_folder.as_deref()?))?;
+        (gib_to_bytes(self.reserve_gb) > total / 2).then(|| Refusal {
+            field: Field::ReserveGb,
+            message: format!(
+                "The reserve can be at most half the disk, {} GB.",
+                total / 2 / GIB
+            ),
+        })
+    }
+
+    /// Like `load_or_first_launch`, but a first launch starts from the
+    /// settings file of the app this one replaces, when there is one. That
+    /// file is only read.
+    pub fn load_or_import(
+        path: &Path,
+        replaced: Option<&Path>,
+        suggested_folder: impl FnOnce() -> Option<PathBuf>,
+    ) -> Self {
+        match replaced.filter(|replaced| !path.exists() && replaced.exists()) {
+            Some(replaced) => {
+                let settings = Self::load(replaced);
+                log::info!(
+                    "first launch: took the settings from {}",
+                    replaced.display()
+                );
+                if let Err(e) = settings.save(path) {
+                    log::warn!("could not save the settings file: {e}");
+                }
+                settings
+            }
+            None => Self::load_or_first_launch(path, suggested_folder),
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -182,10 +215,319 @@ impl Settings {
     }
 }
 
+/// A setting typed as a number in the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    MaxSizeGb,
+    ReserveGb,
+    StopDelaySeconds,
+}
+
+/// Why a value in the window was not accepted. The message is a sentence
+/// for the user, shown beside the field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub field: Field,
+    pub message: String,
+}
+
+/// The settings as the window's controls hold them while they are edited:
+/// a number that is typed is still text. [`Draft::check`] turns it back into
+/// settings or says which fields it refuses.
+///
+/// A new setting gets a field here, a line in `of` and a line in `check`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Draft {
+    pub recordings_folder: Option<String>,
+    pub retention_rule: RetentionRule,
+    pub max_size_gb: String,
+    pub manual_reserve: bool,
+    pub reserve_gb: String,
+    pub stop_delay_seconds: String,
+    pub focus_on_match_start: bool,
+    pub console_log: Option<String>,
+}
+
+impl Draft {
+    pub fn of(settings: &Settings) -> Self {
+        Self {
+            recordings_folder: settings.recordings_folder.clone(),
+            retention_rule: settings.retention_rule,
+            max_size_gb: settings.max_size_gb.to_string(),
+            manual_reserve: settings.manual_reserve,
+            reserve_gb: settings.reserve_gb.to_string(),
+            stop_delay_seconds: settings.stop_delay_seconds.to_string(),
+            focus_on_match_start: settings.focus_on_match_start,
+            console_log: settings.console_log.clone(),
+        }
+    }
+
+    /// The settings this draft asks for, or every refusal, one per field at
+    /// most. Nothing is clamped: a value the app cannot honour is refused.
+    ///
+    /// A size that is not in use (the size cap under fill the disk, the
+    /// manual reserve under the automatic one) is only remembered, so one
+    /// that cannot be read keeps its value from `saved` instead of being
+    /// refused. `disk_total` gives the size of the disk holding a folder.
+    pub fn check(
+        &self,
+        saved: &Settings,
+        disk_total: impl FnOnce(&Path) -> Option<u64>,
+    ) -> Result<Settings, Vec<Refusal>> {
+        let mut refusals = Vec::new();
+        let mut refuse = |field, message: &str| {
+            refusals.push(Refusal {
+                field,
+                message: message.into(),
+            });
+        };
+        let fill_disk = self.retention_rule == RetentionRule::FillDisk;
+
+        let mut max_size_gb = saved.max_size_gb;
+        match size_in_gb(&self.max_size_gb) {
+            Some(size) => max_size_gb = size,
+            None if fill_disk => {}
+            None => refuse(Field::MaxSizeGb, "Enter a size of 1 GB or more."),
+        }
+        let mut reserve_gb = saved.reserve_gb;
+        match size_in_gb(&self.reserve_gb) {
+            Some(size) => reserve_gb = size,
+            None if !(fill_disk && self.manual_reserve) => {}
+            None => refuse(Field::ReserveGb, "Enter a reserve of 1 GB or more."),
+        }
+        let stop_delay_seconds = match self.stop_delay_seconds.trim().parse::<u32>() {
+            Ok(seconds) if seconds <= MAX_STOP_DELAY_SECONDS => seconds,
+            _ => {
+                refuse(
+                    Field::StopDelaySeconds,
+                    "Enter a whole number of seconds, from 0 to 600.",
+                );
+                saved.stop_delay_seconds
+            }
+        };
+
+        let settings = Settings {
+            recordings_folder: self.recordings_folder.clone(),
+            retention_rule: self.retention_rule,
+            max_size_gb,
+            manual_reserve: self.manual_reserve,
+            reserve_gb,
+            stop_delay_seconds,
+            focus_on_match_start: self.focus_on_match_start,
+            console_log: self.console_log.clone(),
+        }
+        .normalized();
+        if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
+            refusals.extend(settings.reserve_refusal(disk_total));
+        }
+        if refusals.is_empty() {
+            Ok(settings)
+        } else {
+            Err(refusals)
+        }
+    }
+}
+
+/// A typed size in GB the app can honour: a number, 1 or more.
+fn size_in_gb(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|size| size.is_finite() && *size >= 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::game::DEADLOCK;
+
+    fn no_disk(_: &Path) -> Option<u64> {
+        None
+    }
+
+    fn refusals(draft: &Draft) -> Vec<(Field, String)> {
+        draft
+            .check(&Settings::default(), no_disk)
+            .unwrap_err()
+            .into_iter()
+            .map(|r| (r.field, r.message))
+            .collect()
+    }
+
+    #[test]
+    fn a_draft_of_settings_checks_back_to_the_same_settings() {
+        let settings = Settings {
+            recordings_folder: Some(r"D:\Videos".into()),
+            retention_rule: RetentionRule::FillDisk,
+            max_size_gb: 120.5,
+            manual_reserve: true,
+            reserve_gb: 30.0,
+            stop_delay_seconds: 45,
+            focus_on_match_start: false,
+            console_log: Some(r"D:\console.log".into()),
+        };
+        let draft = Draft::of(&settings);
+        assert_eq!(draft.max_size_gb, "120.5");
+        assert_eq!(draft.reserve_gb, "30");
+        assert_eq!(draft.check(&Settings::default(), no_disk), Ok(settings));
+    }
+
+    #[test]
+    fn typed_numbers_are_read_with_spaces_around_them() {
+        let draft = Draft {
+            max_size_gb: " 80 ".into(),
+            stop_delay_seconds: " 0 ".into(),
+            ..Draft::of(&Settings::default())
+        };
+        let settings = draft.check(&Settings::default(), no_disk).unwrap();
+        assert_eq!(settings.max_size_gb, 80.0);
+        assert_eq!(settings.stop_delay_seconds, 0);
+    }
+
+    #[test]
+    fn each_refused_number_is_named_with_its_field() {
+        let draft = Draft {
+            max_size_gb: "0.5".into(),
+            stop_delay_seconds: "601".into(),
+            ..Draft::of(&Settings::default())
+        };
+        assert_eq!(
+            refusals(&draft),
+            [
+                (
+                    Field::MaxSizeGb,
+                    "Enter a size of 1 GB or more.".to_string()
+                ),
+                (
+                    Field::StopDelaySeconds,
+                    "Enter a whole number of seconds, from 0 to 600.".to_string()
+                ),
+            ]
+        );
+        for text in ["", "ten", "-1", "1.5"] {
+            let draft = Draft {
+                stop_delay_seconds: text.into(),
+                ..Draft::of(&Settings::default())
+            };
+            assert_eq!(refusals(&draft)[0].0, Field::StopDelaySeconds, "{text:?}");
+        }
+        for text in ["", "big", "NaN", "inf", "-3"] {
+            let draft = Draft {
+                max_size_gb: text.into(),
+                ..Draft::of(&Settings::default())
+            };
+            assert_eq!(refusals(&draft)[0].0, Field::MaxSizeGb, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_manual_reserve_in_use_must_be_a_size_within_half_the_disk() {
+        let manual = Draft {
+            recordings_folder: Some(r"D:\Videos".into()),
+            retention_rule: RetentionRule::FillDisk,
+            manual_reserve: true,
+            reserve_gb: "501".into(),
+            ..Draft::of(&Settings::default())
+        };
+        let disk = |_: &Path| Some(1000 * GIB);
+        assert_eq!(
+            manual.check(&Settings::default(), disk),
+            Err(vec![Refusal {
+                field: Field::ReserveGb,
+                message: "The reserve can be at most half the disk, 500 GB.".into(),
+            }])
+        );
+        let unreadable = Draft {
+            reserve_gb: "lots".into(),
+            ..manual.clone()
+        };
+        assert_eq!(
+            unreadable.check(&Settings::default(), disk),
+            Err(vec![Refusal {
+                field: Field::ReserveGb,
+                message: "Enter a reserve of 1 GB or more.".into(),
+            }])
+        );
+        let half = Draft {
+            reserve_gb: "500".into(),
+            ..manual
+        };
+        assert_eq!(
+            half.check(&Settings::default(), disk).unwrap().reserve_gb,
+            500.0
+        );
+    }
+
+    #[test]
+    fn a_size_that_is_not_in_use_keeps_its_saved_value_when_unreadable() {
+        let saved = Settings {
+            max_size_gb: 150.0,
+            reserve_gb: 40.0,
+            ..Settings::default()
+        };
+        // Fill the disk with the automatic reserve uses neither size.
+        let draft = Draft {
+            retention_rule: RetentionRule::FillDisk,
+            max_size_gb: "".into(),
+            reserve_gb: "0".into(),
+            ..Draft::of(&saved)
+        };
+        let settings = draft.check(&saved, no_disk).unwrap();
+        assert_eq!(settings.max_size_gb, 150.0);
+        assert_eq!(settings.reserve_gb, 40.0);
+
+        // Under the size cap the reserve is still only remembered.
+        let draft = Draft {
+            reserve_gb: "".into(),
+            ..Draft::of(&saved)
+        };
+        assert_eq!(draft.check(&saved, no_disk).unwrap().reserve_gb, 40.0);
+    }
+
+    #[test]
+    fn a_first_launch_takes_the_replaced_apps_settings_and_leaves_its_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new").join("settings.json");
+        let replaced = dir.path().join("old").join("settings.json");
+        let old = Settings {
+            recordings_folder: Some(r"D:\Videos".into()),
+            stop_delay_seconds: 25,
+            ..Settings::default()
+        };
+        old.save(&replaced).unwrap();
+        let before = fs::read_to_string(&replaced).unwrap();
+
+        let settings = Settings::load_or_import(&path, Some(&replaced), || None);
+        assert_eq!(settings, old);
+        assert_eq!(Settings::load(&path), old);
+        assert_eq!(fs::read_to_string(&replaced).unwrap(), before);
+
+        // Once it has its own file, the replaced app's is not read again.
+        let changed = Settings {
+            stop_delay_seconds: 5,
+            ..old
+        };
+        changed.save(&path).unwrap();
+        Settings::default().save(&replaced).unwrap();
+        assert_eq!(
+            Settings::load_or_import(&path, Some(&replaced), || None),
+            changed
+        );
+    }
+
+    #[test]
+    fn a_first_launch_with_nothing_to_take_over_uses_the_suggested_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let missing = dir.path().join("old").join("settings.json");
+        let suggested = dir.path().join("Videos");
+
+        let settings = Settings::load_or_import(&path, Some(&missing), || Some(suggested.clone()));
+        assert_eq!(
+            settings.recordings_folder,
+            Some(suggested.to_string_lossy().into_owned())
+        );
+    }
 
     #[test]
     fn round_trips_and_tolerates_missing_or_partial_files() {

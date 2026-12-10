@@ -8,8 +8,10 @@ use recorder_core::activity::Recent;
 use recorder_core::engine::Status;
 
 use crate::pages::activity::{self, ActivityPage, Report};
+use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
+use crate::settings::SettingsStore;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the row of tabs.
@@ -42,15 +44,24 @@ impl MainWindow {
         checklist: Entity<Checklist>,
         activity: Entity<Recent>,
         report: Entity<Report>,
+        settings: Entity<SettingsStore>,
+        window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
         // Every page, in the order of the tabs. A new page is one line here.
         let pages = vec![
-            Page::new(status::PAGE, cx.new(|cx| StatusPage::new(status, cx))),
+            Page::new(
+                status::PAGE,
+                cx.new(|cx| StatusPage::new(status.clone(), cx)),
+            ),
             Page::new(setup::PAGE, cx.new(|cx| SetupPage::new(checklist, cx))),
             Page::new(
                 activity::PAGE,
                 cx.new(|cx| ActivityPage::new(activity, report, cx)),
+            ),
+            Page::new(
+                settings::PAGE,
+                cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
             ),
         ];
         cx.new(|_| Self { pages, shown: 0 })
