@@ -68,12 +68,12 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 - **Not used**: each maker's fallback that takes frames from memory (`obs_nvenc_*_soft`, `*_fallback_amf`, `obs_qsv11_*soft*`), which OBS marks internal, the old `obs_qsv11`, and OBS's processor encoders for AV1 (`ffmpeg_svt_av1`, `ffmpeg_aom_av1`).
 - **Every encoder is asked for a quality under a top bitrate**, in its maker's way:
 
-| Card      | `rate_control` | The quality's name | The top bitrate's name                    | B-frames  |
-| --------- | -------------- | ------------------ | ----------------------------------------- | --------- |
-| NVIDIA    | `CQVBR`        | `target_quality`   | `max_bitrate`                             | `bf`      |
-| AMD       | `QVBR`         | `cqp`              | none: OBS sets no peak in this mode       | `bf`      |
-| Intel     | `ICQ`          | `icq_quality`      | none: the mode has none                   | `bframes` |
-| Processor | `VBR`          | `crf`              | `bitrate` (x264's "VBR" is a capped CRF)  | `bf`      |
+| Card      | `rate_control` | The quality's name | The top bitrate's name                   | B-frames  |
+| --------- | -------------- | ------------------ | ---------------------------------------- | --------- |
+| NVIDIA    | `CQVBR`        | `target_quality`   | `max_bitrate`                            | `bf`      |
+| AMD       | `QVBR`         | `cqp`              | none: OBS sets no peak in this mode      | `bf`      |
+| Intel     | `ICQ`          | `icq_quality`      | none: the mode has none                  | `bframes` |
+| Processor | `VBR`          | `crf`              | `bitrate` (x264's "VBR" is a capped CRF) | `bf`      |
 
 - **`bitrate` is set on all four** to the top bitrate. NVIDIA ignores it under `CQVBR` (OBS sets the average to 0), and AMD and Intel ignore it in their quality modes. It is what an encoder falls back on if it refuses the rate control.
 - **NVIDIA**: `preset` = `p5`, `multipass` = `disabled`, `lookahead` = `false`. OBS turns look-ahead on when the setting says so **or the preset's own configuration has it**, which is the case for `p6` and `p7`; so those two are never used. OBS's default for `lookahead` is whatever the card supports, so it is always set.
