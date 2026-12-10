@@ -26,6 +26,18 @@ pub enum RetentionRule {
     FillDisk,
 }
 
+/// A game the app has seen, and whether it is recorded automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameChoice {
+    pub name: String,
+    /// The game's executable name, which is what tells it from the others.
+    /// Compared case-insensitively.
+    pub process: String,
+    /// Its matches or play sessions are recorded without being asked for.
+    pub record: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -46,6 +58,14 @@ pub struct Settings {
     /// Console log location, set only when it could not be found through
     /// Steam.
     pub console_log: Option<String>,
+
+    // Play sessions (#37).
+    /// Games without a detector are recorded, one recording per play
+    /// session. Off keeps automatic recording to matches.
+    pub record_play_sessions: bool,
+    /// The games seen so far, in the order they were first seen. A game not
+    /// listed yet is recorded automatically.
+    pub games: Vec<GameChoice>,
 }
 
 impl Default for Settings {
@@ -59,11 +79,39 @@ impl Default for Settings {
             stop_delay_seconds: 10,
             focus_on_match_start: true,
             console_log: None,
+            record_play_sessions: true,
+            games: Vec::new(),
         }
     }
 }
 
 impl Settings {
+    /// Whether the game with this process is recorded automatically. A game
+    /// never seen is.
+    pub fn records(&self, process: &str) -> bool {
+        self.game(process).is_none_or(|game| game.record)
+    }
+
+    fn game(&self, process: &str) -> Option<&GameChoice> {
+        self.games
+            .iter()
+            .find(|game| game.process.eq_ignore_ascii_case(process))
+    }
+
+    /// Lists a game the app has just seen, recorded automatically. Returns
+    /// false, changing nothing, for a game already listed.
+    pub fn add_game(&mut self, game: &GameIdentity) -> bool {
+        if self.game(&game.process).is_some() {
+            return false;
+        }
+        self.games.push(GameChoice {
+            name: game.name.to_string(),
+            process: game.process.to_string(),
+            record: true,
+        });
+        true
+    }
+
     /// Clamps values to what the app can honour and drops blank paths.
     pub fn normalized(mut self) -> Self {
         if !self.max_size_gb.is_finite() || self.max_size_gb < 1.0 {
@@ -246,6 +294,12 @@ pub struct Draft {
     pub stop_delay_seconds: String,
     pub focus_on_match_start: bool,
     pub console_log: Option<String>,
+
+    // Play sessions (#37).
+    pub record_play_sessions: bool,
+    /// The automatic-recording switch of each game listed, by its process.
+    /// A game seen after the draft was made keeps what is saved for it.
+    pub games: Vec<(String, bool)>,
 }
 
 impl Draft {
@@ -259,6 +313,12 @@ impl Draft {
             stop_delay_seconds: settings.stop_delay_seconds.to_string(),
             focus_on_match_start: settings.focus_on_match_start,
             console_log: settings.console_log.clone(),
+            record_play_sessions: settings.record_play_sessions,
+            games: settings
+                .games
+                .iter()
+                .map(|game| (game.process.clone(), game.record))
+                .collect(),
         }
     }
 
@@ -315,6 +375,19 @@ impl Draft {
             stop_delay_seconds,
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+            record_play_sessions: self.record_play_sessions,
+            games: saved
+                .games
+                .iter()
+                .map(|game| GameChoice {
+                    record: self
+                        .games
+                        .iter()
+                        .find(|(process, _)| process.eq_ignore_ascii_case(&game.process))
+                        .map_or(game.record, |(_, record)| *record),
+                    ..game.clone()
+                })
+                .collect(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -365,11 +438,70 @@ mod tests {
             stop_delay_seconds: 45,
             focus_on_match_start: false,
             console_log: Some(r"D:\console.log".into()),
+            ..Settings::default()
         };
         let draft = Draft::of(&settings);
         assert_eq!(draft.max_size_gb, "120.5");
         assert_eq!(draft.reserve_gb, "30");
         assert_eq!(draft.check(&Settings::default(), no_disk), Ok(settings));
+    }
+
+    fn mole() -> GameIdentity {
+        GameIdentity {
+            name: "Hollow Mole".into(),
+            process: "mole.exe".into(),
+            steam_app_id: None,
+        }
+    }
+
+    #[test]
+    fn a_game_never_seen_is_recorded_and_a_listed_one_follows_its_switch() {
+        let mut settings = Settings::default();
+        assert!(settings.record_play_sessions);
+        assert!(settings.records("mole.exe"));
+
+        assert!(settings.add_game(&mole()));
+        assert!(settings.records("mole.exe"), "on when first seen");
+        settings.games[0].record = false;
+        assert!(!settings.records("Mole.EXE"));
+        assert!(settings.records("other.exe"));
+    }
+
+    #[test]
+    fn a_game_is_listed_once() {
+        let mut settings = Settings::default();
+        settings.add_game(&mole());
+        settings.games[0].record = false;
+
+        assert!(!settings.add_game(&mole()));
+
+        assert_eq!(settings.games.len(), 1);
+        assert!(!settings.games[0].record, "its switch is kept");
+    }
+
+    #[test]
+    fn a_settings_file_from_before_play_sessions_records_them() {
+        let settings: Settings = serde_json::from_str(r#"{"stopDelaySeconds": 3}"#).unwrap();
+        assert!(settings.record_play_sessions);
+        assert!(settings.games.is_empty());
+    }
+
+    #[test]
+    fn a_draft_changes_the_switch_of_a_listed_game_and_keeps_one_seen_since() {
+        let mut saved = Settings::default();
+        saved.add_game(&mole());
+        let mut draft = Draft::of(&saved);
+        draft.games[0].1 = false;
+        draft.record_play_sessions = false;
+        // Deadlock is seen while the draft is being edited.
+        saved.add_game(&DEADLOCK);
+
+        let settings = draft.check(&saved, no_disk).unwrap();
+
+        assert!(!settings.record_play_sessions);
+        assert_eq!(settings.games.len(), 2);
+        assert!(!settings.records("mole.exe"));
+        assert!(settings.records("deadlock.exe"));
     }
 
     #[test]
