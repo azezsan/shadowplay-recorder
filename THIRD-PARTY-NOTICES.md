@@ -18,6 +18,18 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: GPUI from <https://github.com/zed-industries/zed>, as the `gpui-pre` crates at 0.3.16; GPUI Kit from <https://github.com/longbridge/gpui-kit> at 0.13.0.
 - **Licence**: Apache License 2.0.
 
+## zip
+
+- **What**: writes the zip that "Save a report" saves.
+- **Source**: <https://github.com/zip-rs/zip2> at 9.7, with `flate2` and `zlib-rs` for its compression.
+- **Licence**: MIT (zip); MIT or Apache License 2.0 (flate2); Zlib (zlib-rs).
+
+## jiff
+
+- **What**: the local time of day shown in the new app's activity list.
+- **Source**: <https://github.com/BurntSushi/jiff> at 1.1.
+- **Licence**: MIT or Unlicense.
+
 ## tray-icon
 
 - **What**: the new app's tray icon and its menu.
@@ -47,3 +59,27 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the processor and memory figures in the player's readout.
 - **Source**: <https://github.com/GuillaumeGomez/sysinfo> at 0.40.
 - **Licence**: MIT.
+
+## OBS Studio
+
+- **What**: the engine that captures, encodes and writes recordings (libobs), with its capture, sound and encoder modules, and the FFmpeg and x264 builds it comes with. It ships inside the app as the OBS runtime: the files of the official Windows build, unmodified.
+- **Source**: <https://github.com/obsproject/obs-studio> at 32.1.0. The build is `OBS-Studio-32.1.0-Windows-x64.zip` from that release; `crates/recorder/src/obs_runtime.rs` holds its checksum and says which files ship.
+- **Licence**: GNU General Public License, version 2 or later. Its text ships with the runtime at `data/obs-studio/license/gplv2.txt`.
+
+## libobs-rs
+
+- **What**: the Rust bindings to OBS's engine: the `libobs`, `libobs-wrapper`, `libobs-simple` and `libobs-simple-macro` crates.
+- **Source**: <https://github.com/libobs-rs/libobs-rs>, at the versions in `docs/apis/libobs.md`.
+- **Licence**: GNU General Public License, version 3.
+
+## Velopack
+
+- **What**: the new app's Setup and the updater installed beside it (`Update.exe`), and the library the app checks for updates with.
+- **Source**: <https://github.com/velopack/velopack> at 1.2.161.
+- **Licence**: MIT.
+
+## wry and webview2-com
+
+- **What**: the web page in a site window, and the binding to Microsoft's WebView2 it is driven through.
+- **Source**: <https://github.com/tauri-apps/wry> at 0.57.2; <https://github.com/wravery/webview2-rs> at 0.39.
+- **Licence**: wry is MIT or Apache License 2.0; webview2-com is MIT.

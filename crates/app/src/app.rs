@@ -4,20 +4,24 @@
 //! [`AppEvent`]: the engine thread, the tray and a second launch all send
 //! into one channel, and [`start`] handles them in order on the main thread.
 //!
-//! The status lives in an entity that exists with or without a window.
-//! Pages observe it. Closing the window removes it, so nothing is drawn
-//! until it is shown again; the app keeps running.
-
-use std::path::PathBuf;
+//! The status and the setup checklist live in entities that exist with or
+//! without a window. Pages observe them. Closing the window removes it, so
+//! nothing is drawn until it is shown again; the app keeps running.
 
 use async_channel::Receiver;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Entity, Global, TitlebarOptions, WindowBounds,
     WindowOptions, px, size,
 };
+use recorder_core::activity::{Entry, Recent};
 use recorder_core::engine::Status;
+use recorder_core::setup::Check;
 
+use crate::pages::activity::Report;
+use crate::pages::setup::Checklist;
+use crate::settings::SettingsStore;
 use crate::tray::Tray;
+use crate::update::{self, LiveStatus, Progress};
 use crate::window::{self, MainWindow};
 
 /// Something that happened outside the window.
@@ -25,20 +29,29 @@ use crate::window::{self, MainWindow};
 pub enum AppEvent {
     /// The engine's status changed.
     Status(Status),
+    /// The app did something worth an activity entry.
+    Activity(Entry),
+    /// The setup checklist was checked and differs from the last one sent.
+    Setup(Vec<Check>),
+    /// An update attempt reached a new step.
+    Update(Progress),
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
     /// Play this video file on the player page.
-    PlayVideo(PathBuf),
+    PlayVideo(std::path::PathBuf),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
 }
 
 struct Shell {
     status: Entity<Status>,
+    activity: Entity<Recent>,
+    report: Entity<Report>,
+    checklist: Entity<Checklist>,
     window: WindowSlot,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: Entity<SettingsStore>,
 }
 
 impl Global for Shell {}
@@ -56,16 +69,24 @@ pub fn start(
     status: Status,
     events: Receiver<AppEvent>,
     tray: Option<Tray>,
-    recordings_folder: Option<PathBuf>,
+    settings: SettingsStore,
+    report: Report,
     hidden: bool,
     cx: &mut App,
 ) {
     let status = cx.new(|_| status);
+    let settings = cx.new(|_| settings);
+    let activity = cx.new(|_| Recent::default());
+    let report = cx.new(|_| report);
+    let checklist = cx.new(|_| None);
     cx.set_global(Shell {
         status,
+        activity,
+        report,
+        checklist,
         window: WindowSlot::Closed,
         tray,
-        recordings_folder,
+        settings,
     });
     cx.on_window_closed(|cx, closed| {
         let shell = cx.global_mut::<Shell>();
@@ -88,6 +109,9 @@ pub fn start(
 fn handle(event: AppEvent, cx: &mut App) {
     match event {
         AppEvent::Status(status) => {
+            if let Some(live) = cx.try_global::<LiveStatus>() {
+                live.set(&status);
+            }
             if let Some(tray) = &cx.global::<Shell>().tray {
                 tray.show_status(&status);
             }
@@ -99,8 +123,27 @@ fn handle(event: AppEvent, cx: &mut App) {
                     cx.notify();
                 });
         }
+        AppEvent::Activity(entry) => {
+            cx.global::<Shell>()
+                .activity
+                .clone()
+                .update(cx, |activity, cx| {
+                    activity.add(entry);
+                    cx.notify();
+                });
+        }
+        AppEvent::Setup(checks) => {
+            cx.global::<Shell>()
+                .checklist
+                .clone()
+                .update(cx, |current, cx| {
+                    *current = Some(checks);
+                    cx.notify();
+                });
+        }
+        AppEvent::Update(progress) => update::show(progress, cx),
         AppEvent::ShowWindow => show_window(cx),
-        AppEvent::OpenRecordingsFolder => match cx.global::<Shell>().recordings_folder.clone() {
+        AppEvent::OpenRecordingsFolder => match recordings_folder(cx) {
             Some(folder) => cx.open_with_system(&folder),
             None => {
                 log::warn!("no recordings folder is set");
@@ -113,6 +156,11 @@ fn handle(event: AppEvent, cx: &mut App) {
         }
         AppEvent::Quit => cx.quit(),
     }
+}
+
+/// The recordings folder in the saved settings.
+fn recordings_folder(cx: &App) -> Option<std::path::PathBuf> {
+    cx.global::<Shell>().settings.read(cx).recordings_folder()
 }
 
 /// Brings the window to the front, opening it if it is closed.
@@ -130,7 +178,14 @@ pub fn show_window(cx: &mut App) {
 }
 
 fn open_window(cx: &mut App) {
-    let status = cx.global::<Shell>().status.clone();
+    let shell = cx.global::<Shell>();
+    let (status, checklist, activity, report, settings) = (
+        shell.status.clone(),
+        shell.checklist.clone(),
+        shell.activity.clone(),
+        shell.report.clone(),
+        shell.settings.clone(),
+    );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
@@ -144,7 +199,9 @@ fn open_window(cx: &mut App) {
         }),
         ..WindowOptions::default()
     };
-    let opening = gpui_kit::open_window(options, cx, |_, cx| MainWindow::new(status, cx));
+    let opening = gpui_kit::open_window(options, cx, |window, cx| {
+        MainWindow::new(status, checklist, activity, report, settings, window, cx)
+    });
     cx.global_mut::<Shell>().window = WindowSlot::Opening;
     cx.spawn(async move |cx| {
         let opened = opening.await;
@@ -166,13 +223,22 @@ fn open_window(cx: &mut App) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::time::SystemTime;
+
     use async_channel::Sender;
-    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{ElementId, TestAppContext};
+    use recorder_core::activity::Level;
     use recorder_core::game::DEADLOCK;
+    use recorder_core::report::ReportSource;
     use recorder_core::session::Phase;
+    use tempfile::TempDir;
 
     use super::*;
+    use crate::pages::activity::{self, ENTRIES, NO_ACTIVITY, REPORT_OUTCOME, SAVE_REPORT};
+    use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{MATCH_ID, NO_MATCH, PHASE};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
@@ -182,13 +248,63 @@ pub(crate) mod tests {
     /// Starts the app as `main` does, without a tray or an engine thread.
     /// The returned sender stands in for both.
     pub(crate) fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
+        start_app_reporting_to(None, hidden, cx)
+    }
+
+    /// As [`start_app`], with a report that reads `folder`'s `logs` and
+    /// `settings.json` and is saved into `folder` itself.
+    fn start_app_reporting_to(
+        folder: Option<&Path>,
+        hidden: bool,
+        cx: &mut TestAppContext,
+    ) -> Sender<AppEvent> {
         let (events, received) = async_channel::unbounded();
+        let source = ReportSource {
+            log_folder: folder.map(|f| f.join("logs")).unwrap_or_default(),
+            settings_file: folder.map(|f| f.join("settings.json")).unwrap_or_default(),
+            app_version: "1.2.3".into(),
+            system_version: "a test".into(),
+            profile_folder: None,
+        };
+        let report = Report::new(source, folder.map(Path::to_path_buf));
         cx.update(|cx| {
             gpui_kit::init(cx);
-            start(Status::idle(), received, None, None, hidden, cx);
+            let settings = SettingsStore::detached(Default::default());
+            start(Status::idle(), received, None, settings, report, hidden, cx);
         });
         cx.run_until_parked();
         events
+    }
+
+    fn did(level: Level, message: &str) -> AppEvent {
+        AppEvent::Activity(Entry {
+            time: SystemTime::now(),
+            level,
+            message: message.into(),
+        })
+    }
+
+    /// Clicks the element `id`.
+    pub(crate) fn click(id: impl Into<ElementId>, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// The message of the activity entry at `place`, the newest being 0.
+    fn entry_shown(place: usize, cx: &mut TestAppContext) -> String {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let entry = window.within(ENTRIES).find(place);
+            entry.value().map(str::to_string)
+        })
+        .unwrap()
+        .unwrap_or_else(|| panic!("entry {place} shows no text"))
     }
 
     pub(crate) fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
@@ -197,15 +313,45 @@ pub(crate) mod tests {
     }
 
     /// The text of the element `id` in the app's one window.
-    pub(crate) fn shown(id: &'static str, cx: &mut TestAppContext) -> String {
+    pub(crate) fn shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
+        let id = id.into();
+        try_shown(id.clone(), cx).unwrap_or_else(|| panic!("{id} shows no text"))
+    }
+
+    /// The text of the element `id`, or `None` if the window does not show it.
+    pub(crate) fn try_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> Option<String> {
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "the app should have one window open");
         cx.update_window(windows[0], |_, window, cx| {
             window.render_frame(cx);
-            window.find(id).value().map(str::to_string)
+            let element = window.try_find(id)?;
+            element.value().map(str::to_string)
         })
         .unwrap()
-        .unwrap_or_else(|| panic!("{id} shows no text"))
+    }
+
+    /// Clicks the tab named `page`.
+    fn open_page(page: &str, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let mut tabs = window.within(window::PAGES);
+            let tab = tabs.find_by_label(page);
+            let id = tab.path().last().unwrap().clone();
+            tabs.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn check(id: &'static str, ready: bool, title: &str) -> Check {
+        Check {
+            id,
+            ready,
+            title: title.into(),
+            help: (!ready).then(|| format!("How to fix {id}.")),
+            steps: Vec::new(),
+        }
     }
 
     fn close_window(cx: &mut TestAppContext) {
@@ -291,5 +437,159 @@ pub(crate) mod tests {
         send(&events, AppEvent::OpenRecordingsFolder, cx);
 
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_activity_page_lists_what_happened_newest_first(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        send(&events, did(Level::Info, "Deadlock started"), cx);
+        send(
+            &events,
+            did(Level::Warning, "match 42 was not recorded"),
+            cx,
+        );
+
+        open_page(activity::PAGE, cx);
+
+        assert_eq!(entry_shown(0, cx), "match 42 was not recorded");
+        assert_eq!(entry_shown(1, cx), "Deadlock started");
+    }
+
+    #[gpui_kit::test]
+    fn the_activity_page_follows_new_entries_while_it_is_open(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        open_page(activity::PAGE, cx);
+        assert_eq!(shown(NO_ACTIVITY, cx), "Nothing has happened yet.");
+
+        send(&events, did(Level::Info, "recording match 42"), cx);
+
+        assert_eq!(entry_shown(0, cx), "recording match 42");
+    }
+
+    #[gpui_kit::test]
+    fn activity_from_while_the_window_was_closed_is_listed(cx: &mut TestAppContext) {
+        let events = start_app(true, cx);
+        send(&events, did(Level::Info, "match 42 recorded"), cx);
+
+        send(&events, AppEvent::ShowWindow, cx);
+        open_page(activity::PAGE, cx);
+
+        assert_eq!(entry_shown(0, cx), "match 42 recorded");
+    }
+
+    #[gpui_kit::test]
+    fn save_a_report_writes_a_zip_and_says_where(cx: &mut TestAppContext) {
+        // The report is written on a real thread.
+        cx.executor().allow_parking();
+        let desktop = TempDir::new().unwrap();
+        start_app_reporting_to(Some(desktop.path()), false, cx);
+        open_page(activity::PAGE, cx);
+
+        click(SAVE_REPORT, cx);
+
+        let zips: Vec<String> = fs::read_dir(desktop.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(zips.len(), 1, "one report should be on the Desktop");
+        assert!(zips[0].starts_with("recorder-report-") && zips[0].ends_with(".zip"));
+        assert_eq!(
+            shown(REPORT_OUTCOME, cx),
+            format!("Saved {} to the Desktop.", zips[0])
+        );
+    }
+
+    #[gpui_kit::test]
+    fn save_a_report_without_a_desktop_says_so(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        start_app(false, cx);
+        open_page(activity::PAGE, cx);
+
+        click(SAVE_REPORT, cx);
+
+        assert_eq!(
+            shown(REPORT_OUTCOME, cx),
+            "This computer has no Desktop folder."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_page_shows_the_checks_the_core_reports(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        open_page(setup::PAGE, cx);
+        assert_eq!(shown(SUMMARY, cx), "Checking the setup…");
+
+        // Whatever the core sends is shown: the window knows no check by name.
+        let console_log = Check {
+            steps: vec!["Open Steam.".into(), "Type -condebug.".into()],
+            ..check(
+                "console-log",
+                false,
+                "Deadlock is not writing its console log",
+            )
+        };
+        let checks = vec![
+            console_log,
+            check("recordings-folder", true, "The recordings folder is set"),
+            check("encoder", false, "No video encoder was found"),
+        ];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        assert_eq!(shown(SUMMARY, cx), "2 of 3 need attention");
+        assert_eq!(
+            shown(setup::title_id("console-log"), cx),
+            "Deadlock is not writing its console log"
+        );
+        assert_eq!(shown(setup::state_id("console-log"), cx), "Needs attention");
+        assert_eq!(
+            shown(setup::help_id("console-log"), cx),
+            "How to fix console-log."
+        );
+        assert_eq!(
+            shown(setup::step_id("console-log", 1), cx),
+            "1. Open Steam."
+        );
+        assert_eq!(
+            shown(setup::step_id("console-log", 2), cx),
+            "2. Type -condebug."
+        );
+        assert_eq!(
+            shown(setup::title_id("recordings-folder"), cx),
+            "The recordings folder is set"
+        );
+        assert_eq!(shown(setup::state_id("recordings-folder"), cx), "Ready");
+        assert_eq!(try_shown(setup::help_id("recordings-folder"), cx), None);
+        assert_eq!(
+            shown(setup::title_id("encoder"), cx),
+            "No video encoder was found"
+        );
+        assert_eq!(shown(setup::help_id("encoder"), cx), "How to fix encoder.");
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_page_follows_the_checks_until_all_are_ready(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+        open_page(setup::PAGE, cx);
+        let folder = |ready| check("recordings-folder", ready, "The recordings folder");
+        send(&events, AppEvent::Setup(vec![folder(false)]), cx);
+        assert_eq!(shown(SUMMARY, cx), "1 of 1 needs attention");
+
+        send(&events, AppEvent::Setup(vec![folder(true)]), cx);
+
+        assert_eq!(shown(SUMMARY, cx), "Ready to record");
+        assert_eq!(shown(setup::state_id("recordings-folder"), cx), "Ready");
+        assert_eq!(try_shown(setup::help_id("recordings-folder"), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_setup_is_current_when_the_window_opens_later(cx: &mut TestAppContext) {
+        let events = start_app(true, cx);
+        let checks = vec![check("recordings-folder", true, "The recordings folder")];
+        send(&events, AppEvent::Setup(checks), cx);
+
+        send(&events, AppEvent::ShowWindow, cx);
+        open_page(setup::PAGE, cx);
+
+        assert_eq!(shown(SUMMARY, cx), "Ready to record");
     }
 }

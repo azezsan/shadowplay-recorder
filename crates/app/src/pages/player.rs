@@ -28,6 +28,8 @@ use gpui_kit::{
 use recorder_media::{Facts, Picture, Player, PlayerOptions, SoundOut};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
+/// The name on the page's tab.
+pub const PAGE: &str = "Player";
 /// Element ids of what the page shows.
 pub const PROMPT: &str = "player-prompt";
 pub const CHOOSE: &str = "player-choose";
@@ -473,21 +475,11 @@ mod tests {
     use super::*;
     use crate::app::AppEvent;
     use crate::app::tests::{send, shown, start_app};
-    use crate::window::{PAGES, PLAYER_TAB};
 
     fn click(id: &'static str, cx: &mut TestAppContext) {
         let window = cx.windows()[0];
         cx.update_window(window, |_, window, cx| window.click(id, cx))
             .unwrap();
-    }
-
-    fn open_player_page(cx: &mut TestAppContext) {
-        let window = cx.windows()[0];
-        cx.update_window(window, |_, window, cx| {
-            window.render_frame(cx);
-            window.within(PAGES).click(PLAYER_TAB, cx);
-        })
-        .unwrap();
     }
 
     fn is_shown(id: &'static str, cx: &mut TestAppContext) -> bool {
@@ -530,16 +522,6 @@ mod tests {
             .and_then(|rest| rest.split(' ').next())
             .unwrap_or_else(|| panic!("no shown count in {readout:?}"));
         count.parse().unwrap()
-    }
-
-    #[gpui_kit::test]
-    fn the_player_page_asks_for_a_video_until_one_is_chosen(cx: &mut TestAppContext) {
-        start_app(false, cx);
-
-        open_player_page(cx);
-
-        assert_eq!(shown(PROMPT, cx), "Choose a video to play");
-        assert!(!is_shown(PICTURE, cx));
     }
 
     #[gpui_kit::test]
@@ -615,6 +597,7 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         assert!(shown(ERROR, cx).starts_with("could not open the video"));
+        assert!(!is_shown(PICTURE, cx));
         assert_eq!(shown(PROMPT, cx), "Choose a video to play");
     }
 
