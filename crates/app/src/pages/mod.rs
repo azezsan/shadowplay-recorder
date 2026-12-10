@@ -4,6 +4,7 @@
 pub mod activity;
 pub mod capture;
 pub mod games;
+pub mod hotkeys;
 pub mod library;
 pub mod player;
 pub mod settings;

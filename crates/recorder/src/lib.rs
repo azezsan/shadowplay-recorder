@@ -83,6 +83,13 @@ pub trait Engine {
     /// name. None means the full screen. An engine that only captures the
     /// screen has nothing to do.
     fn choose_apps(&mut self, _apps: Vec<String>) {}
+
+    // Hotkeys (#80).
+    /// Pauses the recording in progress, or lets it go on, in the same
+    /// file. Returns once that is so.
+    fn pause(&mut self, _paused: bool) -> Result<(), String> {
+        Err("this engine cannot pause a recording".into())
+    }
 }
 
 /// Where commands come from, a line each.
@@ -228,6 +235,16 @@ pub fn serve<E: Engine>(
                 });
             }
             Command::Apps { apps } => engine.choose_apps(apps),
+            // Hotkeys (#80).
+            Command::Pause { paused } => say(match &recording {
+                None => Event::PauseFailed {
+                    reason: "nothing is recording".into(),
+                },
+                Some(_) => match engine.pause(paused) {
+                    Ok(()) => Event::Paused { paused },
+                    Err(reason) => Event::PauseFailed { reason },
+                },
+            }),
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -348,6 +365,11 @@ mod tests {
             self.asked
                 .borrow_mut()
                 .push(format!("choose {}", apps.join(", ")));
+        }
+
+        fn pause(&mut self, paused: bool) -> Result<(), String> {
+            self.asked.borrow_mut().push(format!("pause {paused}"));
+            Ok(())
         }
     }
 
@@ -664,6 +686,36 @@ mod tests {
                 capture("the game is not in front"),
                 capture("no game is followed")
             ]
+        );
+    }
+    #[test]
+    fn a_recording_is_paused_and_resumed_and_nothing_else_is() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let pause = |paused| Command::Pause { paused };
+
+        let events = served(
+            engine,
+            &[
+                pause(true),
+                start("a.mp4"),
+                pause(true),
+                pause(false),
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            events[1],
+            Event::PauseFailed {
+                reason: "nothing is recording".into()
+            }
+        );
+        assert_eq!(events[3], Event::Paused { paused: true });
+        assert_eq!(events[4], Event::Paused { paused: false });
+        assert_eq!(
+            *asked.borrow(),
+            ["start a.mp4 at 60", "pause true", "pause false", "stop"]
         );
     }
 }

@@ -92,3 +92,34 @@ fn not_windows() -> io::Error {
         "starting at login is only available on Windows",
     )
 }
+
+pub fn local_now() -> super::LocalTime {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let (year, month, day) = crate::activity::civil_date(seconds / 86_400);
+    let of_day = seconds % 86_400;
+    let part = |value: u64| u32::try_from(value).unwrap_or(0);
+    super::LocalTime {
+        year: part(year),
+        month: part(month),
+        day: part(day),
+        hour: part(of_day / 3600),
+        minute: part(of_day / 60 % 60),
+        second: part(of_day % 60),
+    }
+}
+
+pub fn key_is_down(_virtual_key: u16) -> bool {
+    false
+}
+
+pub fn register_hotkey(_id: i32, _key: crate::hotkeys::Key) -> bool {
+    false
+}
+
+pub fn unregister_hotkey(_id: i32) {}
+
+pub fn pressed_hotkeys() -> Vec<i32> {
+    Vec::new()
+}

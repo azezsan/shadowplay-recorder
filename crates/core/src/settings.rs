@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::game::GameIdentity;
+use crate::hotkeys::Hotkeys;
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
 
@@ -84,6 +85,12 @@ pub struct Settings {
     /// The chosen apps, by executable name, at most [`MOST_APPS`]. Kept
     /// while the full screen is recorded, for switching back.
     pub chosen_apps: Vec<String>,
+
+    /// The key of every action. Changed on the Hotkeys page, one key at a
+    /// time, and not part of the settings page's draft. Only the new app
+    /// has hotkeys, so the Tauri window's types leave it out.
+    #[specta(skip)]
+    pub hotkeys: Hotkeys,
 }
 
 impl Default for Settings {
@@ -101,6 +108,8 @@ impl Default for Settings {
             games: Vec::new(),
             capture_mode: CaptureMode::FullScreen,
             chosen_apps: Vec::new(),
+
+            hotkeys: Hotkeys::default(),
         }
     }
 }
@@ -402,6 +411,9 @@ impl Draft {
             // as they are changed.
             capture_mode: saved.capture_mode,
             chosen_apps: saved.chosen_apps.clone(),
+
+            // Not the draft's: see the field.
+            hotkeys: saved.hotkeys.clone(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -900,5 +912,47 @@ mod tests {
         assert_eq!(settings.max_size_gb, 1.0);
         assert_eq!(settings.reserve_gb, 1.0);
         assert_eq!(settings.stop_delay_seconds, 600);
+    }
+
+    #[test]
+    fn the_settings_page_s_draft_leaves_the_hotkeys_as_they_are_saved() {
+        use crate::hotkeys::Action;
+
+        let mut saved = Settings::default();
+        saved
+            .hotkeys
+            .set(Action::Mark, "Ctrl+F9".parse().ok())
+            .unwrap();
+        let draft = Draft {
+            stop_delay_seconds: "30".into(),
+            ..Draft::of(&saved)
+        };
+
+        let checked = draft.check(&saved, no_disk).unwrap();
+
+        assert_eq!(checked.stop_delay_seconds, 30);
+        assert_eq!(checked.hotkeys, saved.hotkeys);
+    }
+
+    #[test]
+    fn hotkeys_are_kept_in_the_settings_file() {
+        use crate::hotkeys::Action;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings
+            .hotkeys
+            .set(Action::Record, "Ctrl+F10".parse().ok())
+            .unwrap();
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+        // A file from before there were hotkeys gets the defaults.
+        fs::write(&path, r#"{"stopDelaySeconds": 5}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path).hotkeys,
+            crate::hotkeys::Hotkeys::default()
+        );
     }
 }
