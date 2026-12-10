@@ -308,6 +308,7 @@ mod tests {
             size: 1,
             facts: None,
             made_by_the_app: false,
+            kept: false,
             path,
         }
     }

@@ -21,6 +21,7 @@
 //! | `width`    | The picture's width in pixels.                             |
 //! | `height`   | The picture's height in pixels.                            |
 //! | `made_as`  | What the app made the file as: a [`Kind`]'s word, or NULL. |
+//! | `kept`     | 1 while the item is kept, see [`Index::keep`].             |
 //!
 //! `size` and `modified` say which file the cached columns describe. When
 //! the file on disk differs, `read`, `length`, `width` and `height` are
@@ -46,7 +47,8 @@ use super::{Facts, File, Item, Kind, kind_by_name, millis, title};
 
 /// Each entry changes the database once, in order. See the module's doc
 /// comment before adding one.
-const MIGRATIONS: &[&str] = &["CREATE TABLE items (
+const MIGRATIONS: &[&str] = &[
+    "CREATE TABLE items (
         path TEXT PRIMARY KEY,
         size INTEGER NOT NULL,
         modified INTEGER NOT NULL,
@@ -55,7 +57,10 @@ const MIGRATIONS: &[&str] = &["CREATE TABLE items (
         width INTEGER,
         height INTEGER,
         made_as TEXT
-    )"];
+    )",
+    // #42: the kept mark.
+    "ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0",
+];
 
 pub struct Index {
     db: Connection,
@@ -67,6 +72,7 @@ struct Row {
     modified: i64,
     facts: Option<Facts>,
     made_as: Option<Kind>,
+    kept: bool,
 }
 
 impl Index {
@@ -134,8 +140,9 @@ impl Index {
                         _ => kind_by_name(&file),
                     },
                     title: title(&file.path),
-                    facts: row.and_then(|row| row.facts),
                     made_by_the_app: made_as.is_some(),
+                    kept: row.as_ref().is_some_and(|row| row.kept),
+                    facts: row.and_then(|row| row.facts),
                     path: file.path,
                     group: file.group,
                     modified: file.modified,
@@ -153,7 +160,8 @@ impl Index {
         let mut rows = HashMap::new();
         {
             let mut all = changes.prepare(
-                "SELECT path, size, modified, read, length, width, height, made_as FROM items",
+                "SELECT path, size, modified, read, length, width, height, made_as, kept
+                 FROM items",
             )?;
             let mut all = all.query([])?;
             while let Some(row) = all.next()? {
@@ -173,6 +181,7 @@ impl Index {
                             picture: size,
                         }),
                         made_as: made_as.as_deref().and_then(Kind::from_word),
+                        kept: row.get(8)?,
                     },
                 );
             }
@@ -242,6 +251,38 @@ impl Index {
             params![file.to_string_lossy(), size, modified, kind.word()],
         );
         if let Err(e) = stored {
+            log::warn!("the library's index could not be written: {e}");
+        }
+    }
+
+    /// Marks `file` as kept, or takes the mark off. A kept item is never
+    /// deleted or counted by a retention rule. Fails when the mark could
+    /// not be written, and for a file that is not there.
+    pub fn keep(&mut self, file: &Path, kept: bool) -> Result<(), String> {
+        let facts = fs::metadata(file).map_err(|e| e.to_string())?;
+        let modified = facts.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let stored = self.db.execute(
+            "INSERT INTO items (path, size, modified, kept) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (path) DO UPDATE SET kept = ?4",
+            params![
+                file.to_string_lossy(),
+                facts.len() as i64,
+                millis(modified),
+                kept
+            ],
+        );
+        stored.map(drop).map_err(|e| e.to_string())
+    }
+
+    /// The file at `from` is now at `to`: everything the index holds about
+    /// it goes with it. Whatever was known about a file at `to` before is
+    /// dropped, since that file is no longer there.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        let moved = self.db.execute(
+            "UPDATE OR REPLACE items SET path = ?2 WHERE path = ?1",
+            params![from.to_string_lossy(), to.to_string_lossy()],
+        );
+        if let Err(e) = moved {
             log::warn!("the library's index could not be written: {e}");
         }
     }
@@ -509,5 +550,43 @@ mod tests {
         f.index = Index::open(&blocked.join("library.db"));
 
         assert_eq!(names(&f.list()), ["a.mp4"]);
+    }
+
+    #[test]
+    fn an_item_is_kept_until_it_is_let_go_and_across_launches() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        assert!(!f.item("a.mp4").kept);
+
+        f.index.keep(&path, true).unwrap();
+        f.reopen();
+
+        assert!(f.item("a.mp4").kept);
+        // Keeping another program's file does not make it the app's.
+        assert!(!f.item("a.mp4").made_by_the_app);
+
+        f.index.keep(&path, false).unwrap();
+
+        assert!(!f.item("a.mp4").kept);
+    }
+
+    #[test]
+    fn a_kept_item_stays_kept_when_its_file_changes() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        f.index.keep(&path, true).unwrap();
+
+        f.put("a.mp4", b"a longer file");
+
+        assert!(f.item("a.mp4").kept);
+    }
+
+    #[test]
+    fn a_file_that_is_gone_cannot_be_kept() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        fs::remove_file(&path).unwrap();
+
+        assert!(f.index.keep(&path, true).is_err());
     }
 }

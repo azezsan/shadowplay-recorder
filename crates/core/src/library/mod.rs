@@ -15,10 +15,16 @@
 //! - [`Thumbnails`] names each item's cached thumbnail file.
 //! - [`watch`] says when the folder has changed and gone quiet again.
 //!
+//! What a person does to items is beside those: [`Index::keep`] marks one
+//! as kept, [`rename`] gives one another title, [`recycle`] sends some to
+//! the Recycle Bin (a [`Bin`]) and [`delete_permanently`] does what it
+//! says. The rules that keep a file from being lost are in `actions.rs`.
+//!
 //! Nothing here opens a video. What is slow to read from one (its length,
 //! its picture's size) is read by the caller for the cards on screen and
 //! handed to [`Index::remember`].
 
+mod actions;
 mod index;
 mod listing;
 mod scan;
@@ -29,6 +35,9 @@ mod watch;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+pub use actions::{
+    Bin, BinError, Removed, RenameError, SystemBin, delete_permanently, recycle, rename, testing,
+};
 pub use index::Index;
 pub use listing::{Counts, Filter, Heading, Listing, Row, Show, columns};
 pub use scan::{DEPTH, File, scan};
@@ -94,6 +103,8 @@ pub struct Item {
     /// The app or its recorder made the file. Another program's file is
     /// listed and never deleted by a retention rule.
     pub made_by_the_app: bool,
+    /// The item is kept: no retention rule deletes or counts it.
+    pub kept: bool,
 }
 
 impl Item {

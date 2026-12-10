@@ -100,6 +100,7 @@ mod tests {
             size,
             facts: None,
             made_by_the_app: false,
+            kept: false,
         }
     }
 
