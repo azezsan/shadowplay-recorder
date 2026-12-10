@@ -187,6 +187,24 @@ fn the_built_in_recorder_starts_the_process_and_knows_a_stand_in() {
     assert!(recorder.test_recording().is_err(), "it records nothing");
 }
 
+#[test]
+fn the_sound_rows_are_taken_without_an_answer_and_the_process_goes_on() {
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Sound {
+            sound: recorder_core::sound::SoundSettings::default(),
+            game: Some("deadlock.exe".into()),
+        })
+        .unwrap();
+    process.send(&Command::Progress).unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+}
+
 fn kill(id: u32) {
     let id = id.to_string();
     let status = if cfg!(windows) {
