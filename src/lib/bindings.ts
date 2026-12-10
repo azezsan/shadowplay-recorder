@@ -187,6 +187,8 @@ export type Settings = {
 	 *  Steam.
 	 */
 	consoleLog?: string | null,
+	/**  The sound rows the built-in recorder records, and their switches. */
+	sound?: SoundSettings,
 };
 
 export type SetupReport = {
@@ -195,6 +197,51 @@ export type SetupReport = {
 	consoleLog: ConsoleLogState,
 	recordingsFolder: FolderState,
 };
+
+/**  One thing to record, with how loud. */
+export type SoundRow = {
+	source: SoundSource,
+	/**
+	 *  Shown in the window, and written into the file as the name of the
+	 *  row's track.
+	 */
+	name: string,
+	/**  In percent, from 0 to [`MOST_LEVEL`]. */
+	level: number,
+	muted: boolean,
+};
+
+/**  The sound rows and the switches that go with them. */
+export type SoundSettings = {
+	/**
+	 *  In the order shown. The first [`OWN_TRACKS`] get a track of their
+	 *  own; the four standard rows are always among the rows.
+	 */
+	rows?: SoundRow[],
+	/**  Removes background noise from the microphone row. */
+	removeMicrophoneNoise?: boolean,
+};
+
+/**  What a sound row records. */
+export type SoundSource = 
+/**
+ *  The default microphone, or a real one in its place when the default
+ *  is a Bluetooth hands-free device.
+ */
+{ kind: "microphone" } | 
+/**  The game being recorded. */
+{ kind: "game" } | 
+/**  The voice chat apps the app knows, such as Discord. */
+{ kind: "voiceChat" } | 
+/**  Every app that plays sound and belongs to no other row. */
+{ kind: "other" } | 
+/**  One app, by its executable name. */
+{ kind: "app"; exe: string } | 
+/**
+ *  One recording device, such as a second microphone, by Windows's id
+ *  for it.
+ */
+{ kind: "device"; id: string };
 
 /**  What the app is doing right now, for the status line and the tray. */
 export type Status = {
