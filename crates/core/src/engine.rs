@@ -1,6 +1,7 @@
 //! The background loop: asks which game is running (a known game by its
 //! process, any other by recognising the app in front), polls that game's
-//! detector, feeds the match session, and applies the retention rule: the size cap after the
+//! detector or, for a game without one, starts its play session once it is
+//! in front, feeds the session, and applies the retention rule: the size cap after the
 //! game closes, or fill the disk's free-space reserve every minute and as a
 //! recordable map loads.
 //!
@@ -176,12 +177,11 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
         (Phase::GameRunning, _) => format!("{name} is running"),
         (Phase::InMatch, Some(id)) => format!("In match {id}, not recording"),
         (Phase::InMatch, None) => "In a match, not recording".to_string(),
-        (Phase::Starting, id) => format!(
-            "Starting the recording{}",
-            id.map(of_match).unwrap_or_default()
-        ),
+        (Phase::Starting, Some(id)) => format!("Starting the recording{}", of_match(id)),
         (Phase::Recording, Some(id)) => format!("Recording match {id}"),
-        (Phase::Recording, None) => "Recording".to_string(),
+        // A play session: the recording is of the game, not of a match.
+        (Phase::Starting, None) => format!("Starting the recording of {name}"),
+        (Phase::Recording, None) => format!("Recording {name}"),
         (Phase::Finishing, id) => format!(
             "Saving the recording{}",
             id.map(of_match).unwrap_or_default()
@@ -206,6 +206,13 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     /// The app in front that was last found not to be a game, by process
     /// id and exe, so its files are read once and not at every poll.
     passed_over: Option<(u32, String)>,
+    /// The followed game's window was in front at the last process poll.
+    in_front: bool,
+    /// Games followed that the settings do not list yet, until the app
+    /// takes them.
+    seen: Vec<GameIdentity>,
+    /// The processes of the games already handed over as seen.
+    reported: Vec<String>,
     host: H,
     session: Session<R, W>,
     settings: Settings,
@@ -242,6 +249,9 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 .collect(),
             running: None,
             passed_over: None,
+            in_front: false,
+            seen: Vec::new(),
+            reported: Vec::new(),
             host,
             session: Session::new(SessionConfig::default(), recorder, window),
             settings: Settings::default(),
@@ -339,6 +349,14 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 test_recording_running,
             )
         };
+        if self.session.is_by_hand() {
+            // Not the game's either: it may be of the desktop.
+            status.label = match status.phase {
+                Phase::Starting => "Starting the recording",
+                _ => "Recording",
+            }
+            .to_string();
+        }
         if self.session.is_paused() {
             status.label.push_str(", paused");
         }
@@ -472,9 +490,20 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
     }
 
-    /// The game the app in front is, if its signs say it is one.
-    fn recognise_front_app(&mut self) -> Option<GameIdentity> {
-        let app = self.host.front_app()?;
+    /// The games followed since the last call that the settings do not
+    /// list. The app adds them to the settings, so each can be switched off.
+    pub fn take_seen_games(&mut self) -> Vec<GameIdentity> {
+        std::mem::take(&mut self.seen)
+    }
+
+    /// True if the followed game has a detector, so its matches are what is
+    /// recorded.
+    fn has_detector(&self) -> bool {
+        matches!(self.running, Some(Followed::Known(game)) if self.detectors[game].is_some())
+    }
+
+    /// The game `app` is, if its signs say it is one.
+    fn recognise(&mut self, app: &FrontApp) -> Option<GameIdentity> {
         let key = (app.pid, app.exe.clone());
         if self.passed_over.as_ref() == Some(&key) {
             return None;
@@ -484,42 +513,141 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             None => AppFiles::default(),
         };
         let windows = self.host.windows_folder();
-        let game = recognise::recognise(&app, &files, windows.as_deref());
+        let game = recognise::recognise(app, &files, windows.as_deref());
         self.passed_over = game.is_none().then_some(key);
         game
     }
 
+    /// The game that takes the followed game's place while that one still
+    /// runs. Only a game without a detector gives way: to a game with a
+    /// detector that has started, so none of its matches is missed, or to
+    /// another game that is in front.
+    fn second_game(&mut self, front: Option<&FrontApp>) -> Option<Followed> {
+        if self.has_detector() {
+            return None;
+        }
+        let host = &self.host;
+        let with_detector = self.known.iter().position(|game| {
+            game.detector.is_some() && host.is_process_running(&game.identity.process)
+        });
+        if let Some(game) = with_detector {
+            return Some(Followed::Known(game));
+        }
+        let followed = self.followed()?;
+        let app = front.filter(|app| !app.exe.eq_ignore_ascii_case(&followed.process))?;
+        let known = self
+            .known
+            .iter()
+            .position(|game| game.identity.process.eq_ignore_ascii_case(&app.exe));
+        match known {
+            Some(game) => Some(Followed::Known(game)),
+            None => self.recognise(app).map(Followed::Recognised),
+        }
+    }
+
+    /// Starts following `game`.
+    fn follow(&mut self, game: Followed) {
+        self.running = Some(game);
+        let Some(game) = self.followed().cloned() else {
+            return;
+        };
+        self.session.on_game(&game);
+        let listed = |process: &String| process.eq_ignore_ascii_case(&game.process);
+        if self.settings.games.iter().any(|g| listed(&g.process))
+            || self.reported.iter().any(listed)
+        {
+            return;
+        }
+        self.reported.push(game.process.to_string());
+        self.seen.push(game);
+    }
+
+    /// The followed game closed or gave way to another.
+    fn game_over(&mut self, now: Duration) {
+        self.cleanup_at = Some(now + CLEANUP_DELAY);
+        if let Some(Followed::Known(game)) = self.running
+            && let Some(detector) = self.detectors[game].as_mut()
+        {
+            detector.game_closed();
+        }
+        self.running = None;
+        self.in_front = false;
+    }
+
     /// Asks which game is running and tells the session: a known game whose
     /// process exists or, failing that, the app in front if it is a game. A
-    /// game that is running is followed until it closes, whatever else
-    /// starts or comes in front.
+    /// game with a detector is followed until it closes, whatever else
+    /// starts or comes in front. A game without one is followed until it
+    /// closes or a second game starts (see `second_game`).
     fn poll_processes(&mut self, now: Duration) {
-        let host = &self.host;
-        let is_running = |process: &str| host.is_process_running(process);
-        let running = if self.session.is_running() {
-            self.followed()
-                .is_some_and(|game| is_running(&game.process))
-        } else {
-            self.running = match game::running(self.known, is_running) {
-                Some(game) => Some(Followed::Known(game)),
-                None => self.recognise_front_app().map(Followed::Recognised),
-            };
-            match &self.running {
-                Some(Followed::Known(game)) => self.session.on_game(&self.known[*game].identity),
-                Some(Followed::Recognised(game)) => self.session.on_game(game),
-                None => {}
-            }
-            self.running.is_some()
+        let front = self.host.front_app();
+        let is_in_front = |game: &GameIdentity| {
+            front
+                .as_ref()
+                .is_some_and(|app| app.exe.eq_ignore_ascii_case(&game.process))
         };
-        if self.session.on_running(running) {
-            self.cleanup_at = Some(now + CLEANUP_DELAY);
-            if let Some(Followed::Known(game)) = self.running
-                && let Some(detector) = self.detectors[game].as_mut()
-            {
-                detector.game_closed();
+        if self.session.is_running() {
+            if let Some(second) = self.second_game(front.as_ref()) {
+                self.session.on_replaced();
+                self.game_over(now);
+                self.follow(second);
             }
-            self.running = None;
+        } else {
+            let host = &self.host;
+            let found = match game::running(self.known, |process| host.is_process_running(process))
+            {
+                Some(game) => Some(Followed::Known(game)),
+                None => front
+                    .as_ref()
+                    .and_then(|app| self.recognise(app))
+                    .map(Followed::Recognised),
+            };
+            match found {
+                Some(game) => self.follow(game),
+                None => self.running = None,
+            }
         }
+        let host = &self.host;
+        let running = self
+            .followed()
+            .is_some_and(|game| host.is_process_running(&game.process));
+        self.in_front = running && self.followed().is_some_and(is_in_front);
+        if self.session.on_running(running) {
+            self.game_over(now);
+        }
+    }
+
+    /// Starts the play session of a followed game without a detector once
+    /// it is in front, and ends its recording when the settings stop
+    /// allowing it.
+    fn play_session(&mut self, now: Duration, wall: SystemTime) {
+        if self.has_detector() || !self.recorder().capabilities().play_sessions {
+            return;
+        }
+        let Some(game) = self.followed().cloned() else {
+            return;
+        };
+        if !self.settings.record_play_sessions || !self.settings.records(&game.process) {
+            if self.session.in_play_session() {
+                log::info!(
+                    "automatic recording was turned off for {}; saving its recording",
+                    game.name
+                );
+                self.session.end_play_session();
+            }
+            return;
+        }
+        if self.session.in_play_session() || !self.in_front {
+            return;
+        }
+        if self.folder.is_none() {
+            if !self.warned_no_folder {
+                self.warned_no_folder = true;
+                log::warn!("no recordings folder is set; {} is not recorded", game.name);
+            }
+            return;
+        }
+        self.session.start_play_session(now, wall);
     }
 
     pub fn step(&mut self, now: Duration, wall: SystemTime) -> Status {
@@ -533,10 +661,15 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
         let was_starting = self.session.phase() == Phase::Starting;
         if self.session.is_running() {
+            let settings = &self.settings;
+            self.session.config.automatic = self
+                .followed()
+                .is_none_or(|game| settings.records(&game.process));
             self.poll_detector(now, wall);
+            self.play_session(now, wall);
         }
-        // A recordable map has just loaded: make room before the recording
-        // starts.
+        // A recordable map has just loaded or a play session has just
+        // started: make room before the recording starts.
         if !was_starting && self.session.phase() == Phase::Starting {
             self.next_reserve_check = now;
         }
@@ -669,6 +802,7 @@ mod tests {
     use crate::detector::deadlock;
     use crate::game::{DEADLOCK, GameIdentity};
     use crate::recorder::testing::{Call, FakeRecorder};
+    use crate::settings::GameChoice;
     use crate::update;
 
     /// A disk of `total` bytes holding `other` bytes besides the recordings
@@ -695,6 +829,8 @@ mod tests {
         /// The process `running` is about.
         process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
+        /// Processes that run besides that one.
+        others: Rc<RefCell<Vec<&'static str>>>,
         front: FakeFront,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
@@ -713,6 +849,7 @@ mod tests {
     impl Host for FakeHost {
         fn is_process_running(&self, process: &str) -> bool {
             self.running.get() && process == self.process.get()
+                || self.others.borrow().contains(&process)
         }
 
         fn front_app(&self) -> Option<FrontApp> {
@@ -778,6 +915,7 @@ mod tests {
         settings: Settings,
         process: Rc<Cell<&'static str>>,
         running: Rc<Cell<bool>>,
+        others: Rc<RefCell<Vec<&'static str>>>,
         front: FakeFront,
         switch_missing: Rc<Cell<bool>>,
         disk: FakeDisk,
@@ -798,12 +936,14 @@ mod tests {
             let process = Rc::new(Cell::new("deadlock.exe"));
             let front = FakeFront::default();
             let running = Rc::new(Cell::new(false));
+            let others = Rc::new(RefCell::new(Vec::new()));
             let switch_missing = Rc::new(Cell::new(false));
             let disk = Rc::new(Cell::new(Some((1000 * GIB, 0))));
 
             let host = FakeHost {
                 process: process.clone(),
                 running: running.clone(),
+                others: others.clone(),
                 front: front.clone(),
                 switch_missing: switch_missing.clone(),
                 disk: disk.clone(),
@@ -812,7 +952,9 @@ mod tests {
             let window = FakeWindow {
                 focuses: focuses.clone(),
             };
-            let mut engine = Engine::new(KNOWN, FakeRecorder::new(), window, host);
+            let mut recorder = FakeRecorder::new();
+            recorder.capabilities.play_sessions = true;
+            let mut engine = Engine::new(KNOWN, recorder, window, host);
             let settings = Settings {
                 recordings_folder: with_folder.then(|| recordings.to_string_lossy().into()),
                 console_log: Some(log.to_string_lossy().into()),
@@ -826,6 +968,7 @@ mod tests {
                 settings,
                 process,
                 running,
+                others,
                 front,
                 switch_missing,
                 disk,
@@ -963,6 +1106,7 @@ mod tests {
     #[test]
     fn recognises_a_game_in_front_and_names_it() {
         let mut f = Fixture::new(true);
+        f.change_settings(|s| s.record_play_sessions = false);
         assert_eq!(f.run(1).label, "Waiting for a game");
 
         put_in_front(&f, 7, MOLE, Some("Hollow Mole"));
@@ -975,7 +1119,6 @@ mod tests {
             crate::tray::tooltip(&status),
             "ShadowPlay Recorder: Hollow Mole is running"
         );
-        assert_eq!(f.calls(), [], "a recognised game has no matches");
 
         f.running.set(false);
         let status = f.run(6);
@@ -986,6 +1129,7 @@ mod tests {
     #[test]
     fn a_recognised_game_is_followed_while_another_app_is_in_front() {
         let mut f = Fixture::new(true);
+        f.change_settings(|s| s.record_play_sessions = false);
         put_in_front(&f, 7, MOLE, None);
         f.process.set("mole.exe");
         f.running.set(true);
@@ -1009,6 +1153,7 @@ mod tests {
     #[test]
     fn reads_an_apps_files_once_while_it_stays_in_front() {
         let mut f = Fixture::new(true);
+        f.change_settings(|s| s.record_play_sessions = false);
         put_in_front(&f, 9, r"C:\Program Files\Sums\sums.exe", None);
         f.run(9);
         assert_eq!(f.front.borrow().files_read, 1);
@@ -1030,6 +1175,323 @@ mod tests {
 
         f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
         assert_eq!(f.run(2).phase, Phase::Recording);
+    }
+
+    /// Starts a made-up game and puts it in front.
+    fn play(f: &Fixture, pid: u32, path: &'static str, product: Option<&str>) {
+        put_in_front(f, pid, path, product);
+        f.process.set(path.rsplit('\\').next().unwrap());
+        f.running.set(true);
+    }
+
+    const HEROES: &str = r"D:\Epic Games\Heroes\heroes.exe";
+
+    #[test]
+    fn records_a_play_session_from_the_game_in_front_until_it_closes() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+
+        let status = f.run(1);
+        assert_eq!(status.phase, Phase::Starting);
+        assert_eq!(status.label, "Starting the recording of Hollow Mole");
+        let status = f.run(2);
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(status.label, "Recording Hollow Mole");
+        assert_eq!(status.match_id, None);
+
+        // Hours later the game closes.
+        f.run(3600);
+        assert_eq!(f.calls(), [Call::Start]);
+        f.running.set(false);
+        assert_eq!(f.run(6).phase, Phase::Idle);
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
+        assert!(f.recordings.join("Hollow Mole.mp4").exists());
+    }
+
+    #[test]
+    fn a_game_that_is_not_in_front_is_not_recorded_until_it_is() {
+        let mut f = Fixture::new(true);
+        // The known game without a detector is found by its process while
+        // the player is still in the browser.
+        put_in_front(&f, 8, BROWSER, None);
+        f.process.set("plain.exe");
+        f.running.set(true);
+        let status = f.run(9);
+        assert_eq!(status.label, "Plain is running");
+        assert_eq!(f.calls(), []);
+
+        put_in_front(&f, 9, r"C:\Games\Plain\plain.exe", None);
+        assert_eq!(f.run(5).label, "Recording Plain");
+    }
+
+    #[test]
+    fn a_start_the_recorder_tries_again_is_waited_for_as_for_a_match() {
+        let mut f = Fixture::new(true);
+        // The recorder's first tries fail; it starts inside its start
+        // window.
+        f.engine.recorder_mut().slow_start = 60;
+        play(&f, 7, MOLE, None);
+
+        assert_eq!(f.run(60).label, "Starting the recording of HollowMole");
+        assert_eq!(f.run(3).label, "Recording HollowMole");
+        assert_eq!(f.calls(), [Call::Start], "the retries are the recorder's");
+    }
+
+    #[test]
+    fn a_play_session_whose_recording_never_starts_is_not_recorded() {
+        let mut f = Fixture::new(true);
+        // The recorder tries for its start window and then gives up.
+        f.engine.recorder_mut().starts = false;
+        play(&f, 7, MOLE, None);
+
+        let status = f.run(4);
+        assert_eq!(status.phase, Phase::GameRunning);
+        assert_eq!(status.label, "HollowMole is running");
+        f.run(60);
+        assert_eq!(f.calls(), [Call::Start], "asked for once a play session");
+
+        f.running.set(false);
+        f.run(6);
+        assert_eq!(f.calls(), [Call::Start]);
+        assert_eq!(fs::read_dir(&f.recordings).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_play_session_recording_that_ends_by_itself_is_saved_and_started_again() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        f.engine.recorder_mut().end_recording();
+        assert_eq!(f.run(1).phase, Phase::Starting);
+        assert!(f.recordings.join("HollowMole.mp4").exists());
+        assert_eq!(f.run(2).phase, Phase::Recording);
+
+        f.running.set(false);
+        f.run(6);
+        assert!(f.recordings.join("HollowMole (2).mp4").exists());
+        assert_eq!(
+            f.calls(),
+            [Call::Start, Call::Stop, Call::Start, Call::Stop]
+        );
+    }
+
+    #[test]
+    fn alt_tab_away_and_back_does_not_end_the_play_session() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        put_in_front(&f, 8, BROWSER, None);
+        assert_eq!(f.run(30).label, "Recording HollowMole");
+        f.front.borrow_mut().app = None;
+        assert_eq!(f.run(30).phase, Phase::Recording);
+        put_in_front(&f, 7, MOLE, None);
+        assert_eq!(f.run(30).phase, Phase::Recording);
+
+        assert_eq!(f.calls(), [Call::Start], "one recording all along");
+    }
+
+    #[test]
+    fn starting_a_second_game_ends_the_first_ones_recording() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).label, "Recording HollowMole");
+
+        // The first game stays open behind the second.
+        f.others.borrow_mut().push("heroes.exe");
+        put_in_front(&f, 9, HEROES, None);
+        let status = f.run(3);
+        assert!(f.recordings.join("HollowMole.mp4").exists());
+        assert_eq!(status.label, "Recording Heroes");
+        assert_eq!(f.calls(), [Call::Start, Call::Stop, Call::Start]);
+
+        // The second closes; the first is in front again and gets a new
+        // play session.
+        f.others.borrow_mut().clear();
+        put_in_front(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).label, "Recording HollowMole");
+        assert!(f.recordings.join("Heroes.mp4").exists());
+    }
+
+    #[test]
+    fn a_game_with_a_detector_that_starts_ends_the_play_session() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        // Deadlock starts behind the game: its matches must not be missed.
+        f.others.borrow_mut().push("deadlock.exe");
+        let status = f.run(3);
+        assert_eq!(status.label, "Deadlock is running");
+        assert!(f.recordings.join("HollowMole.mp4").exists());
+
+        f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
+        assert_eq!(f.run(2).label, "Recording match 81038409");
+    }
+
+    #[test]
+    fn a_game_with_a_detector_is_followed_whatever_game_comes_in_front() {
+        let mut f = Fixture::new(true);
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "Deadlock is running");
+
+        f.others.borrow_mut().push("mole.exe");
+        put_in_front(&f, 7, MOLE, None);
+        assert_eq!(f.run(9).label, "Deadlock is running");
+        assert_eq!(f.calls(), []);
+    }
+
+    #[test]
+    fn no_play_session_is_recorded_while_the_setting_is_off() {
+        let mut f = Fixture::new(true);
+        f.change_settings(|s| s.record_play_sessions = false);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(9).label, "HollowMole is running");
+        assert_eq!(f.calls(), []);
+
+        // Matches are still recorded.
+        f.others.borrow_mut().push("deadlock.exe");
+        f.run(3);
+        f.write_log("Lobby 5 for Match 1 created\n[Client] Map: \"start\"\n");
+        assert_eq!(f.run(2).phase, Phase::Recording);
+    }
+
+    #[test]
+    fn turning_the_setting_on_records_the_game_in_front() {
+        let mut f = Fixture::new(true);
+        f.change_settings(|s| s.record_play_sessions = false);
+        play(&f, 7, MOLE, None);
+        f.run(9);
+
+        f.change_settings(|s| s.record_play_sessions = true);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+    }
+
+    fn switch_off(f: &mut Fixture, name: &str, process: &str) {
+        f.change_settings(|s| {
+            s.games.push(GameChoice {
+                name: name.into(),
+                process: process.into(),
+                record: false,
+            });
+        });
+    }
+
+    #[test]
+    fn a_game_switched_off_is_never_recorded() {
+        let mut f = Fixture::new(true);
+        switch_off(&mut f, "HollowMole", "mole.exe");
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(9).label, "HollowMole is running");
+        assert_eq!(f.calls(), []);
+
+        // Another game still is.
+        f.others.borrow_mut().push("heroes.exe");
+        put_in_front(&f, 9, HEROES, None);
+        assert_eq!(f.run(5).label, "Recording Heroes");
+    }
+
+    #[test]
+    fn a_match_of_a_game_switched_off_is_not_recorded() {
+        let mut f = Fixture::new(true);
+        switch_off(&mut f, "Deadlock", "deadlock.exe");
+        f.running.set(true);
+        f.run(3);
+        f.write_log("Lobby 5 for Match 1 created\n[Client] Map: \"start\"\n");
+        let status = f.run(3);
+        assert_eq!(status.label, "In match 1, not recording");
+        f.write_log("Lobby 5 for Match 1 destroyed\n");
+        f.run(2);
+        assert_eq!(f.calls(), []);
+    }
+
+    #[test]
+    fn switching_a_game_off_during_its_play_session_saves_the_recording() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        switch_off(&mut f, "HollowMole", "mole.exe");
+        assert_eq!(f.run(1).label, "HollowMole is running");
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
+        assert!(f.recordings.join("HollowMole.mp4").exists());
+    }
+
+    #[test]
+    fn a_recorder_without_play_sessions_records_none() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.play_sessions = false;
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(9).label, "HollowMole is running");
+        assert_eq!(f.calls(), []);
+    }
+
+    #[test]
+    fn no_play_session_is_recorded_without_a_recordings_folder() {
+        let mut f = Fixture::new(false);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(9).phase, Phase::GameRunning);
+        assert_eq!(f.calls(), []);
+    }
+
+    #[test]
+    fn each_game_is_reported_as_seen_when_it_is_first_followed() {
+        let mut f = Fixture::new(true);
+        f.run(3);
+        assert!(f.engine.take_seen_games().is_empty());
+
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(3);
+        let seen = f.engine.take_seen_games();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            (&*seen[0].name, &*seen[0].process),
+            ("Hollow Mole", "mole.exe")
+        );
+        f.run(9);
+        assert!(f.engine.take_seen_games().is_empty(), "reported once");
+
+        // Once it is listed in the settings it is not reported again.
+        f.running.set(false);
+        f.run(6);
+        f.change_settings(|s| {
+            s.add_game(&seen[0]);
+        });
+        f.running.set(true);
+        f.run(3);
+        assert!(f.engine.take_seen_games().is_empty());
+    }
+
+    #[test]
+    fn quitting_during_a_play_session_saves_its_recording() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        f.engine.quit();
+        assert_eq!(f.calls(), [Call::Start, Call::Stop]);
+        assert!(f.recordings.join("HollowMole.mp4").exists());
+    }
+
+    #[test]
+    fn fill_the_disk_never_deletes_the_play_session_being_recorded() {
+        let mut f = Fixture::new(true);
+        f.fill_the_disk(4.0, 50);
+        play(&f, 7, MOLE, None);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+        let in_progress = f.recordings.join(FakeRecorder::IN_PROGRESS);
+        File::options()
+            .write(true)
+            .open(&in_progress)
+            .unwrap()
+            .set_len(3 * GIB)
+            .unwrap();
+        f.set_other_gb(95);
+
+        let storage = f.run(RESERVE_CHECK_INTERVAL.as_secs()).storage.unwrap();
+        assert!(storage.short);
+        assert!(in_progress.exists());
     }
 
     #[test]

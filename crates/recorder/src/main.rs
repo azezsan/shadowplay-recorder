@@ -8,8 +8,8 @@ use std::io;
 use std::process::ExitCode;
 
 use recorder_core::recorder_process::STAND_IN;
-use recorder_process::serve;
 use recorder_process::stand_in::StandIn;
+use recorder_process::{lines, serve};
 
 struct ErrorStreamLog;
 
@@ -36,7 +36,7 @@ fn main() -> ExitCode {
         log::set_max_level(log::LevelFilter::Info);
     }
     let stand_in = std::env::args().any(|argument| argument == STAND_IN);
-    let commands = io::stdin().lock();
+    let commands = lines(io::BufReader::new(io::stdin()));
     let events = io::stdout();
 
     #[cfg(windows)]

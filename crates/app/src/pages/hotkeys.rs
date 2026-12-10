@@ -351,7 +351,17 @@ mod tests {
                 gpui_kit::init(cx);
                 cx.set_global(HotkeyListener(control));
                 let report = Report::new(source, None);
-                app::start(Status::idle(), received, None, store, report, false, cx);
+                let library = crate::library::LibraryFiles::in_memory();
+                app::start(
+                    Status::idle(),
+                    received,
+                    None,
+                    store,
+                    library,
+                    report,
+                    false,
+                    cx,
+                );
             });
             cx.run_until_parked();
             // GPUI reports focus only in the window that is in front.
@@ -388,13 +398,10 @@ mod tests {
             result
         }
 
-        /// Clicks the tab named `page`.
+        /// Clicks the sidebar's entry named `page`.
         fn open(&self, page: &str, cx: &mut TestAppContext) {
             self.in_window(cx, |window, cx| {
-                let mut tabs = window.within(crate::window::PAGES);
-                let tab = tabs.find_by_label(page);
-                let id = tab.path().last().unwrap().clone();
-                tabs.click(id, cx);
+                crate::window::testing::open_page(page, window, cx);
             });
         }
 

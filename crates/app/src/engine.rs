@@ -1,11 +1,14 @@
 //! The engine thread: steps `recorder-core`'s engine once a second for the
 //! life of the app and sends each new status to the main thread. It also
 //! checks the setup checklist every few seconds and sends it when it changes.
+//! After every step it works out the one notice the Status page shows, from
+//! what the recorder lists and the other recorders found running, and sends
+//! it when it changes.
 //!
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,9 +18,11 @@ use recorder_core::built_in::BuiltInRecorder;
 use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::hotkeys::Action;
+use recorder_core::notices::{self, OtherRecorders};
 use recorder_core::platform::ProcessWindow;
 use recorder_core::recorder::Recorder;
 use recorder_core::recorder_process::ShortRecording;
+use recorder_core::session::Phase;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
@@ -27,6 +32,8 @@ use crate::pages::test_recording;
 /// How often the setup checklist is checked again. A check reads Steam's
 /// files, so it does not run on every step.
 const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
+/// How often other recorders are looked for. A look lists every process.
+const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the engine thread is asked to do between steps.
 pub enum EngineRequest {
@@ -43,23 +50,34 @@ pub enum EngineRequest {
 }
 
 /// Starts the engine thread. It sends a status only when it differs from
-/// the last one sent, starting from [`Status::idle`]. Marked moments are
-/// kept in `marks_file`.
+/// the last one sent, starting from [`Status::idle`]. `told_file` is where
+/// it remembers which other recorders the user was told about. Marked
+/// moments are kept in `marks_file`.
 pub fn spawn(
     settings: Settings,
+    told_file: Option<PathBuf>,
     marks_file: Option<PathBuf>,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || run(settings, marks_file, &events, &received))
+        .spawn(move || {
+            run(
+                settings,
+                told_file.as_deref(),
+                marks_file,
+                &events,
+                &received,
+            )
+        })
         .expect("failed to start the engine thread");
     requests
 }
 
 fn run(
     mut settings: Settings,
+    told_file: Option<&Path>,
     marks_file: Option<PathBuf>,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
@@ -78,6 +96,9 @@ fn run(
     let mut sent = Status::idle();
     let mut checklist = None;
     let mut setup_checked: Option<Instant> = None;
+    let mut others = told_file.map_or_else(OtherRecorders::default, OtherRecorders::load);
+    let mut others_looked: Option<Instant> = None;
+    let mut notice = None;
     loop {
         if setup_checked.is_none_or(|at| at.elapsed() >= SETUP_RECHECK_INTERVAL) {
             setup_checked = Some(Instant::now());
@@ -101,6 +122,26 @@ fn run(
         }
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
+        }
+        if others_looked.is_none_or(|at| at.elapsed() >= OTHER_RECORDERS_INTERVAL) {
+            others_looked = Some(Instant::now());
+            let game_running = sent.phase != Phase::Idle;
+            let told = others.look(&notices::running_on_this_pc(), game_running);
+            if let (true, Some(file)) = (told, told_file)
+                && let Err(e) = others.save(file)
+            {
+                log::warn!("could not remember which other recorders were told: {e}");
+            }
+        }
+        let holding = engine.recorder().notices().into_iter();
+        let now = notices::most_important(holding.chain(others.notices()));
+        if now != notice {
+            notice = now.clone();
+            let _ = events.send_blocking(AppEvent::Notice(now));
+        }
+        let seen = engine.take_seen_games();
+        if !seen.is_empty() {
+            let _ = events.send_blocking(AppEvent::GamesSeen(seen));
         }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {

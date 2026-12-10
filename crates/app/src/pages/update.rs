@@ -152,9 +152,21 @@ mod tests {
                     },
                 ));
                 let settings = SettingsStore::detached(Default::default());
-                app::start(Status::idle(), received, None, settings, report, false, cx);
+                let library = crate::library::LibraryFiles::in_memory();
+                app::start(
+                    Status::idle(),
+                    received,
+                    None,
+                    settings,
+                    library,
+                    report,
+                    false,
+                    cx,
+                );
             });
             cx.run_until_parked();
+            // The update controls are on the status page.
+            crate::app::tests::open_page(crate::pages::status::PAGE, cx);
             Self { events, quits }
         }
 

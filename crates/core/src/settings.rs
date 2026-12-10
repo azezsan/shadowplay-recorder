@@ -27,6 +27,18 @@ pub enum RetentionRule {
     FillDisk,
 }
 
+/// A game the app has seen, and whether it is recorded automatically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GameChoice {
+    pub name: String,
+    /// The game's executable name, which is what tells it from the others.
+    /// Compared case-insensitively.
+    pub process: String,
+    /// Its matches or play sessions are recorded without being asked for.
+    pub record: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -48,6 +60,13 @@ pub struct Settings {
     /// Steam.
     pub console_log: Option<String>,
 
+    // Play sessions (#37).
+    /// Games without a detector are recorded, one recording per play
+    /// session. Off keeps automatic recording to matches.
+    pub record_play_sessions: bool,
+    /// The games seen so far, in the order they were first seen. A game not
+    /// listed yet is recorded automatically.
+    pub games: Vec<GameChoice>,
     /// The key of every action. Changed on the Hotkeys page, one key at a
     /// time, and not part of the settings page's draft. Only the new app
     /// has hotkeys, so the Tauri window's types leave it out.
@@ -66,6 +85,8 @@ impl Default for Settings {
             stop_delay_seconds: 10,
             focus_on_match_start: true,
             console_log: None,
+            record_play_sessions: true,
+            games: Vec::new(),
 
             hotkeys: Hotkeys::default(),
         }
@@ -73,6 +94,32 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Whether the game with this process is recorded automatically. A game
+    /// never seen is.
+    pub fn records(&self, process: &str) -> bool {
+        self.game(process).is_none_or(|game| game.record)
+    }
+
+    fn game(&self, process: &str) -> Option<&GameChoice> {
+        self.games
+            .iter()
+            .find(|game| game.process.eq_ignore_ascii_case(process))
+    }
+
+    /// Lists a game the app has just seen, recorded automatically. Returns
+    /// false, changing nothing, for a game already listed.
+    pub fn add_game(&mut self, game: &GameIdentity) -> bool {
+        if self.game(&game.process).is_some() {
+            return false;
+        }
+        self.games.push(GameChoice {
+            name: game.name.to_string(),
+            process: game.process.to_string(),
+            record: true,
+        });
+        true
+    }
+
     /// Clamps values to what the app can honour and drops blank paths.
     pub fn normalized(mut self) -> Self {
         if !self.max_size_gb.is_finite() || self.max_size_gb < 1.0 {
@@ -324,6 +371,10 @@ impl Draft {
             stop_delay_seconds,
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+            // Not part of the draft: the Games page changes these as
+            // they are flipped, and games are listed as they are seen.
+            record_play_sessions: saved.record_play_sessions,
+            games: saved.games.clone(),
 
             // Not the draft's: see the field.
             hotkeys: saved.hotkeys.clone(),
@@ -383,6 +434,66 @@ mod tests {
         assert_eq!(draft.max_size_gb, "120.5");
         assert_eq!(draft.reserve_gb, "30");
         assert_eq!(draft.check(&Settings::default(), no_disk), Ok(settings));
+    }
+
+    fn mole() -> GameIdentity {
+        GameIdentity {
+            name: "Hollow Mole".into(),
+            process: "mole.exe".into(),
+            steam_app_id: None,
+        }
+    }
+
+    #[test]
+    fn a_game_never_seen_is_recorded_and_a_listed_one_follows_its_switch() {
+        let mut settings = Settings::default();
+        assert!(settings.record_play_sessions);
+        assert!(settings.records("mole.exe"));
+
+        assert!(settings.add_game(&mole()));
+        assert!(settings.records("mole.exe"), "on when first seen");
+        settings.games[0].record = false;
+        assert!(!settings.records("Mole.EXE"));
+        assert!(settings.records("other.exe"));
+    }
+
+    #[test]
+    fn a_game_is_listed_once() {
+        let mut settings = Settings::default();
+        settings.add_game(&mole());
+        settings.games[0].record = false;
+
+        assert!(!settings.add_game(&mole()));
+
+        assert_eq!(settings.games.len(), 1);
+        assert!(!settings.games[0].record, "its switch is kept");
+    }
+
+    #[test]
+    fn a_settings_file_from_before_play_sessions_records_them() {
+        let settings: Settings = serde_json::from_str(r#"{"stopDelaySeconds": 3}"#).unwrap();
+        assert!(settings.record_play_sessions);
+        assert!(settings.games.is_empty());
+    }
+
+    #[test]
+    fn saving_a_draft_keeps_the_games_seen_and_switched_since_it_was_made() {
+        let mut saved = Settings::default();
+        let draft = Draft {
+            stop_delay_seconds: "3".into(),
+            ..Draft::of(&saved)
+        };
+        // While the settings page is being edited a game is seen and
+        // switched off, and play sessions are turned off.
+        saved.add_game(&mole());
+        saved.games[0].record = false;
+        saved.record_play_sessions = false;
+
+        let settings = draft.check(&saved, no_disk).unwrap();
+
+        assert_eq!(settings.stop_delay_seconds, 3);
+        assert!(!settings.record_play_sessions);
+        assert!(!settings.records("mole.exe"));
     }
 
     #[test]

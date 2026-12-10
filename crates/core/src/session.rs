@@ -1,9 +1,11 @@
-//! The match lifecycle: decides when to start and stop a recording.
+//! The lifecycle of a match and of a play session: decides when to start
+//! and stop a recording.
 //!
 //! Driven entirely from outside, with no clock or I/O of its own:
 //! `on_game` names the game being followed, `on_running` reports whether
-//! its process exists, `on_event` feeds its detector's events, and `tick`
-//! advances the timers. `now` is a monotonic time; wall-clock times are only used to compare against file
+//! its process exists, `on_event` feeds its detector's events,
+//! `start_play_session` says a game without a detector is in front, and
+//! `tick` advances the timers. `now` is a monotonic time; wall-clock times are only used to compare against file
 //! modification times.
 //!
 //! Rules it enforces:
@@ -15,6 +17,10 @@
 //! - The stop is delayed after the match ends to capture the post-match
 //!   screen.
 //! - The finished file is named after the match id, whatever the recorder.
+//! - A play session is recorded from `start_play_session` until the game
+//!   closes or another game takes its place. Its start and a recording that
+//!   ends by itself are handled as a match's are, and its file is named
+//!   after the game.
 //! - A recording can be started and stopped by hand, with the record key or
 //!   the tray, whether or not a game runs. One started by hand is stopped
 //!   only by hand, by the app quitting, or by the recorder itself (the disk
@@ -24,6 +30,8 @@
 //!   key that bounces does not stop what it just began.
 //! - Pressed while a match is being recorded, the record key stops that
 //!   recording now, and the rest of the match is not recorded.
+//! - A play session leaves a recording started by hand alone too, and the
+//!   record key ends a play session's recording for the rest of it.
 //! - A recording can be paused and resumed, staying one file, by a recorder
 //!   that can pause.
 //! - A moment can be marked in the recording in progress. A mark is how far
@@ -66,6 +74,9 @@ pub struct SessionConfig {
     pub focus_on_match_start: bool,
     /// Keep recording this long after the match ends.
     pub stop_delay: Duration,
+    /// The game being followed is recorded automatically. While false no
+    /// match of it is recorded.
+    pub automatic: bool,
 }
 
 impl Default for SessionConfig {
@@ -73,6 +84,7 @@ impl Default for SessionConfig {
         Self {
             focus_on_match_start: true,
             stop_delay: Duration::from_secs(10),
+            automatic: true,
         }
     }
 }
@@ -90,7 +102,7 @@ pub enum Phase {
     InMatch,
     /// A recording was asked for and has not started yet.
     Starting,
-    /// A recording is running for the current match.
+    /// A recording is running for the current match or play session.
     Recording,
     /// The match ended and the recording is kept running for the stop delay.
     Finishing,
@@ -159,6 +171,15 @@ pub struct Saved {
     pub marks: Vec<Duration>,
 }
 
+/// One run of a game without a detector, from its recording being asked
+/// for.
+struct PlaySession {
+    started: SystemTime,
+    /// How many times its recording was started again after ending by
+    /// itself.
+    restarts: u32,
+}
+
 pub struct Session<R: Recorder, W: GameWindow> {
     pub config: SessionConfig,
     /// The name of the game being followed, for the activity.
@@ -168,7 +189,12 @@ pub struct Session<R: Recorder, W: GameWindow> {
     running: bool,
     misses: u32,
     current: Option<Match>,
-    /// A recording is running for the current (or just-ended) match.
+    /// The play session of a game without a detector. It stays, recorded or
+    /// not, until the game closes, so a start that failed is not asked for
+    /// again and again.
+    play: Option<PlaySession>,
+    /// A recording is running for the current (or just-ended) match, or for
+    /// the play session.
     recording: bool,
     /// A recording was asked for and the recorder has not said how it went.
     starting: bool,
@@ -194,6 +220,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
             running: false,
             misses: 0,
             current: None,
+            play: None,
             recording: false,
             starting: false,
             stop: None,
@@ -230,8 +257,62 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         match (&self.stop, &self.current) {
             (Some(stop), _) => Some(stop.since),
             (None, Some(current)) if current.entered => Some(current.started),
+            (None, None) if self.recording || self.starting => {
+                self.play.as_ref().map(|play| play.started)
+            }
             _ => None,
         }
+    }
+
+    /// The game has a play session, recorded or not.
+    pub fn in_play_session(&self) -> bool {
+        self.play.is_some()
+    }
+
+    /// Starts the play session of the game being followed, which has no
+    /// detector, and asks for its recording. Call it once the game is
+    /// running and in front. Does nothing in a play session or a match.
+    pub fn start_play_session(&mut self, now: Duration, wall: SystemTime) {
+        if !self.running || self.play.is_some() || self.current.is_some() {
+            return;
+        }
+        self.play = Some(PlaySession {
+            started: wall,
+            restarts: 0,
+        });
+        // What records was started by hand and stays the hand's: the play
+        // session goes unrecorded, also after that recording is stopped.
+        if self.by_hand.is_some() {
+            return;
+        }
+        log::info!("{} is in front; starting the recording", self.game);
+        self.begin_start(wall, now);
+    }
+
+    /// Ends the play session while the game runs on, saving its recording.
+    /// A new one may be started afterwards.
+    pub fn end_play_session(&mut self) {
+        if self.play.take().is_some() {
+            // A recording started by hand during the session is not its.
+            if self.by_hand.is_some() {
+                return;
+            }
+            self.cancel_start();
+            let game = self.game.clone();
+            self.stop_and_name(&game);
+        }
+    }
+
+    /// Another game takes this one's place while this one still runs:
+    /// whatever is in progress ends as if the game had closed.
+    pub fn on_replaced(&mut self) {
+        if !self.running {
+            return;
+        }
+        self.running = false;
+        self.misses = 0;
+        log::info!("{} is no longer followed", self.game);
+        self.game_exit();
     }
 
     pub fn phase(&self) -> Phase {
@@ -324,6 +405,13 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                     );
                     return;
                 }
+                if !self.config.automatic {
+                    log::info!(
+                        "automatic recording is off for {}; the match is not recorded",
+                        self.game
+                    );
+                    return;
+                }
                 current.entered = true;
                 let since = current.started;
                 log::info!("recordable map {map:?} loaded; starting the recording");
@@ -375,7 +463,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     }
 
     /// The recording ended by itself: saves what there is of it and, while
-    /// the match goes on, starts a new one.
+    /// the match or the play session goes on, starts a new one.
     fn recording_ended(&mut self, now: Duration) {
         if let Some(by_hand) = &mut self.by_hand {
             let again = by_hand.restarts < RESTARTS_A_MATCH;
@@ -395,19 +483,31 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         if self.stop.is_some() {
             return self.flush_stop();
         }
-        let Some(current) = &mut self.current else {
+        // The file's name, what it records in words, when that began, and
+        // how often its recording was started again.
+        let (name, of, since, restarts) = if let Some(current) = &mut self.current {
+            let of = format!("match {}", current.id);
+            (
+                current.id.clone(),
+                of,
+                current.started,
+                &mut current.restarts,
+            )
+        } else if let Some(play) = &mut self.play {
+            let game = self.game.clone();
+            (game.clone(), game, play.started, &mut play.restarts)
+        } else {
             self.recording = false;
             return;
         };
-        let (id, since) = (current.id.clone(), current.started);
-        let again = current.restarts < RESTARTS_A_MATCH;
-        current.restarts += 1;
-        self.stop_and_name(&id);
+        let again = *restarts < RESTARTS_A_MATCH;
+        *restarts += 1;
+        self.stop_and_name(&name);
         if again {
-            log::info!("starting a new recording of match {id}");
+            log::info!("starting a new recording of {of}");
             self.begin_start(since, now);
         } else {
-            log::warn!("the recording of match {id} ended by itself again; it is not restarted");
+            log::warn!("the recording of {of} ended by itself again; it is not restarted");
         }
     }
 
@@ -448,6 +548,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         }
     }
 
+    /// `name` is the match id or, for a play session, the game's name.
     fn stop_and_name(&mut self, match_id: &str) {
         self.stop_and_save(Name::Match(match_id));
     }
@@ -506,10 +607,15 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
             return self.flush_stop();
         }
         if self.recording || self.starting {
-            let id = self.match_id().unwrap_or_default().to_string();
-            log::info!("stopping the recording of match {id}, by hand");
+            // Of a match, or of a play session, which is named after the
+            // game and not recorded again until the game closes.
+            let name = match self.match_id() {
+                Some(id) => id.to_string(),
+                None => self.game.clone(),
+            };
+            log::info!("stopping the recording of {name}, by hand");
             self.cancel_start();
-            self.stop_and_name(&id);
+            self.stop_and_name(&name);
             if let Some(current) = &mut self.current {
                 current.entered = false;
                 current.left = true;
@@ -606,6 +712,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
             self.stop_and_name(&current.id);
         }
         self.current = None;
+        self.end_play_session();
     }
 }
 
@@ -670,6 +777,7 @@ mod tests {
         SessionConfig {
             focus_on_match_start: true,
             stop_delay: Duration::ZERO,
+            automatic: true,
         }
     }
 
@@ -1048,6 +1156,48 @@ mod tests {
 
         assert_eq!(s.phase(), Phase::GameRunning);
         assert!(dir.path().join("Deadlock 2026-12-10 14.03.22.mp4").exists());
+    }
+
+    #[test]
+    fn a_play_session_leaves_a_recording_started_by_hand_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.on_game(&DEADLOCK);
+        s.on_running(true);
+        record_by_hand(&mut s, 100.0);
+
+        s.start_play_session(secs(110.0), SystemTime::now());
+        assert!(s.in_play_session(), "so nothing starts when the hand stops");
+        s.end_play_session();
+
+        assert_eq!(calls(&s), [Call::Start]);
+        assert_eq!(s.phase(), Phase::Recording);
+        assert!(s.is_by_hand());
+    }
+
+    #[test]
+    fn the_record_key_ends_a_play_sessions_recording_for_the_rest_of_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.on_game(&DEADLOCK);
+        s.on_running(true);
+        s.start_play_session(secs(100.0), SystemTime::now());
+        s.tick(secs(100.0));
+        s.tick(secs(101.0));
+        assert_eq!(s.phase(), Phase::Recording);
+
+        s.toggle_recording(secs(160.0), SystemTime::now());
+
+        assert_eq!(calls(&s), [Call::Start, Call::Stop]);
+        assert_eq!(s.phase(), Phase::GameRunning);
+        assert!(s.in_play_session(), "so it is not recorded again");
+        assert!(!s.is_by_hand());
+
+        // The next press records by hand, and the session's end leaves it.
+        record_by_hand(&mut s, 200.0);
+        s.end_play_session();
+        assert_eq!(calls(&s), [Call::Start, Call::Stop, Call::Start]);
+        assert_eq!(s.phase(), Phase::Recording);
     }
 
     #[test]

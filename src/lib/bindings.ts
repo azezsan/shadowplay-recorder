@@ -103,6 +103,18 @@ export type FolderState = "ready" | "notSet" |
 /**  A folder is set but does not exist. */
 "missing";
 
+/**  A game the app has seen, and whether it is recorded automatically. */
+export type GameChoice = {
+	name: string,
+	/**
+	 *  The game's executable name, which is what tells it from the others.
+	 *  Compared case-insensitively.
+	 */
+	process: string,
+	/**  Its matches or play sessions are recorded without being asked for. */
+	record: boolean,
+};
+
 export type Level = "info" | "warning" | "error";
 
 /**  What one update attempt came to. */
@@ -151,7 +163,7 @@ export type Phase =
 "inMatch" | 
 /**  A recording was asked for and has not started yet. */
 "starting" | 
-/**  A recording is running for the current match. */
+/**  A recording is running for the current match or play session. */
 "recording" | 
 /**  The match ended and the recording is kept running for the stop delay. */
 "finishing";
@@ -187,6 +199,16 @@ export type Settings = {
 	 *  Steam.
 	 */
 	consoleLog?: string | null,
+	/**
+	 *  Games without a detector are recorded, one recording per play
+	 *  session. Off keeps automatic recording to matches.
+	 */
+	recordPlaySessions?: boolean,
+	/**
+	 *  The games seen so far, in the order they were first seen. A game not
+	 *  listed yet is recorded automatically.
+	 */
+	games?: GameChoice[],
 };
 
 export type SetupReport = {

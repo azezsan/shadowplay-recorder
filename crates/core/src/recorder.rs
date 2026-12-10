@@ -39,6 +39,9 @@ pub struct Capabilities {
     pub instant_replay: bool,
     /// A still picture of the game can be saved.
     pub screenshots: bool,
+    /// A game without a detector can be recorded, one recording per play
+    /// session. ShadowPlay cannot: it is set up for Deadlock's matches.
+    pub play_sessions: bool,
 }
 
 /// A check of the setup checklist that only some recorders need. A recorder
@@ -133,8 +136,8 @@ pub trait Recorder {
 /// How many recordings of one match are told apart by a number.
 const MOST_PARTS: u32 = 99;
 
-/// Names a finished recording after its match id, keeping its extension and
-/// folder. A match recorded before keeps that recording: this one gets a
+/// Names a finished recording after its match id (or, for a play session,
+/// after its game), keeping its extension and folder. A match recorded before keeps that recording: this one gets a
 /// number after the id, as in `81038409 (2).mp4`. Returns the new path, or
 /// `None` if the file keeps its old name.
 pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {
@@ -238,6 +241,9 @@ pub(crate) mod testing {
         pub calls: Vec<Call>,
         /// False for a recorder whose recordings never start.
         pub starts: bool,
+        /// How many more polls a start takes, as when a recorder tries
+        /// again inside its start window.
+        pub slow_start: u32,
         /// What a test recording fails with; `None` lets it pass.
         pub test_failure: Option<TestRecordingError>,
         pub capabilities: Capabilities,
@@ -261,6 +267,7 @@ pub(crate) mod testing {
             Self {
                 calls: Vec::new(),
                 starts: true,
+                slow_start: 0,
                 test_failure: None,
                 capabilities: Capabilities::default(),
                 checks: &[],
@@ -324,6 +331,8 @@ pub(crate) mod testing {
             if self.state == StartState::Starting {
                 if !self.starts {
                     self.state = StartState::Failed;
+                } else if self.slow_start > 0 {
+                    self.slow_start -= 1;
                 } else if self.in_progress.is_none() {
                     self.write_recording();
                 } else {
