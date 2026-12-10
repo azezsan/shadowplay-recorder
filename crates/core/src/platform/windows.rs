@@ -818,3 +818,22 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     }
     pressed
 }
+
+// Instant replay (#81).
+/// The PC's memory, from `GlobalMemoryStatusEx`: all of it, and what is
+/// free now.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is a valid structure with its length set, which is
+    // all the call asks for.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(crate::instant_replay::Memory {
+        total: status.ullTotalPhys,
+        free: status.ullAvailPhys,
+    })
+}

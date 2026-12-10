@@ -268,6 +268,14 @@ impl RecorderProcess {
                 }
                 // An answer to a question asked before this exchange began.
                 Some(Notice::Event(Event::Progress { .. } | Event::Rebuilt)) => {}
+                // Instant replay (#81) goes on beside the exchange.
+                Some(Notice::Event(
+                    Event::ReplayStarted
+                    | Event::ReplayEnded { .. }
+                    | Event::ReplayProgress { .. }
+                    | Event::ReplaySaved { .. }
+                    | Event::ReplaySaveFailed { .. },
+                )) => {}
                 Some(Notice::Event(event)) => return Ok(event),
                 Some(Notice::Exited(code)) => return Err(exited(code)),
                 None => {

@@ -67,6 +67,30 @@ pub enum StartState {
     Failed,
 }
 
+// Instant replay (#81).
+/// What instant replay is asked to keep, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplayLengths {
+    /// How much the save keeps.
+    pub seconds: u32,
+    /// How much the shorter save keeps, when there is one.
+    pub quick_seconds: Option<u32>,
+}
+
+/// How instant replay is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayState {
+    /// Not asked for, or the recorder cannot keep one.
+    Off,
+    /// Asked for; no encoded picture was kept yet.
+    Starting,
+    /// Encoded pictures are being kept, since `since`, at up to `kbps`
+    /// kilobits a second.
+    Keeping { since: Duration, kbps: u32 },
+    /// It was keeping, and no new picture comes.
+    Behind,
+}
+
 /// What the engine and the match session need from a recorder.
 pub trait Recorder {
     fn capabilities(&self) -> Capabilities;
@@ -130,6 +154,34 @@ pub trait Recorder {
     /// Whether the recording in progress is paused.
     fn is_paused(&self) -> bool {
         false
+    }
+
+    // Instant replay (#81).
+    /// Keeps the last minutes of play from now on, or stops keeping them
+    /// and drops what was kept. Asked on every step of the engine, so a
+    /// recorder may start over here after a failure. Asking for other
+    /// lengths starts instant replay afresh. It shares its encode with a
+    /// recording in progress.
+    fn keep_replay(&mut self, _lengths: Option<ReplayLengths>, _now: Duration) {}
+
+    fn replay_state(&self) -> ReplayState {
+        ReplayState::Off
+    }
+
+    /// Asks for what instant replay holds to be written to `file`, without
+    /// encoding it again: all of it, or with `quick` what the shorter save
+    /// keeps. Does not block; [`Recorder::saved_replay`] says how it went.
+    /// One save at a time. An error is a sentence saying why nothing is
+    /// being saved.
+    fn save_replay(&mut self, _file: &Path, _quick: bool) -> Result<(), String> {
+        Err("This recorder has no instant replay.".into())
+    }
+
+    /// How the save asked for went, once it is over: the file, whole, or
+    /// a sentence saying why there is none. `None` while it is being
+    /// written and when none was asked for.
+    fn saved_replay(&mut self) -> Option<Result<PathBuf, String>> {
+        None
     }
 }
 
@@ -231,6 +283,10 @@ pub(crate) mod testing {
         Stop,
         Pause,
         Resume,
+        /// Instant replay was asked to keep these lengths, or to stop.
+        Keep(Option<ReplayLengths>),
+        /// A save of instant replay was asked for; `true` is the shorter.
+        Save(bool),
     }
 
     /// A recorder for the engine and session tests. A recording it starts is
@@ -253,6 +309,17 @@ pub(crate) mod testing {
         /// How often `tick` was called.
         pub ticks: u32,
         pub paused: bool,
+        /// What instant replay says of itself while it is kept.
+        pub replay: ReplayState,
+        /// Why a save of instant replay fails; `None` lets it work.
+        pub save_failure: Option<String>,
+        /// A save takes until [`FakeRecorder::finish_save`] is called.
+        pub slow_save: bool,
+        /// What a saved clip holds.
+        pub clip: Vec<u8>,
+        keeping: Option<ReplayLengths>,
+        saving: Option<PathBuf>,
+        saved: Option<Result<PathBuf, String>>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -274,6 +341,16 @@ pub(crate) mod testing {
                 following: None,
                 ticks: 0,
                 paused: false,
+                replay: ReplayState::Keeping {
+                    since: Duration::ZERO,
+                    kbps: 16_000,
+                },
+                save_failure: None,
+                slow_save: false,
+                clip: vec![b'c'; 2048],
+                keeping: None,
+                saving: None,
+                saved: None,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -285,6 +362,25 @@ pub(crate) mod testing {
         /// recorded stays, to be asked for with `stop`.
         pub fn end_recording(&mut self) {
             self.state = StartState::Failed;
+        }
+
+        /// What instant replay was last asked to keep.
+        pub fn keeping(&self) -> Option<ReplayLengths> {
+            self.keeping
+        }
+
+        /// Ends a slow save: the clip is written, or the save fails.
+        pub fn finish_save(&mut self) {
+            let Some(file) = self.saving.take() else {
+                return;
+            };
+            self.saved = Some(match self.save_failure.clone() {
+                Some(why) => Err(why),
+                None => {
+                    fs::write(&file, &self.clip).unwrap();
+                    Ok(file)
+                }
+            });
         }
 
         pub fn stops(&self) -> usize {
@@ -358,6 +454,34 @@ pub(crate) mod testing {
 
         fn is_paused(&self) -> bool {
             self.paused
+        }
+
+        fn keep_replay(&mut self, lengths: Option<ReplayLengths>, _now: Duration) {
+            if !self.capabilities.instant_replay || lengths == self.keeping {
+                return;
+            }
+            self.keeping = lengths;
+            self.calls.push(Call::Keep(lengths));
+        }
+
+        fn replay_state(&self) -> ReplayState {
+            match self.keeping {
+                Some(_) => self.replay,
+                None => ReplayState::Off,
+            }
+        }
+
+        fn save_replay(&mut self, file: &Path, quick: bool) -> Result<(), String> {
+            self.calls.push(Call::Save(quick));
+            self.saving = Some(file.to_path_buf());
+            if !self.slow_save {
+                self.finish_save();
+            }
+            Ok(())
+        }
+
+        fn saved_replay(&mut self) -> Option<Result<PathBuf, String>> {
+            self.saved.take()
         }
 
         fn stop(&mut self) -> bool {

@@ -250,3 +250,10 @@ impl crate::hotkeys::Keyboard for Keys {
         imp::pressed_hotkeys()
     }
 }
+
+// Instant replay (#81).
+/// The PC's memory, all of it and what is free now. `None` where it cannot
+/// be read, which is everywhere but Windows.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    imp::memory()
+}

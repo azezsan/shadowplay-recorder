@@ -123,3 +123,8 @@ pub fn unregister_hotkey(_id: i32) {}
 pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
+
+// Instant replay (#81).
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    None
+}
