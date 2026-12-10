@@ -37,6 +37,9 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: package.json
+          # pnpm is not installed in this job, and setup-node would look for
+          # it to cache its store.
+          package-manager-cache: false
 
       - name: Tag matches the app version
         run: node scripts/app-release-tag.ts "$GITHUB_REF_NAME"
