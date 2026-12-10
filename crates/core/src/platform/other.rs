@@ -48,6 +48,18 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
 
 pub fn keep_awake(_awake: bool) {}
 
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    None
+}
+
+pub fn graphics_drivers() -> String {
+    String::new()
+}
+
+pub fn pc_started() -> u64 {
+    0
+}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {

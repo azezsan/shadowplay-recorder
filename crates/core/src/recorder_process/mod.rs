@@ -259,6 +259,11 @@ impl RecorderProcess {
         match self.next(timeout) {
             // An answer to a question asked before this exchange began.
             Some(Notice::Event(Event::Progress { .. })) => self.wait_for(timeout, what),
+            // Said on the way to the start's own answer.
+            Some(Notice::Event(Event::EncoderFailed { encoder, reason })) => {
+                log::warn!("the encoder {encoder} did not start: {reason}");
+                self.wait_for(timeout, what)
+            }
             Some(Notice::Event(event)) => Ok(event),
             Some(Notice::Exited(code)) => Err(exited(code)),
             None => {

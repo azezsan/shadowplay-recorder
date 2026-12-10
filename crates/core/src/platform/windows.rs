@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
+use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -17,6 +18,7 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -500,6 +502,61 @@ fn if_present<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
         Err(e) if e.code().0 == NOT_FOUND => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `mode` is a DEVMODEW with its size set, as the API requires.
+    // No device name asks for the main screen.
+    let read = unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    (read.as_bool() && mode.dmPelsWidth > 0 && mode.dmPelsHeight > 0).then(|| {
+        crate::quality::Screen {
+            width: mode.dmPelsWidth,
+            height: mode.dmPelsHeight,
+            // Windows gives 0 or 1 for "the screen's own rate".
+            refresh: match mode.dmDisplayFrequency {
+                0 | 1 => crate::quality::Screen::ASSUMED.refresh,
+                rate => rate,
+            },
+        }
+    })
+}
+
+/// Where Windows keeps one key per display adapter.
+const DISPLAY_ADAPTERS_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+pub fn graphics_drivers() -> String {
+    use windows_registry::LOCAL_MACHINE;
+
+    let Ok(adapters) = LOCAL_MACHINE.open(DISPLAY_ADAPTERS_KEY) else {
+        return String::new();
+    };
+    let Ok(names) = adapters.keys() else {
+        return String::new();
+    };
+    let mut drivers: Vec<String> = names
+        .filter_map(|name| adapters.open(name).ok())
+        .filter_map(|adapter| {
+            let version = adapter.get_string("DriverVersion").ok()?;
+            let card = adapter.get_string("DriverDesc").unwrap_or_default();
+            Some(format!("{card} {version}"))
+        })
+        .collect();
+    drivers.sort();
+    drivers.join("; ")
+}
+
+pub fn pc_started() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    // SAFETY: takes no arguments and cannot fail.
+    let up_for = unsafe { GetTickCount64() } / 1000;
+    now.saturating_sub(up_for)
 }
 
 pub fn login_command(name: &str) -> io::Result<Option<String>> {
