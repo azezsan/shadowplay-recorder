@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassNameW,
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SetForegroundWindow,
     ShowWindow,
@@ -120,6 +121,22 @@ pub fn front_app() -> Option<FrontApp> {
         path,
         window_title: (!title.trim().is_empty()).then_some(title),
     })
+}
+
+pub fn front_window_class() -> Option<(u32, String)> {
+    let mut pid = 0u32;
+    let mut class = [0u16; 256];
+    // SAFETY: plain queries on the foreground window; `pid` and `class` are
+    // writable, and a window that has gone yields zeroes.
+    let len = unsafe {
+        let window = GetForegroundWindow();
+        if window.is_invalid() || GetWindowThreadProcessId(window, Some(&mut pid)) == 0 {
+            return None;
+        }
+        GetClassNameW(window, &mut class)
+    };
+    let class = String::from_utf16_lossy(class.get(..usize::try_from(len).ok()?)?);
+    (pid != 0 && !class.is_empty()).then_some((pid, class))
 }
 
 pub fn process_can_be_opened(pid: u32) -> bool {

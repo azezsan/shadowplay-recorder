@@ -12,6 +12,10 @@ pub fn front_app() -> Option<FrontApp> {
     None
 }
 
+pub fn front_window_class() -> Option<(u32, String)> {
+    None
+}
+
 pub fn process_can_be_opened(_pid: u32) -> bool {
     false
 }

@@ -4,7 +4,9 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use recorder_core::recorder_process::protocol::{Command, EngineKind, Event, VideoSettings};
+use recorder_core::recorder_process::protocol::{
+    Command, EngineKind, Event, FollowedGame, VideoSettings,
+};
 use recorder_core::recorder_process::{Notice, RecorderProcess, STAND_IN};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -60,6 +62,31 @@ fn the_stand_in_answers_a_start_and_a_stop_and_records_nothing() {
         Event::Stopped { file: file.clone() }
     );
     assert!(!file.exists());
+}
+
+#[test]
+fn following_a_game_is_taken_and_not_answered() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("test.mp4");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Follow {
+            game: Some(FollowedGame {
+                process: "deadlock.exe".into(),
+                sure: true,
+            }),
+        })
+        .unwrap();
+    process
+        .send(&Command::Start {
+            file: file.clone(),
+            video: VideoSettings::default(),
+        })
+        .unwrap();
+
+    // The stand-in captures nothing, so it has nothing to say about it.
+    assert!(matches!(next_event(&mut process), Event::Started { .. }));
 }
 
 #[test]
