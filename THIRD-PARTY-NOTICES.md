@@ -62,7 +62,7 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 
 ## OBS Studio
 
-- **What**: the engine that captures, encodes and writes recordings (libobs), with its capture, sound and encoder modules, and the FFmpeg and x264 builds it comes with. It ships inside the app as the OBS runtime: the files of the official Windows build, unmodified.
+- **What**: the engine that captures, encodes and writes recordings (libobs), with its capture, sound, sound filter and encoder modules, and the FFmpeg and x264 builds it comes with. Its sound filter module has RNNoise and SpeexDSP built in (both BSD 3-Clause), which remove background noise from the microphone. It ships inside the app as the OBS runtime: the files of the official Windows build, unmodified.
 - **Source**: <https://github.com/obsproject/obs-studio> at 32.1.0. The build is `OBS-Studio-32.1.0-Windows-x64.zip` from that release; `crates/recorder/src/obs_runtime.rs` holds its checksum and says which files ship.
 - **Licence**: GNU General Public License, version 2 or later. Its text ships with the runtime at `data/obs-studio/license/gplv2.txt`.
 
