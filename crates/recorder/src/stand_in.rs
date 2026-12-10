@@ -5,11 +5,15 @@
 
 use std::path::Path;
 
-use recorder_core::recorder_process::protocol::{EngineKind, VideoSettings};
+use recorder_core::recorder_process::protocol::{EngineKind, ReplayKeep, VideoSettings};
 
 use crate::{Engine, Started};
 
-pub struct StandIn;
+#[derive(Default)]
+pub struct StandIn {
+    /// A clip was asked for and nobody was told yet that it is "whole".
+    clip_asked: bool,
+}
 
 impl Engine for StandIn {
     fn kind(&self) -> EngineKind {
@@ -41,5 +45,24 @@ impl Engine for StandIn {
 
     fn pause(&mut self, _paused: bool) -> Result<(), String> {
         Ok(())
+    }
+
+    // Instant replay (#81): kept in name only, and a clip is "whole" at
+    // once with no file written.
+    fn keep_replay(&mut self, _keep: &ReplayKeep) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn replay_frames(&mut self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn save_replay(&mut self, _file: &Path, _quick: bool) -> Result<(), String> {
+        self.clip_asked = true;
+        Ok(())
+    }
+
+    fn saved_replay(&mut self) -> Option<Result<(), String>> {
+        std::mem::take(&mut self.clip_asked).then_some(Ok(()))
     }
 }
