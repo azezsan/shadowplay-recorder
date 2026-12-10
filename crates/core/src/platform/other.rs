@@ -40,3 +40,5 @@ pub fn is_foreground(_name: &str) -> bool {
 pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
 }
+
+pub fn hide_console(_process: &mut std::process::Command) {}

@@ -1,0 +1,192 @@
+//! The recorder process, seen from the app: the child process that hosts
+//! OBS's engine for the built-in recorder (`docs/adr/0004`). The process
+//! itself is the `recorder-process` crate; `protocol` is what the two say to
+//! each other.
+//!
+//! [`RecorderProcess`] starts the child, sends it commands and hands back
+//! what it reports. When the child dies, however it dies, the next
+//! [`RecorderProcess::next`] says [`Notice::Exited`], and
+//! [`RecorderProcess::start`] starts a new one. Nothing here restarts it by
+//! itself: when and how often to try again is the caller's rule.
+
+pub mod protocol;
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use protocol::{Command, Event};
+
+use crate::platform;
+
+/// The recorder process's file name, without the extension Windows adds.
+pub const PROGRAM: &str = "recorder-process";
+/// The argument that makes a recorder process run its stand-in engine.
+pub const STAND_IN: &str = "--stand-in";
+
+/// How long a recorder process told to shut down may take before it is
+/// killed. Finishing a recording's file is what takes time.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// What a recorder process did since the last look.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Notice {
+    Event(Event),
+    /// The process is gone, with its exit code if it left one. Commands
+    /// fail until it is started again.
+    Exited(Option<i32>),
+}
+
+/// One recorder process and the pipes to it.
+pub struct RecorderProcess {
+    program: PathBuf,
+    arguments: Vec<String>,
+    running: Option<Running>,
+}
+
+struct Running {
+    child: Child,
+    commands: ChildStdin,
+    /// Each event the child wrote. The sender is dropped when the child's
+    /// output closes, which is how its death is noticed.
+    events: Receiver<Event>,
+}
+
+impl RecorderProcess {
+    /// A recorder process that is not started yet. `program` is its exe.
+    pub fn new(program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            arguments: Vec::new(),
+            running: None,
+        }
+    }
+
+    /// The recorder process that ships beside the running exe.
+    pub fn beside_current_exe() -> io::Result<Self> {
+        let exe = std::env::current_exe()?;
+        let name = format!("{PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+        Ok(Self::new(exe.with_file_name(name)))
+    }
+
+    /// Adds an argument each start passes, such as [`STAND_IN`].
+    pub fn with_argument(mut self, argument: &str) -> Self {
+        self.arguments.push(argument.to_string());
+        self
+    }
+
+    /// Starts the process unless one is running. Its [`Event::Ready`]
+    /// arrives through [`Self::next`].
+    pub fn start(&mut self) -> io::Result<()> {
+        if self.running.is_some() {
+            return Ok(());
+        }
+        let mut process = Process::new(&self.program);
+        process
+            .args(&self.arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        platform::hide_console(&mut process);
+        let mut child = process.spawn()?;
+        let commands = child.stdin.take().expect("stdin was piped");
+        let output = child.stdout.take().expect("stdout was piped");
+        let log = child.stderr.take().expect("stderr was piped");
+
+        let (sender, events) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(output).lines().map_while(Result::ok) {
+                match protocol::decode(&line) {
+                    Some(event) => {
+                        if sender.send(event).is_err() {
+                            break;
+                        }
+                    }
+                    None => log::debug!("recorder process said: {line}"),
+                }
+            }
+        });
+        thread::spawn(move || {
+            for line in BufReader::new(log).lines().map_while(Result::ok) {
+                log::info!("recorder process: {line}");
+            }
+        });
+        log::info!("started the recorder process ({})", child.id());
+        self.running = Some(Running {
+            child,
+            commands,
+            events,
+        });
+        Ok(())
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// The running process's id.
+    pub fn id(&self) -> Option<u32> {
+        self.running.as_ref().map(|running| running.child.id())
+    }
+
+    /// Sends a command. An error means the process is not running or has
+    /// just died; [`Self::next`] then reports the exit.
+    pub fn send(&mut self, command: &Command) -> io::Result<()> {
+        let running = self
+            .running
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "not running"))?;
+        running
+            .commands
+            .write_all(protocol::encode(command).as_bytes())?;
+        running.commands.flush()
+    }
+
+    /// Waits up to `timeout` for the next thing the process did. `None`
+    /// when nothing happened in that time, or when it is not running.
+    pub fn next(&mut self, timeout: Duration) -> Option<Notice> {
+        let running = self.running.as_mut()?;
+        match running.events.recv_timeout(timeout) {
+            Ok(event) => Some(Notice::Event(event)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => {
+                let mut running = self.running.take()?;
+                let code = running.child.wait().ok().and_then(|status| status.code());
+                log::warn!("the recorder process exited ({code:?})");
+                Some(Notice::Exited(code))
+            }
+        }
+    }
+
+    /// Asks the process to stop whatever records and exit, and kills it if
+    /// it has not within the grace time.
+    pub fn shut_down(&mut self) {
+        let Some(mut running) = self.running.take() else {
+            return;
+        };
+        let asked = running
+            .commands
+            .write_all(protocol::encode(&Command::Shutdown).as_bytes())
+            .and_then(|()| running.commands.flush());
+        // Closing its input also ends it, should the command not arrive.
+        drop(running.commands);
+        let deadline = std::time::Instant::now() + SHUTDOWN_GRACE;
+        while asked.is_ok() && std::time::Instant::now() < deadline {
+            if !matches!(running.child.try_wait(), Ok(None)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let _ = running.child.kill();
+        let _ = running.child.wait();
+    }
+}
+
+impl Drop for RecorderProcess {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}

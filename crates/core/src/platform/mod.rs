@@ -48,6 +48,12 @@ pub fn steam_root() -> Option<PathBuf> {
     imp::steam_root()
 }
 
+/// Keeps a console program started by the app from opening a console
+/// window of its own.
+pub fn hide_console(process: &mut std::process::Command) {
+    imp::hide_console(process);
+}
+
 /// The size and free space of a disk, in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DiskSpace {

@@ -410,3 +410,11 @@ pub fn focus_process(name: &str) -> bool {
         GetForegroundWindow() == window
     }
 }
+
+pub fn hide_console(process: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+
+    use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+    process.creation_flags(CREATE_NO_WINDOW.0);
+}
