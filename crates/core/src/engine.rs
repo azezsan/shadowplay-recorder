@@ -21,8 +21,8 @@ use crate::game::{self, GameIdentity, KnownGame};
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
 use crate::recorder::{Recorder, RecorderCheck};
-use crate::retention::{GIB, ReserveOutcome};
-use crate::session::{GameWindow, Phase, Session, SessionConfig};
+use crate::retention::{GIB, ReserveOutcome, Scope};
+use crate::session::{GameWindow, Phase, SavedRecording, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
 use crate::{platform, retention, setup};
@@ -613,10 +613,26 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 && self.settings.retention_rule == RetentionRule::SizeCap
             {
                 let cap = retention::gib_to_bytes(self.settings.max_size_gb);
-                retention::enforce_size_cap(Path::new(folder), cap);
+                retention::enforce_size_cap(Path::new(folder), self.retention_scope(), cap);
             }
         }
         self.status()
+    }
+
+    /// The videos the retention rule works on: across the games' folders
+    /// for a recorder that files recordings there, else the one folder.
+    fn retention_scope(&self) -> Scope {
+        if self.recorder().capabilities().game_folders {
+            Scope::GameFolders
+        } else {
+            Scope::Folder
+        }
+    }
+
+    /// The recordings saved and named since the last call, each with what
+    /// it is of, for the app to note in the library's index.
+    pub fn take_saved_recordings(&mut self) -> Vec<SavedRecording> {
+        self.session.take_saved()
     }
 
     /// Under fill the disk, deletes the oldest recordings until the
@@ -653,9 +669,11 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
 
         let manual = self.settings.manual_reserve_bytes(space.total);
-        let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path));
+        let scope = self.retention_scope();
+        let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path, scope));
         let outcome = retention::keep_reserve(
             folder_path,
+            scope,
             space.free,
             reserve,
             self.session.recording_since(),
@@ -730,6 +748,7 @@ mod tests {
     use crate::detector::deadlock;
     use crate::game::{DEADLOCK, GameIdentity};
     use crate::recorder::testing::{Call, FakeRecorder};
+    use crate::recording_name;
     use crate::settings::GameChoice;
     use crate::update;
 
@@ -809,9 +828,15 @@ mod tests {
         /// deleting a recording frees its size.
         fn disk_space(&self, folder: &Path) -> Option<DiskSpace> {
             let (total, other) = self.disk.get()?;
-            let recordings: u64 = fs::read_dir(folder)
-                .unwrap()
-                .map(|e| e.unwrap().metadata().unwrap().len())
+            let files = |folder: &Path| -> Vec<PathBuf> {
+                let entries = fs::read_dir(folder).unwrap();
+                entries.map(|e| e.unwrap().path()).collect()
+            };
+            // The folder's files and those of the games' folders.
+            let recordings: u64 = files(folder)
+                .into_iter()
+                .flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] })
+                .map(|path| path.metadata().unwrap().len())
                 .sum();
             Some(DiskSpace {
                 free: total.saturating_sub(other + recordings),
@@ -908,6 +933,36 @@ mod tests {
             }
         }
 
+        /// A fixture whose recorder saves each game's recordings in a
+        /// folder of the game's own, as the built-in recorder does.
+        fn with_game_folders() -> Self {
+            let mut f = Self::new(true);
+            f.engine.recorder_mut().capabilities.game_folders = true;
+            f
+        }
+
+        /// Writes a video of `gib` GB in a game's folder, last modified
+        /// `age_hours` ago.
+        fn video_of(&self, game: &str, name: &str, gib: u64, age_hours: u64) -> PathBuf {
+            fs::create_dir_all(self.recordings.join(game)).unwrap();
+            self.video(&format!("{game}/{name}"), gib, age_hours)
+        }
+
+        /// The names of the files in a game's folder, each taken apart.
+        fn recordings_of(&self, game: &str) -> Vec<recording_name::Named> {
+            let Ok(entries) = fs::read_dir(self.recordings.join(game)) else {
+                return Vec::new();
+            };
+            entries
+                .map(|e| e.unwrap().path())
+                .map(|path| {
+                    assert_eq!(path.extension().unwrap(), "mp4");
+                    let stem = path.file_stem().unwrap().to_str().unwrap();
+                    recording_name::read(stem).unwrap_or_else(|| panic!("{stem:?}"))
+                })
+                .collect()
+        }
+
         /// Advances by whole seconds, one step per second.
         fn run(&mut self, seconds: u64) -> Status {
             let mut status = self.engine.status();
@@ -979,6 +1034,97 @@ mod tests {
         assert_eq!(f.run(1).phase, Phase::GameRunning);
         assert_eq!(f.calls(), [Call::Start, Call::Stop]);
         assert!(f.recordings.join("81038409.mp4").exists());
+    }
+
+    #[test]
+    fn a_match_recording_is_filed_in_its_games_folder_with_its_match_id() {
+        let mut f = Fixture::with_game_folders();
+        let before = SystemTime::now();
+        f.running.set(true);
+        f.run(3);
+        f.write_log("Lobby 5 for Match 81038409 created\n[Client] Map: \"start\"\n");
+        f.run(2);
+        f.write_log("Lobby 5 for Match 81038409 destroyed\n");
+        f.run(1);
+
+        let [named] = &f.recordings_of("Deadlock")[..] else {
+            panic!("expected one recording in Deadlock's folder");
+        };
+        assert_eq!(named.title, "Deadlock");
+        assert_eq!(named.match_id.as_deref(), Some("81038409"));
+        assert!(named.started.is_some());
+        assert_eq!(named.part, 1);
+        // Nothing is left in the recordings folder itself.
+        let left: Vec<_> = fs::read_dir(&f.recordings).unwrap().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+
+        let [saved] = &f.engine.take_saved_recordings()[..] else {
+            panic!("expected one saved recording");
+        };
+        assert!(saved.path.starts_with(f.recordings.join("Deadlock")));
+        assert!(saved.path.exists());
+        assert_eq!(saved.game, "Deadlock");
+        assert_eq!(saved.match_id.as_deref(), Some("81038409"));
+        assert!(saved.started >= before && saved.started <= SystemTime::now());
+        assert_eq!(f.engine.take_saved_recordings(), []);
+    }
+
+    #[test]
+    fn a_play_session_is_filed_in_its_games_folder_under_the_game_and_its_start() {
+        let mut f = Fixture::with_game_folders();
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(3);
+        f.running.set(false);
+        assert_eq!(f.run(6).phase, Phase::Idle);
+
+        let [named] = &f.recordings_of("Hollow Mole")[..] else {
+            panic!("expected one recording in Hollow Mole's folder");
+        };
+        assert_eq!(named.title, "Hollow Mole");
+        assert_eq!(named.match_id, None);
+        assert!(named.started.is_some());
+        assert_eq!(f.engine.take_saved_recordings()[0].game, "Hollow Mole");
+    }
+
+    #[test]
+    fn the_size_cap_runs_over_every_games_folder_after_the_game_closes() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        // The cap is 1 GB. The user's own video is no recording.
+        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
+        let new = f.video_of("Deadlock", "81038409.mp4", 1, 2);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
+        let wedding = f.video("wedding.mp4", 1, 9);
+
+        f.running.set(true);
+        f.run(3);
+        f.running.set(false);
+        f.run(6 + CLEANUP_DELAY.as_secs());
+
+        assert!(!old.exists(), "the oldest recording, in another game's folder");
+        assert!(new.exists());
+        assert!(own.exists() && wedding.exists());
+    }
+
+    #[test]
+    fn fill_the_disk_works_across_every_games_folder() {
+        let mut f = Fixture::with_game_folders();
+        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.video_of("Deadlock", "81038409.mp4", 2, 2);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
+        // 100 GB disk: 7 GB of videos and 90 of other things leave 3 free.
+        f.fill_the_disk(2.0, 90);
+        f.change_settings(|s| s.manual_reserve = false);
+
+        let storage = f.run(1).storage.unwrap();
+
+        // One and a half times Hollow Mole's 4 GB, the largest of any game.
+        assert!(storage.automatic);
+        assert_eq!(storage.reserve_gb, 6);
+        assert!(!old.exists(), "deleted to free the reserve");
+        assert!(new.exists());
+        assert!(own.exists());
+        assert_eq!(storage.free_gb, 7);
     }
 
     #[test]

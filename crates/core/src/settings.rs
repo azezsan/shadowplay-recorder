@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::GameIdentity;
+use crate::game::{GameIdentity, KnownGame};
 use crate::retention::{GIB, gib_to_bytes};
 
 /// The longest stop delay the app honours.
@@ -66,6 +66,13 @@ pub struct Settings {
     /// The games seen so far, in the order they were first seen. A game not
     /// listed yet is recorded automatically.
     pub games: Vec<GameChoice>,
+
+    // The recordings folder as the library's root (#38).
+    /// The recordings folder is the one that holds the games' folders, as
+    /// the new app means it. False in a file today's app wrote, where it is
+    /// the one folder ShadowPlay saves a game's recordings in; the new app
+    /// sets it the first time it runs (`take_library_root`).
+    pub holds_game_folders: bool,
 }
 
 impl Default for Settings {
@@ -81,8 +88,21 @@ impl Default for Settings {
             console_log: None,
             record_play_sessions: true,
             games: Vec::new(),
+            holds_game_folders: false,
         }
     }
+}
+
+/// What [`Settings::take_library_root`] changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootChange {
+    /// Nothing: the settings already had the new meaning.
+    None,
+    /// The settings now have the new meaning, and the folder was right for
+    /// it as it was (or none is set).
+    Marked,
+    /// The recordings folder was one game's folder and is now its parent.
+    MovedUp { from: String, to: String },
 }
 
 impl Settings {
@@ -129,6 +149,52 @@ impl Settings {
             self.console_log = None;
         }
         self
+    }
+
+    /// Gives the recordings folder its new meaning, once: the folder that
+    /// holds the games' folders. Today's app pointed it at one game's
+    /// folder, the one ShadowPlay saves in (`Videos\NVIDIA\Deadlock`); such
+    /// a setting moves up to that folder's parent, so the folder it named
+    /// becomes that game's folder and its recordings stay where they are.
+    ///
+    /// Only the setting changes. No file or folder is moved, renamed or
+    /// made. The setting moves only when the folder's own name is the name
+    /// of one of the `known` games, and never up to the top of a disk, which
+    /// would make the whole disk the library. Any other folder is taken as
+    /// the library's root as it is.
+    pub fn take_library_root(&mut self, known: &[KnownGame]) -> RootChange {
+        if std::mem::replace(&mut self.holds_game_folders, true) {
+            return RootChange::None;
+        }
+        let Some(folder) = self.recordings_folder.clone() else {
+            return RootChange::Marked;
+        };
+        let path = Path::new(&folder);
+        let game = path.file_name().and_then(|name| {
+            let name = name.to_string_lossy();
+            let named = |game: &&KnownGame| game.identity.name.eq_ignore_ascii_case(&name);
+            known.iter().find(named)
+        });
+        let Some(game) = game else {
+            return RootChange::Marked;
+        };
+        let game = &game.identity.name;
+        // A folder at the top of a disk has a parent that has none.
+        let parent = path.parent().filter(|parent| parent.parent().is_some());
+        let Some(parent) = parent else {
+            log::info!(
+                "the recordings folder {folder} is {game}'s folder at the top of a disk; \
+                 it stays the recordings folder, and each game gets a folder inside it"
+            );
+            return RootChange::Marked;
+        };
+        let to = parent.to_string_lossy().into_owned();
+        log::info!(
+            "the recordings folder now holds one folder per game: it moved up from \
+             {folder} to {to}. {game}'s recordings stay where they are, in {folder}"
+        );
+        self.recordings_folder = Some(to.clone());
+        RootChange::MovedUp { from: folder, to }
     }
 
     /// ShadowPlay saves each game's recordings in a subfolder named after
@@ -367,6 +433,8 @@ impl Draft {
             // they are flipped, and games are listed as they are seen.
             record_play_sessions: saved.record_play_sessions,
             games: saved.games.clone(),
+            // Set once by the app, never by the window.
+            holds_game_folders: saved.holds_game_folders,
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -391,7 +459,7 @@ fn size_in_gb(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::DEADLOCK;
+    use crate::game::{DEADLOCK, KNOWN_GAMES};
 
     fn no_disk(_: &Path) -> Option<u64> {
         None
@@ -776,6 +844,140 @@ mod tests {
         assert!(!settings.use_game_subfolder(&DEADLOCK));
         assert_eq!(settings.recordings_folder, folder(&deadlock));
         assert!(!Settings::default().use_game_subfolder(&DEADLOCK));
+    }
+
+    fn with_folder(folder: &Path) -> Settings {
+        Settings {
+            recordings_folder: Some(folder.to_string_lossy().into_owned()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_recordings_folder_that_is_a_games_folder_moves_up_to_its_parent_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let nvidia = dir.path().join("NVIDIA");
+        let deadlock = nvidia.join("Deadlock");
+        fs::create_dir_all(&deadlock).unwrap();
+        fs::write(deadlock.join("81038409.mp4"), b"video").unwrap();
+        let mut settings = with_folder(&deadlock);
+
+        let change = settings.take_library_root(KNOWN_GAMES);
+
+        assert_eq!(
+            change,
+            RootChange::MovedUp {
+                from: deadlock.to_string_lossy().into_owned(),
+                to: nvidia.to_string_lossy().into_owned(),
+            }
+        );
+        assert_eq!(settings, {
+            let mut moved = with_folder(&nvidia);
+            moved.holds_game_folders = true;
+            moved
+        });
+        // Only the setting moved.
+        assert_eq!(fs::read(deadlock.join("81038409.mp4")).unwrap(), b"video");
+        assert_eq!(fs::read_dir(&nvidia).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_move_up_happens_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // The user keeps everything in a folder that is itself called
+        // Deadlock, and after the move chooses its Deadlock folder again.
+        let outer = dir.path().join("Deadlock");
+        let inner = outer.join("Deadlock");
+        let mut settings = with_folder(&inner);
+        assert!(matches!(
+            settings.take_library_root(KNOWN_GAMES),
+            RootChange::MovedUp { .. }
+        ));
+        assert_eq!(settings.recordings_folder, with_folder(&outer).recordings_folder);
+
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(settings.recordings_folder, with_folder(&outer).recordings_folder);
+
+        settings.recordings_folder = with_folder(&inner).recordings_folder;
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(settings.recordings_folder, with_folder(&inner).recordings_folder);
+    }
+
+    #[test]
+    fn the_move_up_survives_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let videos = dir.path().join("Videos");
+        let mut settings = with_folder(&videos.join("deadlock"));
+        settings.take_library_root(KNOWN_GAMES);
+        settings.save(&path).unwrap();
+
+        let mut loaded = Settings::load(&path);
+
+        assert_eq!(loaded.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(loaded.recordings_folder, with_folder(&videos).recordings_folder);
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_games_folder_is_the_librarys_root_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Clips", "Deadlock clips", "Deadlock2", "NVIDIA"] {
+            let folder = dir.path().join(name);
+            let mut settings = with_folder(&folder);
+
+            assert_eq!(
+                settings.take_library_root(KNOWN_GAMES),
+                RootChange::Marked,
+                "{name}"
+            );
+
+            assert_eq!(settings.recordings_folder, with_folder(&folder).recordings_folder);
+            assert!(settings.holds_game_folders);
+        }
+        // A folder that holds a Deadlock folder is already the root.
+        fs::create_dir_all(dir.path().join("Clips").join("Deadlock")).unwrap();
+        let mut settings = with_folder(&dir.path().join("Clips"));
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&dir.path().join("Clips")).recordings_folder
+        );
+    }
+
+    #[test]
+    fn no_folder_or_a_games_folder_at_the_top_of_a_disk_moves_nowhere() {
+        let mut none = Settings::default();
+        assert_eq!(none.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(none.recordings_folder, None);
+        assert!(none.holds_game_folders);
+
+        // Its parent is the whole disk, which is no library.
+        let top = Path::new(std::path::MAIN_SEPARATOR_STR).join("Deadlock");
+        let mut settings = with_folder(&top);
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(settings.recordings_folder, with_folder(&top).recordings_folder);
+
+        // A bare name has no parent to move to.
+        let mut settings = with_folder(Path::new("Deadlock"));
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(settings.recordings_folder.as_deref(), Some("Deadlock"));
+    }
+
+    #[test]
+    fn a_settings_file_from_todays_app_has_the_old_meaning() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"recordingsFolder": "D:\\Videos\\Deadlock"}"#).unwrap();
+        assert!(!settings.holds_game_folders);
+    }
+
+    #[test]
+    fn saving_a_draft_keeps_the_folders_meaning() {
+        let mut saved = Settings::default();
+        saved.take_library_root(KNOWN_GAMES);
+        let draft = Draft::of(&Settings::default());
+
+        assert!(draft.check(&saved, no_disk).unwrap().holds_game_folders);
     }
 
     #[test]
