@@ -102,8 +102,9 @@ struct State {
     sound_at: Duration,
     clock: Clock,
     playing: bool,
-    /// After opening or seeking: the next picture is shown as soon as it
-    /// is decoded, and the clock and the sound wait for it.
+    /// After opening or seeking: the first picture decoded is due at
+    /// once, playing or paused, and the clock and the sound wait for it
+    /// to be decoded.
     first_due: bool,
     /// A seek the decoder thread has not started yet.
     seek: Option<Duration>,
@@ -216,9 +217,7 @@ impl Player {
             self.shared.seek(&mut state, Duration::ZERO);
         }
         state.playing = true;
-        if self.shared.sound.is_none() && !state.first_due {
-            state.clock.since = Some(now);
-        }
+        self.shared.run_clock(&mut state, now);
     }
 
     pub fn pause(&self) {
@@ -256,26 +255,26 @@ impl Player {
     pub fn take_picture(&self) -> Option<Picture> {
         let now = Instant::now();
         let mut state = self.shared.settled(now);
-        let picture = if state.first_due {
-            let first = state.pictures.pop_front()?;
-            state.first_due = false;
-            if state.playing && self.shared.sound.is_none() {
-                state.clock.since = Some(now);
-            }
-            first
+        if !state.first_due && !state.playing {
+            return None;
+        }
+        // The first picture after opening or seeking is due whatever the
+        // clock says. After that, the newest one the clock has reached.
+        let mut due = if state.first_due {
+            state.pictures.pop_front()
         } else {
-            if !state.playing {
-                return None;
-            }
+            None
+        };
+        if state.playing {
             let position = state.clock.position(now);
-            let mut due = None;
             while state.pictures.front().is_some_and(|p| p.at <= position) {
-                if due.replace(state.pictures.pop_front()).is_some() {
+                if due.replace(state.pictures.pop_front()?).is_some() {
                     state.dropped += 1;
                 }
             }
-            due.flatten()?
-        };
+        }
+        let picture = due?;
+        state.first_due = false;
         state.shown += 1;
         self.shared.changed.notify_all();
         Some(picture)
@@ -331,7 +330,8 @@ impl SoundFeed {
         let shared = &self.0;
         let now = Instant::now();
         let mut state = shared.settled(now);
-        let Some(format) = shared.sound.filter(|_| state.playing && !state.first_due) else {
+        let waiting = shared.waiting_for_first_picture(&state);
+        let Some(format) = shared.sound.filter(|_| state.playing && !waiting) else {
             out.fill(0.0);
             return;
         };
@@ -386,10 +386,8 @@ impl Shared {
         let drained = state.decoded_to_the_end && state.pictures.is_empty();
         if state.first_due && drained {
             state.first_due = false;
-            if state.playing && self.sound.is_none() {
-                state.clock.since = Some(now);
-            }
         }
+        self.run_clock(&mut state, now);
         if state.playing
             && drained
             && state.sound.is_empty()
@@ -400,6 +398,24 @@ impl Shared {
             state.clock = Clock::still(self.length);
         }
         state
+    }
+
+    /// Whether playback is held until the decoder has the first picture
+    /// after opening or seeking, so sound and picture start together.
+    fn waiting_for_first_picture(&self, state: &State) -> bool {
+        state.first_due && state.pictures.is_empty() && !state.decoded_to_the_end
+    }
+
+    /// Without sound the clock is the time that passes: this starts it
+    /// when playback may run. With sound, the feed moves the clock.
+    fn run_clock(&self, state: &mut State, now: Instant) {
+        if self.sound.is_none()
+            && state.playing
+            && state.clock.since.is_none()
+            && !self.waiting_for_first_picture(state)
+        {
+            state.clock.since = Some(now);
+        }
     }
 
     fn position(&self, state: &State, now: Instant) -> Duration {
@@ -417,9 +433,6 @@ impl Shared {
         state.first_due = self.has_picture;
         state.decoded_to_the_end = false;
         state.ended = false;
-        if state.playing && self.sound.is_none() && !state.first_due {
-            state.clock.since = Some(Instant::now());
-        }
         self.changed.notify_all();
     }
 
