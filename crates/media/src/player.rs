@@ -11,6 +11,12 @@
 //! The queues are what keep memory flat: the decoder waits while they are
 //! full, and a picture leaves the player the moment it is taken.
 //!
+//! Playback can run faster or slower than the video was made
+//! ([`Player::set_speed`]): the clock then moves that much faster than the
+//! sound device takes samples, and the sound is resampled to fit, so its
+//! pitch rises and falls with the speed. A video can loop, be stepped one
+//! picture at a time ([`Player::step`]), and be turned down or muted.
+//!
 //! Nothing here opens a device or a window, so tests drive a player by
 //! calling its feed the way a device would.
 
@@ -37,6 +43,10 @@ const MOST_SOUND: Duration = Duration::from_secs(3);
 /// A gap in a sound track shorter than this is filled with silence so the
 /// sound after it stays in step. A longer one is not worth the memory.
 const LONGEST_GAP: Duration = Duration::from_secs(10);
+/// One picture's time in a video that does not say its rate.
+const UNKNOWN_FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 30);
+/// The slowest and fastest a video is played.
+const SPEEDS: std::ops::RangeInclusive<f32> = 0.1..=8.0;
 /// How far sound may be from where it is expected before it is moved.
 const SOUND_SLACK: Duration = Duration::from_millis(5);
 
@@ -59,6 +69,15 @@ impl Default for PlayerOptions {
             hardware: true,
         }
     }
+}
+
+/// Which way [`Player::step`] moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// To the picture before the one on show.
+    Back,
+    /// To the picture after it.
+    Forward,
 }
 
 /// The counts behind the window's readout.
@@ -89,6 +108,8 @@ struct Shared {
     changed: Condvar,
     length: Duration,
     has_picture: bool,
+    /// How long one picture stays up; a step moves by it.
+    frame_time: Duration,
     /// The device's format when sound is the clock, `None` when the time
     /// that passes is.
     sound: Option<SoundFormat>,
@@ -117,6 +138,19 @@ struct State {
     dropped: u64,
     accelerator: Option<&'static str>,
     error: Option<Error>,
+    /// How fast the clock runs against the time that passes: 1 is as the
+    /// video was made.
+    speed: f32,
+    /// Start over at the end instead of stopping there.
+    looping: bool,
+    /// From 0 to 1, as a volume slider shows it.
+    volume: f32,
+    muted: bool,
+    /// When the video first shows the picture last handed to the window.
+    shown_at: Option<Duration>,
+    /// How far into the sound queue's first frame the device has read, as
+    /// a fraction of a frame. Only speeds other than 1 leave one.
+    sound_phase: f64,
 }
 
 /// A position that stands still, or runs with time from a known instant.
@@ -129,6 +163,8 @@ struct Clock {
     limit: Option<Duration>,
     /// How long the device takes to make handed-over sound heard.
     behind: Duration,
+    /// How much of the video goes by for each second that passes.
+    rate: f32,
 }
 
 impl Clock {
@@ -138,6 +174,7 @@ impl Clock {
             since: None,
             limit: None,
             behind: Duration::ZERO,
+            rate: 1.0,
         }
     }
 
@@ -145,8 +182,9 @@ impl Clock {
         let Some(since) = self.since else {
             return self.at;
         };
-        let run = now.saturating_duration_since(since);
-        (self.at + self.limit.map_or(run, |limit| run.min(limit))).saturating_sub(self.behind)
+        let run = now.saturating_duration_since(since).mul_f32(self.rate);
+        (self.at + self.limit.map_or(run, |limit| run.min(limit)))
+            .saturating_sub(self.behind.mul_f32(self.rate))
     }
 
     fn hold(&mut self, now: Instant) {
@@ -185,10 +223,22 @@ impl Player {
                 dropped: 0,
                 accelerator: None,
                 error: None,
+                speed: 1.0,
+                looping: false,
+                volume: 1.0,
+                muted: false,
+                shown_at: None,
+                sound_phase: 0.0,
             }),
             changed: Condvar::new(),
             length: facts.length,
             has_picture,
+            frame_time: facts
+                .picture
+                .as_ref()
+                .map(|picture| picture.frame_rate.frame_time())
+                .filter(|time| !time.is_zero())
+                .unwrap_or(UNKNOWN_FRAME_TIME),
             sound,
         });
         let decoder_thread = std::thread::Builder::new()
@@ -238,6 +288,106 @@ impl Player {
         self.shared.seek(&mut state, to);
     }
 
+    /// Moves one picture back or forward and pauses there. At the first
+    /// picture a step back does nothing, as does a step forward at the
+    /// last. The picture is the next one
+    /// [`take_picture`](Self::take_picture) returns.
+    pub fn step(&self, step: Step) {
+        let now = Instant::now();
+        let mut state = self.shared.settled(now);
+        state.clock.hold(now);
+        state.playing = false;
+        // While the picture of an earlier step or seek is still owed, the
+        // clock says where that one is.
+        let owed = state.first_due;
+        let position = state.clock.position(now);
+        let frame = self.shared.frame_time;
+        match step {
+            Step::Forward => {
+                if owed {
+                    if state.pictures.len() < 2 {
+                        // The owed picture is still being decoded, so the
+                        // one after it cannot be named yet.
+                        return;
+                    }
+                    state.pictures.pop_front();
+                }
+                match state.pictures.front().map(|picture| picture.at) {
+                    // The decoder runs ahead, so the next picture is
+                    // usually waiting: no seek is needed.
+                    Some(next) => {
+                        self.shared.move_to(&mut state, next);
+                        state.first_due = true;
+                    }
+                    None if state.decoded_to_the_end => {}
+                    None => {
+                        let from = state.shown_at.unwrap_or(position);
+                        self.shared.seek(&mut state, from + frame * 3 / 2);
+                    }
+                }
+            }
+            Step::Back => {
+                // A time in the middle of the picture wanted, so that a
+                // rounded time stamp cannot give its neighbour.
+                let to = match state.pictures.front().filter(|_| owed) {
+                    Some(owed) => owed.starts.checked_sub(frame / 2),
+                    // Still being decoded: the clock is where it was
+                    // asked for, which is some way into its stay.
+                    None if owed => position.checked_sub(frame),
+                    None => {
+                        let from = state.shown_at.unwrap_or(position);
+                        from.checked_sub(frame / 2)
+                    }
+                };
+                if let Some(to) = to {
+                    self.shared.seek(&mut state, to);
+                }
+            }
+        }
+    }
+
+    /// Plays this many times as fast as the video was made, from where it
+    /// is. Sound keeps in step and changes pitch with the speed.
+    pub fn set_speed(&self, speed: f32) {
+        let now = Instant::now();
+        let mut state = self.shared.settled(now);
+        state.clock.hold(now);
+        state.speed = speed.clamp(*SPEEDS.start(), *SPEEDS.end());
+        self.shared.run_clock(&mut state, now);
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.shared.lock().speed
+    }
+
+    /// Whether the video starts over at its end instead of stopping.
+    pub fn set_looping(&self, looping: bool) {
+        self.shared.lock().looping = looping;
+    }
+
+    pub fn is_looping(&self) -> bool {
+        self.shared.lock().looping
+    }
+
+    /// How loud the sound is, from 0 to 1 as a volume slider shows it.
+    /// What the device is handed is scaled by its square.
+    pub fn set_volume(&self, volume: f32) {
+        self.shared.lock().volume = volume.clamp(0.0, 1.0);
+    }
+
+    pub fn volume(&self) -> f32 {
+        self.shared.lock().volume
+    }
+
+    /// A muted video plays on in silence; its volume is kept.
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.lock().muted = muted;
+    }
+
+    pub fn is_muted(&self) -> bool {
+        self.shared.lock().muted
+    }
+
     /// Where playback is: the time of the sound being heard.
     pub fn position(&self) -> Duration {
         let now = Instant::now();
@@ -275,6 +425,7 @@ impl Player {
         }
         let picture = due?;
         state.first_due = false;
+        state.shown_at = Some(picture.starts);
         state.shown += 1;
         self.shared.changed.notify_all();
         Some(picture)
@@ -344,22 +495,66 @@ impl SoundFeed {
         };
         let channels = usize::from(format.channels).max(1);
         let wanted = out.len() / channels;
-        let from_queue = wanted.min(state.sound.len() / channels);
-        for (sample, queued) in out
-            .iter_mut()
-            .zip(state.sound.drain(..from_queue * channels))
-        {
-            *sample = queued;
+        let speed = f64::from(state.speed);
+        // How many frames of `out` were filled, and how many frames of
+        // the video's sound that used up.
+        let (filled, used) = if state.speed == 1.0 {
+            state.sound_phase = 0.0;
+            let from_queue = wanted.min(state.sound.len() / channels);
+            for (sample, queued) in out
+                .iter_mut()
+                .zip(state.sound.drain(..from_queue * channels))
+            {
+                *sample = queued;
+            }
+            (from_queue, from_queue)
+        } else {
+            // Faster or slower: each frame handed over is read `speed`
+            // frames further on, between the two frames around that place.
+            let waiting = state.sound.len() / channels;
+            let mut place = state.sound_phase;
+            let mut filled = 0;
+            while filled < wanted && (place as usize) + 1 < waiting {
+                let first = place as usize;
+                let between = (place - first as f64) as f32;
+                for channel in 0..channels {
+                    let a = state.sound[first * channels + channel];
+                    let b = state.sound[(first + 1) * channels + channel];
+                    out[filled * channels + channel] = a + (b - a) * between;
+                }
+                filled += 1;
+                place += speed;
+            }
+            // The last frame of a track has no frame after it to read
+            // towards, so it goes unheard rather than staying queued.
+            let used = if filled < wanted && state.decoded_to_the_end {
+                waiting
+            } else {
+                (place as usize).min(waiting)
+            };
+            state.sound.drain(..used * channels);
+            state.sound_phase = (place - used as f64).max(0.0);
+            (filled, used)
+        };
+        out[filled * channels..].fill(0.0);
+        let gain = if state.muted {
+            0.0
+        } else {
+            state.volume * state.volume
+        };
+        if gain != 1.0 {
+            for sample in &mut out[..filled * channels] {
+                *sample *= gain;
+            }
         }
-        out[from_queue * channels..].fill(0.0);
         // Silence counts as heard when no more sound is coming for now:
         // past the end of the sound track, or in a hole in it. Otherwise
         // the queue is only short for a moment and the clock waits.
         let hole = state.decoded_to_the_end || state.pictures.len() >= MOST_PICTURES;
-        let heard = if from_queue < wanted && hole {
-            wanted
+        let heard = if filled < wanted && hole {
+            used + ((wanted - filled) as f64 * speed) as usize
         } else {
-            from_queue
+            used
         };
         if heard == 0 {
             state.clock.hold(now);
@@ -371,6 +566,7 @@ impl SoundFeed {
             since: Some(now),
             limit: Some(time),
             behind: latency,
+            rate: state.speed,
         };
         state.sound_at += time;
         shared.changed.notify_all();
@@ -400,6 +596,11 @@ impl Shared {
             && state.sound.is_empty()
             && state.clock.position(now) >= self.length
         {
+            if state.looping {
+                // Starts over and plays on.
+                self.seek(&mut state, Duration::ZERO);
+                return state;
+            }
             state.playing = false;
             state.ended = true;
             state.clock = Clock::still(self.length);
@@ -422,6 +623,7 @@ impl Shared {
             && !self.waiting_for_first_picture(state)
         {
             state.clock.since = Some(now);
+            state.clock.rate = state.speed;
         }
     }
 
@@ -436,10 +638,31 @@ impl Shared {
         state.pictures.clear();
         state.sound.clear();
         state.sound_at = to;
+        state.sound_phase = 0.0;
         state.clock = Clock::still(to);
         state.first_due = self.has_picture;
         state.decoded_to_the_end = false;
         state.ended = false;
+        self.changed.notify_all();
+    }
+
+    /// Moves the clock on to `to`, the time of a picture that is already
+    /// decoded, and drops the sound before it so that sound and picture
+    /// resume together.
+    fn move_to(&self, state: &mut State, to: Duration) {
+        if let Some(format) = self.sound.filter(|_| to > state.sound_at) {
+            let channels = usize::from(format.channels).max(1);
+            let skipped = (to - state.sound_at).as_secs_f64() * f64::from(format.sample_rate);
+            let samples = (skipped as usize * channels).min(state.sound.len());
+            // Sound still on its way for before `to` is cut when it
+            // arrives: it is late by then.
+            state.sound.drain(..samples);
+            state.sound_phase = 0.0;
+        }
+        // Sound up to `sound_at` is already with the device; the clock
+        // catches up with it when playing resumes.
+        state.sound_at = state.sound_at.max(to);
+        state.clock = Clock::still(to);
         self.changed.notify_all();
     }
 
@@ -461,6 +684,9 @@ impl Shared {
     /// dropped.
     fn decode(&self, mut decoder: Decoder) {
         let mut generation = 0;
+        // Where the last seek went, until a picture comes from there.
+        let mut sought: Option<Duration> = None;
+        let mut reach = self.frame_time;
         loop {
             {
                 let mut state = self.lock();
@@ -478,6 +704,8 @@ impl Shared {
                 }
                 if let Some(to) = state.seek.take() {
                     generation = state.generation;
+                    sought = Some(to);
+                    reach = self.frame_time;
                     drop(state);
                     if let Err(e) = decoder.seek(to) {
                         self.fail(generation, e);
@@ -493,11 +721,28 @@ impl Shared {
             }
             match decoded {
                 Ok(Some(Decoded::Picture(picture))) => {
+                    sought = None;
                     state.accelerator = decoder.accelerator();
                     state.pictures.push_back(picture);
                 }
                 Ok(Some(Decoded::Sound(sound))) => self.queue_sound(&mut state, sound),
-                Ok(None) => state.decoded_to_the_end = true,
+                Ok(None) => {
+                    // A seek to the very end, or past the last picture in
+                    // a file whose sound runs longer, finds no picture.
+                    // The last one is what belongs on show: look for it
+                    // further and further back.
+                    if let Some(to) = sought.filter(|to| self.has_picture && !to.is_zero()) {
+                        drop(state);
+                        let back = to.saturating_sub(reach);
+                        sought = Some(back);
+                        reach *= 2;
+                        if let Err(e) = decoder.seek(back) {
+                            self.fail(generation, e);
+                        }
+                        continue;
+                    }
+                    state.decoded_to_the_end = true;
+                }
                 Err(e) => {
                     drop(state);
                     self.fail(generation, e);
