@@ -692,7 +692,7 @@ impl LibraryPage {
         };
         cx.notify();
         if delete {
-            self.remove(asking.files, cx, |files| library::delete_permanently(files));
+            self.remove(asking.files, cx, library::delete_permanently);
         }
     }
 
