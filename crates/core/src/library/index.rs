@@ -1,0 +1,507 @@
+//! The library's index: one SQLite file in the app's data folder.
+//!
+//! It caches what is slow to read from a file and holds what only the app
+//! knows about one. The folder wins every disagreement: a file that is gone
+//! is forgotten, and a file whose size or time changed is read again.
+//! Deleting the index file loses the cache and the app's own knowledge, and
+//! no video.
+//!
+//! # The table
+//!
+//! One row per file the index has something to say about, keyed by the
+//! file's full path. A file with no row is listed all the same.
+//!
+//! | Column     | Holds                                                      |
+//! | ---------- | ---------------------------------------------------------- |
+//! | `path`     | The file's full path.                                      |
+//! | `size`     | The file's size in bytes when the row was last written.    |
+//! | `modified` | Its modified time then, in milliseconds since 1970.        |
+//! | `read`     | 1 once the three columns below were read from that file.   |
+//! | `length`   | A video's length in milliseconds.                          |
+//! | `width`    | The picture's width in pixels.                             |
+//! | `height`   | The picture's height in pixels.                            |
+//! | `made_as`  | What the app made the file as: a [`Kind`]'s word, or NULL. |
+//!
+//! `size` and `modified` say which file the cached columns describe. When
+//! the file on disk differs, `read`, `length`, `width` and `height` are
+//! cleared and the rest of the row stays.
+//!
+//! # Adding a column
+//!
+//! Append one `ALTER TABLE items ADD COLUMN …` to [`MIGRATIONS`]; never
+//! edit an entry that has shipped. The database's `user_version` counts the
+//! entries applied, so each runs once on every computer. Then decide which
+//! of the two kinds the column is: a cached fact goes next to `length`
+//! (cleared in `forget_facts`, written in [`Index::remember`]); something
+//! only the app knows goes next to `made_as` and is left alone by both.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{Facts, File, Item, Kind, kind_by_name, millis, title};
+
+/// Each entry changes the database once, in order. See the module's doc
+/// comment before adding one.
+const MIGRATIONS: &[&str] = &["CREATE TABLE items (
+        path TEXT PRIMARY KEY,
+        size INTEGER NOT NULL,
+        modified INTEGER NOT NULL,
+        read INTEGER NOT NULL DEFAULT 0,
+        length INTEGER,
+        width INTEGER,
+        height INTEGER,
+        made_as TEXT
+    )"];
+
+pub struct Index {
+    db: Connection,
+}
+
+/// What a row holds beside its path.
+struct Row {
+    size: i64,
+    modified: i64,
+    facts: Option<Facts>,
+    made_as: Option<Kind>,
+}
+
+impl Index {
+    /// Opens the index at `file`, making it if it is not there. A file that
+    /// cannot be used (damaged, or written by a newer version of the app)
+    /// is replaced by an empty index, and if that fails too the index is
+    /// kept in memory for this run: the library works either way.
+    pub fn open(file: &Path) -> Self {
+        if let Some(folder) = file.parent() {
+            let _ = fs::create_dir_all(folder);
+        }
+        let opened = Self::open_at(file).or_else(|e| {
+            log::warn!("starting the library's index again: {e}");
+            let _ = fs::remove_file(file);
+            Self::open_at(file)
+        });
+        opened.unwrap_or_else(|e| {
+            log::warn!("the library's index is kept in memory only: {e}");
+            Self::in_memory()
+        })
+    }
+
+    /// An index that is gone when it is dropped.
+    pub fn in_memory() -> Self {
+        let db = Connection::open_in_memory().expect("SQLite can open a database in memory");
+        Self::migrated(db).expect("the migrations run on an empty database")
+    }
+
+    fn open_at(file: &Path) -> rusqlite::Result<Self> {
+        Self::migrated(Connection::open(file)?)
+    }
+
+    fn migrated(mut db: Connection) -> rusqlite::Result<Self> {
+        let applied: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let applied = applied as usize;
+        if applied > MIGRATIONS.len() {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        let changes = db.transaction()?;
+        for migration in &MIGRATIONS[applied..] {
+            changes.execute_batch(migration)?;
+        }
+        changes.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
+        changes.commit()?;
+        Ok(Self { db })
+    }
+
+    /// The library's items for the files [`super::scan`] found under
+    /// `root`, newest first. Brings the index in step with the folder on
+    /// the way: rows of files that are gone from under `root` are deleted,
+    /// and what was cached for a file that has changed is cleared.
+    pub fn list(&mut self, root: &Path, files: Vec<File>) -> Vec<Item> {
+        let mut rows = self.reconcile(root, &files).unwrap_or_else(|e| {
+            log::warn!("the library's index could not be read: {e}");
+            HashMap::new()
+        });
+        let mut items: Vec<Item> = files
+            .into_iter()
+            .map(|file| {
+                let row = rows.remove(file.path.to_string_lossy().as_ref());
+                let made_as = row.as_ref().and_then(|row| row.made_as);
+                Item {
+                    kind: match made_as {
+                        Some(kind) if !file.picture => kind,
+                        _ => kind_by_name(&file),
+                    },
+                    title: title(&file.path),
+                    facts: row.and_then(|row| row.facts),
+                    made_by_the_app: made_as.is_some(),
+                    path: file.path,
+                    group: file.group,
+                    modified: file.modified,
+                    size: file.size,
+                }
+            })
+            .collect();
+        items.sort_by(|a, b| b.modified.cmp(&a.modified).then(a.path.cmp(&b.path)));
+        items
+    }
+
+    /// The rows of `files` by path, as they are after the folder has won.
+    fn reconcile(&mut self, root: &Path, files: &[File]) -> rusqlite::Result<HashMap<String, Row>> {
+        let changes = self.db.transaction()?;
+        let mut rows = HashMap::new();
+        {
+            let mut all = changes.prepare(
+                "SELECT path, size, modified, read, length, width, height, made_as FROM items",
+            )?;
+            let mut all = all.query([])?;
+            while let Some(row) = all.next()? {
+                let read: bool = row.get(3)?;
+                let length: Option<i64> = row.get(4)?;
+                let size: Option<(u32, u32)> = row
+                    .get::<_, Option<u32>>(5)?
+                    .zip(row.get::<_, Option<u32>>(6)?);
+                let made_as: Option<String> = row.get(7)?;
+                rows.insert(
+                    row.get::<_, String>(0)?,
+                    Row {
+                        size: row.get(1)?,
+                        modified: row.get(2)?,
+                        facts: read.then_some(Facts {
+                            length: length.map(|length| Duration::from_millis(length as u64)),
+                            picture: size,
+                        }),
+                        made_as: made_as.as_deref().and_then(Kind::from_word),
+                    },
+                );
+            }
+        }
+        let mut listed = HashMap::new();
+        for file in files {
+            let path = file.path.to_string_lossy();
+            let Some((path, mut row)) = rows.remove_entry(path.as_ref()) else {
+                continue;
+            };
+            let (size, modified) = (file.size as i64, millis(file.modified));
+            if (row.size, row.modified) != (size, modified) {
+                changes.execute(
+                    "UPDATE items SET size = ?2, modified = ?3, read = 0,
+                        length = NULL, width = NULL, height = NULL
+                     WHERE path = ?1",
+                    params![path, size, modified],
+                )?;
+                row.facts = None;
+            }
+            listed.insert(path, row);
+        }
+        // What is left has no file. Rows outside `root` belong to another
+        // recordings folder and are not this scan's to judge.
+        for path in rows.keys().filter(|path| Path::new(path).starts_with(root)) {
+            changes.execute("DELETE FROM items WHERE path = ?1", [path])?;
+        }
+        changes.commit()?;
+        Ok(listed)
+    }
+
+    /// Keeps what was read from `item`'s file, for the file as it was when
+    /// the item was listed.
+    pub fn remember(&mut self, item: &Item, facts: Facts) {
+        let stored = self.db.execute(
+            "INSERT INTO items (path, size, modified, read, length, width, height)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6)
+             ON CONFLICT (path) DO UPDATE SET size = ?2, modified = ?3, read = 1,
+                length = ?4, width = ?5, height = ?6",
+            params![
+                item.path.to_string_lossy(),
+                item.size as i64,
+                millis(item.modified),
+                facts.length.map(|length| length.as_millis() as i64),
+                facts.picture.map(|(width, _)| width),
+                facts.picture.map(|(_, height)| height),
+            ],
+        );
+        if let Err(e) = stored {
+            log::warn!("the library's index could not be written: {e}");
+        }
+    }
+
+    /// Marks `file` as made by the app, as a recording, a clip or an
+    /// export. Call it once the file is whole and has its final name: a
+    /// row whose file a scan cannot find is deleted.
+    pub fn made(&mut self, file: &Path, kind: Kind) {
+        let (size, modified) = fs::metadata(file)
+            .map(|facts| {
+                let modified = facts.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                (facts.len() as i64, millis(modified))
+            })
+            .unwrap_or_default();
+        let stored = self.db.execute(
+            "INSERT INTO items (path, size, modified, made_as) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (path) DO UPDATE SET made_as = ?4",
+            params![file.to_string_lossy(), size, modified, kind.word()],
+        );
+        if let Err(e) = stored {
+            log::warn!("the library's index could not be written: {e}");
+        }
+    }
+
+    /// What the app made `file` as, if it made it.
+    pub fn made_as(&self, file: &Path) -> Option<Kind> {
+        let word: Option<String> = self
+            .db
+            .query_row(
+                "SELECT made_as FROM items WHERE path = ?1",
+                [file.to_string_lossy()],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        word.as_deref().and_then(Kind::from_word)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tempfile::TempDir;
+
+    use super::super::scan;
+    use super::*;
+
+    /// A recordings folder and an index file in a data folder beside it.
+    struct Fixture {
+        dir: TempDir,
+        index: Index,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = TempDir::new().unwrap();
+            fs::create_dir(dir.path().join("videos")).unwrap();
+            let index = Index::open(&dir.path().join("data/library.db"));
+            Self { dir, index }
+        }
+
+        fn root(&self) -> PathBuf {
+            self.dir.path().join("videos")
+        }
+
+        fn index_file(&self) -> PathBuf {
+            self.dir.path().join("data/library.db")
+        }
+
+        /// Writes `bytes` to `path` under the recordings folder.
+        fn put(&self, path: &str, bytes: &[u8]) -> PathBuf {
+            let path = self.root().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, bytes).unwrap();
+            path
+        }
+
+        /// Scans the folder and lists it, as a refresh does.
+        fn list(&mut self) -> Vec<Item> {
+            let root = self.root();
+            self.index.list(&root, scan(&root).unwrap())
+        }
+
+        /// The one listed item whose file is named `name`.
+        fn item(&mut self, name: &str) -> Item {
+            let items = self.list();
+            let named = |item: &&Item| item.path.file_name().unwrap() == name;
+            items
+                .iter()
+                .find(named)
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+                .clone()
+        }
+
+        /// Closes the index and opens its file again, as the next launch.
+        fn reopen(&mut self) {
+            self.index = Index::in_memory();
+            self.index = Index::open(&self.index_file());
+        }
+    }
+
+    const TEN_SECONDS: Facts = Facts {
+        length: Some(Duration::from_secs(10)),
+        picture: Some((2560, 1440)),
+    };
+
+    fn names(items: &[Item]) -> Vec<String> {
+        let name = |item: &Item| item.path.file_name().unwrap().to_string_lossy().into_owned();
+        items.iter().map(name).collect()
+    }
+
+    #[test]
+    fn files_are_listed_newest_first_without_the_index_knowing_them() {
+        let mut f = Fixture::new();
+        let old = f.put("Deadlock/old.mp4", b"1");
+        f.put("Deadlock/new.mp4", b"22");
+        let long_ago = SystemTime::now() - Duration::from_secs(3600);
+        fs::File::open(old).unwrap().set_modified(long_ago).unwrap();
+
+        let items = f.list();
+
+        assert_eq!(names(&items), ["new.mp4", "old.mp4"]);
+        assert_eq!(items[0].size, 2);
+        assert_eq!(items[0].group.as_deref(), Some("Deadlock"));
+        assert_eq!(items[0].facts, None);
+        assert_eq!(items[1].modified, long_ago);
+    }
+
+    #[test]
+    fn each_item_is_a_recording_a_clip_a_screenshot_or_an_export() {
+        let mut f = Fixture::new();
+        f.put("Deadlock/Deadlock 2026-12-10 21-03-11.mp4", b"1");
+        f.put("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).mp4", b"1");
+        f.put("Deadlock/Deadlock 2026-12-10 21-04-00.png", b"1");
+        let clip = f.put("Deadlock/Deadlock 2026-12-10 21-05-00.mp4", b"1");
+        f.index.made(&clip, Kind::Clip);
+
+        let kind = |f: &mut Fixture, name: &str| f.item(name).kind;
+
+        assert_eq!(
+            kind(&mut f, "Deadlock 2026-12-10 21-03-11.mp4"),
+            Kind::Recording
+        );
+        assert_eq!(
+            kind(&mut f, "Deadlock 2026-12-10 21-03-11 (edited).mp4"),
+            Kind::Export
+        );
+        assert_eq!(
+            kind(&mut f, "Deadlock 2026-12-10 21-04-00.png"),
+            Kind::Screenshot
+        );
+        assert_eq!(kind(&mut f, "Deadlock 2026-12-10 21-05-00.mp4"), Kind::Clip);
+    }
+
+    #[test]
+    fn only_a_file_the_app_marked_counts_as_made_by_the_app() {
+        let mut f = Fixture::new();
+        let ours = f.put("Deadlock/ours.mp4", b"1");
+        f.put("Deadlock/from-obs.mp4", b"1");
+        f.index.made(&ours, Kind::Recording);
+
+        assert!(f.item("ours.mp4").made_by_the_app);
+        assert!(!f.item("from-obs.mp4").made_by_the_app);
+        assert_eq!(f.index.made_as(&ours), Some(Kind::Recording));
+    }
+
+    #[test]
+    fn what_was_read_from_a_file_is_kept_for_the_next_launch() {
+        let mut f = Fixture::new();
+        f.put("a.mp4", b"1");
+        let item = f.item("a.mp4");
+        assert_eq!(item.length(), None);
+
+        f.index.remember(&item, TEN_SECONDS);
+        f.reopen();
+
+        assert_eq!(f.item("a.mp4").facts, Some(TEN_SECONDS));
+    }
+
+    #[test]
+    fn a_video_whose_length_cannot_be_read_is_not_read_again() {
+        let mut f = Fixture::new();
+        f.put("broken.mp4", b"1");
+        let item = f.item("broken.mp4");
+
+        f.index.remember(&item, Facts::default());
+
+        assert_eq!(f.item("broken.mp4").facts, Some(Facts::default()));
+    }
+
+    #[test]
+    fn a_changed_file_is_read_again_and_stays_made_by_the_app() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        f.index.made(&path, Kind::Clip);
+        let item = f.item("a.mp4");
+        f.index.remember(&item, TEN_SECONDS);
+
+        f.put("a.mp4", b"a longer file");
+
+        let changed = f.item("a.mp4");
+        assert_eq!(changed.facts, None);
+        assert_eq!(changed.kind, Kind::Clip);
+        assert_ne!(changed.key(), item.key());
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_forgotten() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        f.index.made(&path, Kind::Clip);
+        f.list();
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(f.list(), []);
+        // Another file under the old name is not the clip the app made.
+        f.put("a.mp4", b"1");
+
+        assert_eq!(f.item("a.mp4").kind, Kind::Recording);
+    }
+
+    #[test]
+    fn another_recordings_folder_s_rows_are_left_alone() {
+        let mut f = Fixture::new();
+        let path = f.put("a.mp4", b"1");
+        f.index.made(&path, Kind::Clip);
+        let elsewhere = f.dir.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+
+        // The recordings folder is changed and later changed back.
+        assert_eq!(f.index.list(&elsewhere, scan(&elsewhere).unwrap()), []);
+
+        assert_eq!(f.item("a.mp4").kind, Kind::Clip);
+    }
+
+    #[test]
+    fn deleting_the_index_loses_nothing_but_what_it_held() {
+        let mut f = Fixture::new();
+        f.put("Deadlock/a.mp4", b"1");
+        f.put("Deadlock/b.png", b"1");
+        let item = f.item("a.mp4");
+        f.index.remember(&item, TEN_SECONDS);
+        let before = names(&f.list());
+
+        f.index = Index::in_memory();
+        fs::remove_file(f.index_file()).unwrap();
+        f.reopen();
+
+        assert_eq!(names(&f.list()), before);
+        assert_eq!(f.item("a.mp4").facts, None);
+    }
+
+    #[test]
+    fn a_damaged_index_is_started_again() {
+        let mut f = Fixture::new();
+        f.put("a.mp4", b"1");
+        f.index = Index::in_memory();
+        fs::write(f.index_file(), b"this is not a database, not even nearly").unwrap();
+
+        f.reopen();
+        let item = f.item("a.mp4");
+        f.index.remember(&item, TEN_SECONDS);
+        f.reopen();
+
+        assert_eq!(f.item("a.mp4").facts, Some(TEN_SECONDS));
+    }
+
+    #[test]
+    fn an_index_with_no_folder_to_live_in_still_lists() {
+        let mut f = Fixture::new();
+        f.put("a.mp4", b"1");
+        // A file where the data folder should be.
+        let blocked = f.dir.path().join("blocked");
+        fs::write(&blocked, b"").unwrap();
+
+        f.index = Index::open(&blocked.join("library.db"));
+
+        assert_eq!(names(&f.list()), ["a.mp4"]);
+    }
+}

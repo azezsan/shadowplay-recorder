@@ -46,6 +46,10 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
     None
 }
 
+pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
+    false
+}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {

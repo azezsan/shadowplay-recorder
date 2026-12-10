@@ -1,7 +1,7 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, running a command with administrator rights, and the command
+//! free space, a file's hidden mark, running a command with administrator rights, and the command
 //! Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
@@ -73,6 +73,12 @@ pub struct DiskSpace {
 /// The disk holding `path`, which must exist.
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     imp::disk_space(path)
+}
+
+/// True if the system marks the file as hidden. A name that starts with a
+/// dot is hidden everywhere and is not this function's business.
+pub fn is_hidden(file: &std::fs::Metadata) -> bool {
+    imp::is_hidden(file)
 }
 
 /// The command Windows runs under `name` when this user logs in. `None` when

@@ -327,6 +327,12 @@ pub fn system_version() -> String {
     )
 }
 
+pub fn is_hidden(file: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    file.file_attributes() & FILE_ATTRIBUTE_HIDDEN != 0
+}
+
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     let path = wide(path);
     let (mut free, mut total) = (0u64, 0u64);

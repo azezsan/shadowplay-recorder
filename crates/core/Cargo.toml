@@ -10,8 +10,14 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# Local dates for the library's day headings.
+jiff = "1"
 log = "0.4"
+# Tells the library that its folder changed.
+notify = "9"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+# The library's index. SQLite is compiled in, so nothing is installed.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
