@@ -96,6 +96,67 @@ fn a_program_that_is_not_there_fails_to_start() {
     assert_eq!(process.next(Duration::from_millis(1)), None);
 }
 
+#[test]
+fn a_short_recording_with_the_stand_in_says_nothing_was_recorded() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut process = stand_in();
+
+    let result = process.record_for(
+        folder.path().join("test.mp4"),
+        VideoSettings::default(),
+        Duration::from_millis(10),
+    );
+
+    assert_eq!(
+        result.unwrap_err(),
+        "The stand-in recorder answered and recorded nothing. Real recording needs Windows."
+    );
+    assert!(
+        process.is_running(),
+        "the process stays up for the next one"
+    );
+}
+
+#[test]
+fn a_short_recording_after_the_process_died_starts_a_new_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut process = started_and_ready();
+    kill(process.id().unwrap());
+    let record = |process: &mut RecorderProcess| {
+        process.record_for(
+            folder.path().join("test.mp4"),
+            VideoSettings::default(),
+            Duration::from_millis(10),
+        )
+    };
+
+    let first = record(&mut process).unwrap_err();
+    let second = record(&mut process).unwrap_err();
+
+    assert!(
+        first.starts_with("The recorder process stopped by itself"),
+        "{first}"
+    );
+    assert!(
+        second.starts_with("The stand-in recorder answered"),
+        "{second}"
+    );
+}
+
+#[test]
+fn a_short_recording_with_no_recorder_process_says_so() {
+    let mut process = RecorderProcess::new(PathBuf::from("no-such-recorder-process"));
+
+    let error = process
+        .record_for("test.mp4".into(), VideoSettings::default(), Duration::ZERO)
+        .unwrap_err();
+
+    assert!(
+        error.starts_with("The recorder process could not be started"),
+        "{error}"
+    );
+}
+
 fn kill(id: u32) {
     let id = id.to_string();
     let status = if cfg!(windows) {
@@ -103,7 +164,9 @@ fn kill(id: u32) {
             .args(["/F", "/PID", &id])
             .status()
     } else {
-        std::process::Command::new("kill").args(["-9", &id]).status()
+        std::process::Command::new("kill")
+            .args(["-9", &id])
+            .status()
     };
     assert!(status.unwrap().success());
 }

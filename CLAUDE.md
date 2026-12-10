@@ -51,7 +51,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 
 - `pnpm check` verifies a change. It runs every generator, formatter, linter and test, and is what CI runs.
 - `pnpm dev` runs the app with live reload.
-- `pnpm app:dev` runs the new app. Its activity is printed to the terminal.
+- `pnpm app:dev` runs the new app, building the recorder process first. Its activity is printed to the terminal.
 - `pnpm format` formats everything.
 - `pnpm merge <pr>` merges a PR once its checks pass and waits for `main` to go green.
 - `pnpm release` tags `main` with its app version, waits for the release build, and checks the published assets.
@@ -59,7 +59,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 ## Rules that hold everywhere
 
 - The app only works on Windows with an NVIDIA GPU, and agents work on macOS. Code that calls Windows goes in `recorder-core`'s `platform` module and nowhere else. Everything else must build and be tested on macOS.
-- On macOS `pnpm check` also lints `recorder-core` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
+- On macOS `pnpm check` also lints `recorder-core` and `recorder-process` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
 - The Tauri shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
 - The new app's tests drive it through its event channel with GPUI's test context and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
@@ -72,7 +72,8 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 One line per area. Details live in each module's own doc comment.
 
 - `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
-- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
+- `crates/recorder/` is `recorder-process`, the recorder process: the child exe that hosts OBS's engine, its stand-in, and the build script that places the OBS runtime. Start at `crates/recorder/src/lib.rs`, and read `docs/apis/libobs.md` first.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, the app's side of the recorder process, recordings, setup checks. Start at `crates/core/src/lib.rs`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.

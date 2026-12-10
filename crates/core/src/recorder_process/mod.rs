@@ -8,6 +8,9 @@
 //! [`RecorderProcess::next`] says [`Notice::Exited`], and
 //! [`RecorderProcess::start`] starts a new one. Nothing here restarts it by
 //! itself: when and how often to try again is the caller's rule.
+//!
+//! [`RecorderProcess::record_for`] is the whole exchange for one short
+//! recording, which is what the window's test button runs.
 
 pub mod protocol;
 
@@ -18,8 +21,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use protocol::{Command, Event};
+use protocol::{Command, EngineKind, Event, VideoSettings};
 
+use crate::mp4::{self, Mp4Facts};
 use crate::platform;
 
 /// The recorder process's file name, without the extension Windows adds.
@@ -30,6 +34,26 @@ pub const STAND_IN: &str = "--stand-in";
 /// How long a recorder process told to shut down may take before it is
 /// killed. Finishing a recording's file is what takes time.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
+
+/// How long OBS's engine may take to come up. It loads its modules and asks
+/// each graphics card's encoder whether it works.
+const READY_WITHIN: Duration = Duration::from_secs(30);
+/// How long a recording may take to begin, with every encoder tried.
+const STARTED_WITHIN: Duration = Duration::from_secs(30);
+/// How long a recording may take to finish its file.
+const STOPPED_WITHIN: Duration = Duration::from_secs(40);
+
+/// A recording made by [`RecorderProcess::record_for`], and what its file
+/// turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortRecording {
+    pub file: PathBuf,
+    /// The engine's name for the video encoder it used.
+    pub encoder: String,
+    /// False when the processor encoded, the fallback.
+    pub hardware: bool,
+    pub facts: Mp4Facts,
+}
 
 /// What a recorder process did since the last look.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +69,8 @@ pub struct RecorderProcess {
     program: PathBuf,
     arguments: Vec<String>,
     running: Option<Running>,
+    /// Whether the process last said it runs the stand-in engine.
+    stand_in: bool,
 }
 
 struct Running {
@@ -62,6 +88,7 @@ impl RecorderProcess {
             program: program.into(),
             arguments: Vec::new(),
             running: None,
+            stand_in: false,
         }
     }
 
@@ -161,6 +188,106 @@ impl RecorderProcess {
         }
     }
 
+    /// Records the main screen into `file` for `length` and reads the file's
+    /// facts. Starts the process first if it is not running, so a process
+    /// that died during the last recording is replaced by this one.
+    ///
+    /// The error is a sentence for the window. The stand-in engine records
+    /// nothing, which is reported as an error too.
+    pub fn record_for(
+        &mut self,
+        file: PathBuf,
+        video: VideoSettings,
+        length: Duration,
+    ) -> Result<ShortRecording, String> {
+        if !self.is_running() {
+            self.start()
+                .map_err(|e| format!("The recorder process could not be started: {e}"))?;
+            match self.wait_for(READY_WITHIN, "to be ready")? {
+                Event::Ready { engine, version } => {
+                    log::info!("the recorder process is ready ({engine:?} {version})");
+                    if engine == EngineKind::StandIn {
+                        self.stand_in = true;
+                    }
+                }
+                other => return Err(self.unexpected(other)),
+            }
+        }
+        self.command(&Command::Start {
+            file: file.clone(),
+            video,
+        })?;
+        let (encoder, hardware) = match self.wait_for(STARTED_WITHIN, "to start recording")? {
+            Event::Started {
+                encoder, hardware, ..
+            } => (encoder, hardware),
+            other => return Err(self.unexpected(other)),
+        };
+        thread::sleep(length);
+        self.command(&Command::Stop)?;
+        match self.wait_for(STOPPED_WITHIN, "to finish the file")? {
+            Event::Stopped { .. } => {}
+            other => return Err(self.unexpected(other)),
+        }
+        if self.stand_in {
+            return Err("The stand-in recorder answered and recorded nothing. \
+                        Real recording needs Windows."
+                .into());
+        }
+        let facts = mp4::facts(&file)
+            .map_err(|e| format!("The recording at {} cannot be read: {e}", file.display()))?;
+        Ok(ShortRecording {
+            file,
+            encoder,
+            hardware,
+            facts,
+        })
+    }
+
+    fn command(&mut self, command: &Command) -> Result<(), String> {
+        self.send(command)
+            .map_err(|e| match self.next(Duration::ZERO) {
+                Some(Notice::Exited(code)) => exited(code),
+                _ => format!("The recorder process did not take the command: {e}"),
+            })
+    }
+
+    /// The next event, or why there is none.
+    fn wait_for(&mut self, timeout: Duration, what: &str) -> Result<Event, String> {
+        match self.next(timeout) {
+            Some(Notice::Event(event)) => Ok(event),
+            Some(Notice::Exited(code)) => Err(exited(code)),
+            None => {
+                // Whatever it is doing, it is no use any more.
+                self.kill();
+                Err(format!(
+                    "The recorder process took more than {} s {what}.",
+                    timeout.as_secs()
+                ))
+            }
+        }
+    }
+
+    /// An event that is a failure, or one that should not come now.
+    fn unexpected(&mut self, event: Event) -> String {
+        match event {
+            Event::EngineFailed { reason } => format!("The recorder could not start: {reason}"),
+            Event::StartFailed { reason } => format!("The recording did not start: {reason}"),
+            Event::StopFailed { reason } => format!("The recording did not finish: {reason}"),
+            other => {
+                self.kill();
+                format!("The recorder process said {other:?} out of turn.")
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        if let Some(mut running) = self.running.take() {
+            let _ = running.child.kill();
+            let _ = running.child.wait();
+        }
+    }
+
     /// Asks the process to stop whatever records and exit, and kills it if
     /// it has not within the grace time.
     pub fn shut_down(&mut self) {
@@ -182,6 +309,13 @@ impl RecorderProcess {
         }
         let _ = running.child.kill();
         let _ = running.child.wait();
+    }
+}
+
+fn exited(code: Option<i32>) -> String {
+    match code {
+        Some(code) => format!("The recorder process stopped by itself (exit code {code})."),
+        None => "The recorder process stopped by itself.".into(),
     }
 }
 

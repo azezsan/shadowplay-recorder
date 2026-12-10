@@ -30,6 +30,19 @@ allow = [
   "Zlib",
 ]
 
+# The bindings to OBS's engine (docs/apis/libobs.md). They are allowed by
+# name so that no other GPL crate arrives unnoticed.
+exceptions = [
+  # GPL-3.0, which this GPL-3.0-or-later app may link.
+  { crate = "libobs", allow = ["GPL-3.0"] },
+  { crate = "libobs-simple", allow = ["GPL-3.0"] },
+  { crate = "libobs-simple-macro", allow = ["GPL-3.0"] },
+  { crate = "libobs-wrapper", allow = ["GPL-3.0"] },
+  # GPL-2.0 with no "or later": a derive macro libobs-wrapper uses while it
+  # is compiled. It runs at build time and none of its code is in the app.
+  { crate = "getters0", allow = ["GPL-2.0"] },
+]
+
 [licenses.private]
 ignore = true
 

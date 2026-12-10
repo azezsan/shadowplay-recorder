@@ -20,7 +20,11 @@ impl log::Log for ErrorStreamLog {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("{}: {}", record.level().as_str().to_lowercase(), record.args());
+            eprintln!(
+                "{}: {}",
+                record.level().as_str().to_lowercase(),
+                record.args()
+            );
         }
     }
 
@@ -37,7 +41,11 @@ fn main() -> ExitCode {
 
     #[cfg(windows)]
     if !stand_in {
-        serve(recorder_process::capture::Obs::start_engine, commands, events);
+        serve(
+            recorder_process::capture::Obs::start_engine,
+            commands,
+            events,
+        );
         return ExitCode::SUCCESS;
     }
     // Off Windows there is no other engine, with or without the argument.

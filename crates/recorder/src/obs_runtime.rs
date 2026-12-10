@@ -45,8 +45,13 @@ const PROGRAM_ONLY: [&str; 4] = [
 /// OBS's engine and its helper programs sit beside the exe, which is where
 /// Windows and OBS look for them. Modules and data keep OBS's own layout.
 pub fn placement(file: &str) -> Option<String> {
+    // Debug symbols, which only a debugger reads.
+    if file.ends_with(".pdb") {
+        return None;
+    }
     if let Some(name) = file.strip_prefix("bin/64bit/") {
-        let ships = !name.contains('/') && !name.starts_with("Qt6") && !PROGRAM_ONLY.contains(&name);
+        let ships =
+            !name.contains('/') && !name.starts_with("Qt6") && !PROGRAM_ONLY.contains(&name);
         return ships.then(|| name.to_string());
     }
     if let Some(name) = file.strip_prefix("obs-plugins/64bit/") {
@@ -67,8 +72,16 @@ mod tests {
 
     #[test]
     fn the_engine_and_its_helpers_sit_beside_the_exe() {
-        for name in ["obs.dll", "libobs-d3d11.dll", "avcodec-61.dll", "obs-ffmpeg-mux.exe"] {
-            assert_eq!(placement(&format!("bin/64bit/{name}")).as_deref(), Some(name));
+        for name in [
+            "obs.dll",
+            "libobs-d3d11.dll",
+            "avcodec-61.dll",
+            "obs-ffmpeg-mux.exe",
+        ] {
+            assert_eq!(
+                placement(&format!("bin/64bit/{name}")).as_deref(),
+                Some(name)
+            );
         }
     }
 
@@ -79,6 +92,7 @@ mod tests {
             "bin/64bit/Qt6Widgets.dll",
             "bin/64bit/platforms/qwindows.dll",
             "bin/64bit/obs-frontend-api.dll",
+            "bin/64bit/obs.pdb",
             "obs-plugins/64bit/frontend-tools.dll",
             "obs-plugins/64bit/obs-browser.dll",
             "obs-plugins/64bit/libcef.dll",

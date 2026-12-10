@@ -29,9 +29,14 @@ pub enum Command {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
     /// The engine is up and commands will be answered. Sent once, first.
-    Ready { engine: EngineKind, version: String },
+    Ready {
+        engine: EngineKind,
+        version: String,
+    },
     /// The engine could not start. The process exits after sending this.
-    EngineFailed { reason: String },
+    EngineFailed {
+        reason: String,
+    },
     /// Recording began.
     Started {
         file: PathBuf,
@@ -40,10 +45,16 @@ pub enum Event {
         /// False when the processor encodes, the fallback.
         hardware: bool,
     },
-    StartFailed { reason: String },
+    StartFailed {
+        reason: String,
+    },
     /// The recording ended and `file` is complete.
-    Stopped { file: PathBuf },
-    StopFailed { reason: String },
+    Stopped {
+        file: PathBuf,
+    },
+    StopFailed {
+        reason: String,
+    },
 }
 
 /// Which engine a recorder process runs.

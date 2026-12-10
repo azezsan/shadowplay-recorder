@@ -83,7 +83,12 @@ mod tests {
 
         assert_eq!(
             in_order(found),
-            ids(&["obs_nvenc_h264_tex", "h264_texture_amf", "obs_qsv11_v2", "obs_x264"])
+            ids(&[
+                "obs_nvenc_h264_tex",
+                "h264_texture_amf",
+                "obs_qsv11_v2",
+                "obs_x264"
+            ])
         );
     }
 

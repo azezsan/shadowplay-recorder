@@ -2,3 +2,4 @@
 //! observes the app state it shows; `window::MainWindow` holds the pages.
 
 pub mod status;
+pub mod test_recording;

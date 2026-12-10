@@ -1,6 +1,7 @@
 //! Everything the app does that is not the desktop shell: detecting
 //! matches, driving a recorder (`recorder` is the interface, `shadowplay`
-//! the one recorder), naming recordings and keeping the folder small. Each
+//! the one recorder, `recorder_process` the app's side of the built-in
+//! recorder's process), naming recordings and keeping the folder small. Each
 //! module's doc comment explains its part.
 //!
 //! Only `platform` touches the operating system directly. The rest builds and

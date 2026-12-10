@@ -23,6 +23,7 @@ jobs:
     env:
       GITLEAKS_VERSION: 8.30.1
       GH_TOKEN: ${{ github.token }}
+      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -36,6 +37,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
       - name: Install gitleaks
         run: |
           gh release download "v$GITLEAKS_VERSION" --repo gitleaks/gitleaks \
@@ -52,15 +59,83 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
       - uses: Swatinem/rust-cache@v2
         with:
           key: app-release
-      - run: cargo build --release --locked -p recorder-app
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
+      - run: cargo build --release --locked -p recorder-app -p recorder-process
+      # The app, the recorder process and the OBS runtime its build script
+      # placed beside it, as one folder that runs where it is unpacked.
+      - name: Gather the app's folder
+        run: |
+          mkdir dist
+          cp target/release/recorder-app.exe target/release/recorder-process.exe dist/
+          cp target/release/*.dll target/release/obs-*.exe dist/
+          cp -r target/release/data target/release/obs-plugins dist/
       - uses: actions/upload-artifact@v7
         with:
           name: recorder-app-windows
-          path: target/release/recorder-app.exe
+          path: dist
           if-no-files-found: error
+
+  recorder:
+    # The recorder process with OBS's real engine, on the runner's own
+    # desktop. `check` already proves the exe links against OBS and loads
+    # its runtime (it runs the stand-in through the real exe); this job is
+    # the only place OBS's engine itself runs before a real PC does.
+    #
+    # A runner has no graphics card, no sound device and maybe no screen to
+    # record, so no step may fail the job until a run has shown which of
+    # them a runner can do. Each step's outcome is in the job summary. Drop
+    # `continue-on-error` from a step once it has passed here.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      OBS_RUNTIME_CACHE: ${{ runner.temp }}/obs-runtime
+      RECORD: cargo test --locked -p recorder-process --test record
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: recorder
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
+      - run: $RECORD --no-run
+      - name: OBS's engine comes up
+        id: engine
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture obs_s_engine_comes_up
+      - name: Three seconds of the screen become a normal MP4
+        id: record
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture three_seconds
+      - name: A recording cut short is still readable
+        id: crash
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture killed_while_recording
+      - name: Summary
+        run: |
+          {
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            echo "| OBS's engine comes up | ${{ steps.engine.outcome }} |"
+            echo "| Three seconds become a normal MP4 | ${{ steps.record.outcome }} |"
+            echo "| A recording cut short is readable | ${{ steps.crash.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
