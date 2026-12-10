@@ -48,6 +48,9 @@ pub enum AppEvent {
     /// The notice for the Status page changed: the most important thing
     /// wrong with recording, or nothing.
     Notice(Option<recorder_core::notices::Notice>),
+    /// The capture notice changed: why the screen is recorded in place of
+    /// the chosen apps, or `None` when it no longer is.
+    CaptureNotice(Option<String>),
 }
 
 struct Shell {
@@ -176,6 +179,9 @@ fn handle(event: AppEvent, cx: &mut App) {
         }
         AppEvent::Quit => cx.quit(),
         AppEvent::Notice(notice) => crate::pages::status::ShownNotice::set(notice, cx),
+        AppEvent::CaptureNotice(notice) => {
+            cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
     }
 }
 

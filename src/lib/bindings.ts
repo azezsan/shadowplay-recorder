@@ -93,6 +93,13 @@ export type ActivityEntry = {
 	message: string,
 };
 
+/**  What a recording is a picture of, for the built-in recorder. */
+export type CaptureMode = 
+/**  The game in front, or the main screen. */
+"fullScreen" | 
+/**  The chosen apps' windows. With none chosen it is the full screen. */
+"apps";
+
 export type ConsoleLogState = "ready" | 
 /**  The game was not found in any Steam library. */
 "gameNotFound" | 
@@ -209,6 +216,12 @@ export type Settings = {
 	 *  listed yet is recorded automatically.
 	 */
 	games?: GameChoice[],
+	captureMode?: CaptureMode,
+	/**
+	 *  The chosen apps, by executable name, at most [`MOST_APPS`]. Kept
+	 *  while the full screen is recorded, for switching back.
+	 */
+	chosenApps?: string[],
 	/**  The sound rows the built-in recorder records, and their switches. */
 	sound?: SoundSettings,
 };

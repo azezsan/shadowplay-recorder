@@ -10,7 +10,8 @@
 //!   Windows only, and is the one place the bindings are used.
 //! - `stand_in` records nothing. It is the engine everywhere else.
 //! - `choice` holds the rules for which capture gives the picture, the
-//!   game capture or the screen, and `black` tells a black picture.
+//!   game capture, a chosen app's window or the screen, and `black` tells
+//!   a black picture.
 //! - `encoder` holds the rules for choosing and setting up a video encoder.
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //! - `sound` holds the rules for recording sound: which capture feeds
@@ -87,6 +88,12 @@ pub trait Engine {
     fn device_lost(&mut self) -> bool {
         false
     }
+
+    // Chosen apps (#86).
+    /// The apps to record instead of the full screen from now on, by exe
+    /// name. None means the full screen. An engine that only captures the
+    /// screen has nothing to do.
+    fn choose_apps(&mut self, _apps: Vec<String>) {}
 }
 
 /// Where commands come from, a line each.
@@ -231,6 +238,7 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::RebuildFailed { reason },
                 });
             }
+            Command::Apps { apps } => engine.choose_apps(apps),
 
             Command::Sound { sound, game } => engine.sound(sound, game),
         }
@@ -354,6 +362,12 @@ mod tests {
 
         fn device_lost(&mut self) -> bool {
             std::mem::take(&mut self.lost_its_device)
+        }
+
+        fn choose_apps(&mut self, apps: Vec<String>) {
+            self.asked
+                .borrow_mut()
+                .push(format!("choose {}", apps.join(", ")));
         }
     }
 
@@ -626,6 +640,21 @@ mod tests {
         );
 
         assert_eq!(*asked.borrow(), ["follow deadlock.exe", "follow nothing"]);
+        // Not answered.
+        assert_eq!(events, [ready()]);
+    }
+
+    #[test]
+    fn the_engine_is_told_the_chosen_apps() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let apps = |apps: &[&str]| Command::Apps {
+            apps: apps.iter().map(|app| app.to_string()).collect(),
+        };
+
+        let events = served(engine, &[apps(&["notepad.exe", "Code.exe"]), apps(&[])]);
+
+        assert_eq!(*asked.borrow(), ["choose notepad.exe, Code.exe", "choose "]);
         // Not answered.
         assert_eq!(events, [ready()]);
     }

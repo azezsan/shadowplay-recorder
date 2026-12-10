@@ -134,6 +134,7 @@ fn main() -> ExitCode {
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
             let engine = engine::spawn(settings.clone(), told_file, events.clone());
             pages::test_recording::install(engine.clone(), cx);
+            pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let settings = SettingsStore {
                 saved: settings,

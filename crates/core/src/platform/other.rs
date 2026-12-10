@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{DiskSpace, ElevationError};
+use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 use crate::sound::SoundDevice;
 
@@ -19,6 +19,10 @@ pub fn front_window_class() -> Option<(u32, String)> {
 
 pub fn process_can_be_opened(_pid: u32) -> bool {
     false
+}
+
+pub fn open_windows() -> Vec<OpenWindow> {
+    Vec::new()
 }
 
 pub fn app_files(_path: &str) -> AppFiles {
