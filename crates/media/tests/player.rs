@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
-use recorder_media::{Picture, Player, PlayerOptions, SoundFormat};
+use recorder_media::{Direction, Picture, Player, PlayerOptions, SoundFormat};
 
 const FORMAT: SoundFormat = SoundFormat {
     sample_rate: 48_000,
@@ -252,4 +252,225 @@ fn pictures_nobody_takes_do_not_pile_up() {
 
     let waiting = player.readout().pictures_waiting;
     assert!((1..=8).contains(&waiting), "{waiting} pictures are waiting");
+}
+
+/// Which picture of a 30-a-second video this is, counted from 0.
+fn number(picture: &Picture) -> u64 {
+    (picture.starts.as_secs_f64() * 30.0).round() as u64
+}
+
+#[test]
+fn at_double_speed_the_clock_moves_two_seconds_for_each_one_heard() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    let mut shown = next_picture(&player);
+    player.set_speed(2.0);
+    player.play();
+
+    hear(&player, Duration::from_millis(600), |picture| {
+        shown = picture.unwrap_or_else(|| shown.clone());
+    });
+
+    assert_eq!(player.speed(), 2.0);
+    let clock = player.position();
+    assert!(clock >= Duration::from_millis(1180), "{clock:?}");
+    assert!(clock <= Duration::from_millis(1220), "{clock:?}");
+    assert_eq!(colour(&shown), COLOURS[1]);
+    assert!(clock - shown.at <= FRAME * 2, "{:?} at {clock:?}", shown.at);
+}
+
+#[test]
+fn at_half_speed_the_clock_moves_half_a_second_for_each_one_heard() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    player.set_speed(0.5);
+    player.play();
+    let feed = player.sound_feed();
+    let mut loudest = 0f32;
+
+    let mut chunk = [0f32; 480 * 2];
+    for _ in 0..100 {
+        until("decoded ahead", || player.readout().pictures_waiting >= 2);
+        feed.fill(&mut chunk, Duration::ZERO);
+        loudest = chunk.iter().fold(loudest, |l, s| l.max(s.abs()));
+        player.take_picture();
+    }
+
+    let clock = player.position();
+    assert!(clock >= Duration::from_millis(490), "{clock:?}");
+    assert!(clock <= Duration::from_millis(510), "{clock:?}");
+    assert!(loudest > 0.05, "the tone should be heard, peak {loudest}");
+}
+
+#[test]
+fn the_speed_changes_the_clock_without_a_sound_device_too() {
+    let (player, _file) = player(TestCodec::H264, None);
+    next_picture(&player);
+    player.set_speed(0.25);
+    player.play();
+    let started = Instant::now();
+
+    while started.elapsed() < Duration::from_millis(400) {
+        player.take_picture();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    player.pause();
+
+    let clock = player.position();
+    assert!(clock >= Duration::from_millis(90), "{clock:?}");
+    assert!(clock <= Duration::from_millis(200), "{clock:?}");
+}
+
+#[test]
+fn a_looping_video_starts_over_at_its_end_and_keeps_playing() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    player.set_looping(true);
+    player.play();
+    let mut colours = Vec::new();
+
+    hear(&player, Duration::from_millis(2600), |picture| {
+        if let Some(picture) = picture {
+            colours.push(colour(&picture));
+        }
+    });
+
+    assert!(player.is_playing());
+    assert!(!player.ended());
+    let clock = player.position();
+    assert!(clock < Duration::from_millis(1000), "{clock:?}");
+    // Red and green of the first time round, then red again.
+    colours.dedup();
+    assert_eq!(colours, [COLOURS[0], COLOURS[1], COLOURS[0]]);
+}
+
+#[test]
+fn a_step_moves_exactly_one_picture_and_pauses() {
+    for codec in [TestCodec::H264, TestCodec::Hevc, TestCodec::Av1] {
+        let (player, _file) = player(codec, Some(FORMAT));
+        let mut shown = next_picture(&player);
+        player.play();
+        hear(&player, Duration::from_millis(500), |picture| {
+            shown = picture.unwrap_or_else(|| shown.clone());
+        });
+        let playing = number(&shown);
+        assert!(playing >= 13, "{codec:?} played to picture {playing}");
+
+        // Forwards, one at a time.
+        for steps in 1..=3 {
+            player.step(Direction::Forward);
+            assert!(!player.is_playing(), "{codec:?}");
+            let picture = next_picture(&player);
+            assert_eq!(number(&picture), playing + steps, "{codec:?}");
+            assert_eq!(player.position(), picture.at, "{codec:?}");
+        }
+        // And back past where it was paused.
+        for steps in 1..=5 {
+            player.step(Direction::Back);
+            let picture = next_picture(&player);
+            assert_eq!(number(&picture), playing + 3 - steps, "{codec:?}");
+            assert!(!player.is_playing(), "{codec:?}");
+        }
+        // Forwards again from a picture a step back gave.
+        player.step(Direction::Forward);
+        assert_eq!(number(&next_picture(&player)), playing - 1, "{codec:?}");
+    }
+}
+
+#[test]
+fn steps_taken_faster_than_pictures_are_shown_each_count() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    until("decoded ahead", || player.readout().pictures_waiting >= 4);
+
+    player.step(Direction::Forward);
+    player.step(Direction::Forward);
+    player.step(Direction::Forward);
+
+    assert_eq!(number(&next_picture(&player)), 3);
+
+    player.step(Direction::Back);
+    player.step(Direction::Back);
+
+    assert_eq!(number(&next_picture(&player)), 1);
+}
+
+#[test]
+fn a_step_stops_at_the_first_and_the_last_picture() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+
+    player.step(Direction::Back);
+    assert!(!player.picture_due());
+
+    player.seek(player.facts().length);
+    let last = next_picture(&player);
+    assert_eq!(number(&last), 59);
+    until("decoded to the end", || player.decoded_to_the_end());
+    player.step(Direction::Forward);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(player.take_picture().is_none());
+
+    player.step(Direction::Back);
+    assert_eq!(number(&next_picture(&player)), 58);
+}
+
+#[test]
+fn sound_resumes_in_step_with_the_picture_after_a_step() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    until("decoded ahead", || player.readout().pictures_waiting >= 4);
+    player.step(Direction::Forward);
+    let stepped_to = next_picture(&player).at;
+
+    player.play();
+    hear(&player, Duration::from_millis(100), |_| {});
+
+    let clock = player.position();
+    // The clock is at most the last ten milliseconds handed over behind.
+    let expected = stepped_to + Duration::from_millis(100);
+    assert!(clock + Duration::from_millis(11) >= expected, "{clock:?}");
+    assert!(clock <= expected + Duration::from_millis(1), "{clock:?}");
+}
+
+/// The loudest sample the device is handed in a tenth of a second.
+fn peak(player: &Player) -> f32 {
+    let feed = player.sound_feed();
+    let mut heard = [0f32; 4800 * 2];
+    until("buffered sound", || player.readout().pictures_waiting >= 2);
+    feed.fill(&mut heard, Duration::ZERO);
+    heard.iter().fold(0f32, |l, s| l.max(s.abs()))
+}
+
+#[test]
+fn the_volume_scales_what_the_device_is_handed() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    player.play();
+    let full = peak(&player);
+
+    player.set_volume(0.5);
+    let half = peak(&player);
+
+    // Half way on the slider is a quarter of the signal: the ear hears
+    // loudness as a power of it.
+    assert!(full > 0.05, "peak {full}");
+    assert!((half / full - 0.25).abs() < 0.02, "{half} of {full}");
+    assert_eq!(player.volume(), 0.5);
+}
+
+#[test]
+fn a_muted_video_is_silent_and_still_plays() {
+    let (player, _file) = player(TestCodec::H264, Some(FORMAT));
+    next_picture(&player);
+    player.set_muted(true);
+    player.play();
+
+    assert_eq!(peak(&player), 0.0);
+    assert!(player.is_muted());
+
+    player.set_muted(false);
+    assert!(peak(&player) > 0.05);
+    // The muted tenth of a second went by like any other.
+    let clock = player.position();
+    assert!(clock >= Duration::from_millis(100), "{clock:?}");
 }

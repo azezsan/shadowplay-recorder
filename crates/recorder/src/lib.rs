@@ -12,8 +12,11 @@
 //! - `choice` holds the rules for which capture gives the picture, the
 //!   game capture, a chosen app's window or the screen, and `black` tells
 //!   a black picture.
-//! - `encoder` holds the rules for choosing and setting up a video encoder.
+//! - `encoder` holds the rules for setting up a video encoder. Which one is
+//!   tried, and in what order, is the app's plan.
 //! - `obs_runtime` pins the OBS build that ships with the app.
+//! - `sound` holds the rules for recording sound: which capture feeds
+//!   which sound row and track, and what stands in for one that fails.
 //!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
@@ -22,9 +25,12 @@
 pub mod black;
 #[cfg(windows)]
 pub mod capture;
+#[cfg(windows)]
+mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+pub mod sound;
 pub mod stand_in;
 
 use std::io::{BufRead, Write};
@@ -36,6 +42,7 @@ use std::time::{Duration, Instant};
 use recorder_core::recorder_process::protocol::{
     self, Command, EngineKind, Event, FollowedGame, VideoSettings,
 };
+use recorder_core::sound::SoundSettings;
 
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
@@ -46,9 +53,15 @@ pub trait Engine {
     fn kind(&self) -> EngineKind;
     /// The engine's own version.
     fn version(&self) -> String;
-    /// Starts recording the main screen into `file`. Returns once the
-    /// recording has begun.
-    fn start(&mut self, file: &Path, video: VideoSettings) -> Result<Started, String>;
+    /// Starts recording the main screen into `file`, in the first of the
+    /// ways `video` lists that starts. Returns once the recording has begun.
+    fn start(&mut self, file: &Path, video: &VideoSettings) -> Result<Started, String>;
+    /// The encoders the last start tried and could not start in any of the
+    /// ways listed for them, each with its reason. Asked once after every
+    /// start, whether it succeeded or not.
+    fn failed_encoders(&mut self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Stops the recording and returns once its file is complete.
     fn stop(&mut self) -> Result<(), String>;
     /// The engine's names for the video encoders it found, in the order a
@@ -65,6 +78,11 @@ pub trait Engine {
     fn tick(&mut self) -> Vec<Event> {
         Vec::new()
     }
+
+    /// The sound rows to record from now on, and the executable name of
+    /// the game the Game row is for. Levels and mutes apply at once. An
+    /// engine that records no sound has nothing to do.
+    fn sound(&mut self, _sound: SoundSettings, _game: Option<String>) {}
 
     // Recovery (#84).
     /// Builds the capture again: lets go of every encoder and file writer,
@@ -188,11 +206,15 @@ pub fn serve<E: Engine>(
             continue;
         };
         match command {
-            Command::Start { file, video } => say(match &recording {
-                Some(_) => Event::StartFailed {
-                    reason: "a recording is already running".into(),
-                },
-                None => match engine.start(&file, video) {
+            Command::Start { .. } if recording.is_some() => say(Event::StartFailed {
+                reason: "a recording is already running".into(),
+            }),
+            Command::Start { file, video } => {
+                let outcome = engine.start(&file, &video);
+                for (encoder, reason) in engine.failed_encoders() {
+                    say(Event::EncoderFailed { encoder, reason });
+                }
+                say(match outcome {
                     Ok(started) => {
                         recording = Some(file.clone());
                         Event::Started {
@@ -202,8 +224,8 @@ pub fn serve<E: Engine>(
                         }
                     }
                     Err(reason) => Event::StartFailed { reason },
-                },
-            }),
+                });
+            }
             Command::Stop => say(match recording.take() {
                 None => Event::StopFailed {
                     reason: "nothing is recording".into(),
@@ -245,6 +267,8 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::PauseFailed { reason },
                 },
             }),
+
+            Command::Sound { sound, game } => engine.sound(sound, game),
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -300,6 +324,8 @@ mod tests {
         fails_to_rebuild: bool,
         /// The graphics device was lost and nobody asked yet.
         lost_its_device: bool,
+        /// The encoders it says the last start could not start.
+        failed: Vec<(String, String)>,
     }
 
     impl Engine for FakeEngine {
@@ -311,11 +337,11 @@ mod tests {
             "32.1.0".into()
         }
 
-        fn start(&mut self, file: &Path, video: VideoSettings) -> Result<Started, String> {
-            let fps = video.frames_per_second;
+        fn start(&mut self, file: &Path, video: &VideoSettings) -> Result<Started, String> {
+            let ways = video.attempts.len();
             self.asked
                 .borrow_mut()
-                .push(format!("start {} at {fps}", file.display()));
+                .push(format!("start {} in {ways} ways", file.display()));
             if self.fails_to_start {
                 return Err("no encoder would start".into());
             }
@@ -323,6 +349,10 @@ mod tests {
                 encoder: "obs_nvenc_h264_tex".into(),
                 hardware: true,
             })
+        }
+
+        fn failed_encoders(&mut self) -> Vec<(String, String)> {
+            std::mem::take(&mut self.failed)
         }
 
         fn stop(&mut self) -> Result<(), String> {
@@ -347,6 +377,13 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
+            let muted = sound.rows.iter().filter(|row| row.muted).count();
+            self.asked
+                .borrow_mut()
+                .push(format!("sound for {game:?}, {muted} muted"));
         }
 
         fn rebuild(&mut self) -> Result<(), String> {
@@ -424,7 +461,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(*asked.borrow(), ["start a.mp4 at 60", "stop"]);
+        assert_eq!(*asked.borrow(), ["start a.mp4 in 0 ways", "stop"]);
     }
 
     #[test]
@@ -481,7 +518,7 @@ mod tests {
         );
         assert_eq!(
             asked.borrow()[..3],
-            ["start a.mp4 at 60", "stop", "rebuild"]
+            ["start a.mp4 in 0 ways", "stop", "rebuild"]
         );
     }
 
@@ -568,6 +605,58 @@ mod tests {
     }
 
     #[test]
+    fn encoders_that_would_not_start_are_named_before_the_start_s_answer() {
+        let failed = vec![("obs_nvenc_hevc_tex".to_string(), "no session".to_string())];
+        let named = Event::EncoderFailed {
+            encoder: "obs_nvenc_hevc_tex".into(),
+            reason: "no session".into(),
+        };
+        let engine = FakeEngine {
+            failed: failed.clone(),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4")]);
+
+        assert_eq!(events[1], named);
+        assert!(matches!(events[2], Event::Started { .. }), "{events:?}");
+
+        // And when nothing started at all.
+        let engine = FakeEngine {
+            failed,
+            fails_to_start: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4")]);
+
+        assert_eq!(events[1], named);
+        assert!(matches!(events[2], Event::StartFailed { .. }), "{events:?}");
+    }
+
+    #[test]
+    fn the_ways_to_record_reach_the_engine() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let ways = recorder_core::encoders::plan(
+            &recorder_core::quality::Quality::default(),
+            recorder_core::quality::Screen::ASSUMED,
+            &["obs_nvenc_h264_tex".to_string(), "obs_x264".to_string()],
+            |_| false,
+        );
+
+        served(
+            engine,
+            &[Command::Start {
+                file: "a.mp4".into(),
+                video: VideoSettings { attempts: ways },
+            }],
+        );
+
+        assert_eq!(asked.borrow()[0], "start a.mp4 in 3 ways");
+    }
+
+    #[test]
     fn a_second_start_does_not_disturb_the_recording() {
         let engine = FakeEngine::default();
         let asked = engine.asked.clone();
@@ -585,7 +674,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(*asked.borrow(), ["start a.mp4 at 60", "stop"]);
+        assert_eq!(*asked.borrow(), ["start a.mp4 in 0 ways", "stop"]);
     }
 
     #[test]
@@ -596,7 +685,7 @@ mod tests {
 
         served(engine, &[start("a.mp4")]);
 
-        assert_eq!(*asked.borrow(), ["start a.mp4 at 60", "stop"]);
+        assert_eq!(*asked.borrow(), ["start a.mp4 in 0 ways", "stop"]);
     }
 
     #[test]
@@ -607,7 +696,7 @@ mod tests {
         let events = served(engine, &[start("a.mp4"), Command::Shutdown, start("b.mp4")]);
 
         assert_eq!(events.len(), 2);
-        assert_eq!(*asked.borrow(), ["start a.mp4 at 60", "stop"]);
+        assert_eq!(*asked.borrow(), ["start a.mp4 in 0 ways", "stop"]);
     }
 
     #[test]
@@ -715,7 +804,38 @@ mod tests {
         assert_eq!(events[4], Event::Paused { paused: false });
         assert_eq!(
             *asked.borrow(),
-            ["start a.mp4 at 60", "pause true", "pause false", "stop"]
+            ["start a.mp4 in 0 ways", "pause true", "pause false", "stop"]
         );
+    }
+
+    #[test]
+    fn the_engine_is_given_the_sound_rows_while_it_records() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let mut sound = SoundSettings::default();
+        sound.rows[1].muted = true;
+
+        let events = served(
+            engine,
+            &[
+                start("a.mp4"),
+                Command::Sound {
+                    sound,
+                    game: Some("deadlock.exe".into()),
+                },
+                Command::Stop,
+            ],
+        );
+
+        assert_eq!(
+            *asked.borrow(),
+            [
+                "start a.mp4 in 0 ways",
+                "sound for Some(\"deadlock.exe\"), 1 muted",
+                "stop"
+            ]
+        );
+        // Not answered, and the recording went on.
+        assert_eq!(events.len(), 3);
     }
 }

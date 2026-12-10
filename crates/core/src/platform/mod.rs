@@ -5,8 +5,10 @@
 //! counting its wakes from sleep, the signs of other recorders, running a
 //! command with
 //! administrator rights, the command Windows runs at login, listing the
-//! windows that are open, the time of day where the PC is, and the keys
-//! that are down with the hotkeys Windows reports.
+//! windows that are open, the time of day where the PC is, the keys that
+//! are down with the hotkeys Windows reports, and what Windows knows about
+//! sound: its recording devices, the apps playing sound and the apps with
+//! a window.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -17,6 +19,7 @@ use std::path::{Path, PathBuf};
 use crate::game::GameIdentity;
 use crate::recognise::{AppFiles, FrontApp};
 use crate::session::GameWindow;
+use crate::sound::SoundDevice;
 
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -171,6 +174,24 @@ pub fn shadowplay_instant_replay_is_on() -> bool {
     imp::shadowplay_instant_replay_is_on()
 }
 
+/// The main screen: its size in real pixels and its refresh rate. `None`
+/// when Windows does not say.
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    imp::main_screen()
+}
+
+/// The graphics drivers installed and their versions, as one text. It
+/// changes when a driver is updated. Empty when it cannot be read.
+pub fn graphics_drivers() -> String {
+    imp::graphics_drivers()
+}
+
+/// When the PC was started, in seconds since 1970. Two readings can differ
+/// by a second or two.
+pub fn pc_started() -> u64 {
+    imp::pc_started()
+}
+
 /// The command Windows runs under `name` when this user logs in. `None` when
 /// there is none, or Task Manager's startup list has it switched off.
 pub fn login_command(name: &str) -> io::Result<Option<String>> {
@@ -220,6 +241,25 @@ impl GameWindow for ProcessWindow {
     fn is_foreground(&self) -> bool {
         imp::is_foreground(&self.process)
     }
+}
+
+/// The recording devices that are plugged in and switched on. Empty when
+/// Windows cannot be asked.
+pub fn microphones() -> Vec<SoundDevice> {
+    imp::microphones()
+}
+
+/// The executable names, in lower case, of the apps with a sound session
+/// on the default output device: those playing sound now or holding the
+/// device open to. Windows's own sounds belong to no app and are not here.
+pub fn apps_playing_sound() -> Vec<String> {
+    imp::apps_playing_sound()
+}
+
+/// The executable names, in lower case, of the apps with a visible
+/// top-level window. An app closed to the tray has none.
+pub fn apps_with_a_window() -> Vec<String> {
+    imp::apps_with_a_window()
 }
 
 /// A date and time of day as the PC's clock shows it, in its own time zone.

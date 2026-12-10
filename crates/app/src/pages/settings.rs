@@ -20,8 +20,9 @@ use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
 use recorder_core::engine::Status;
-use recorder_core::settings::{Draft, Field, Refusal, RetentionRule, Settings};
+use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
 
+use crate::pages::sound::SoundPage;
 use crate::settings::{SaveError, SettingsStore};
 
 /// Shown on the page's tab.
@@ -75,6 +76,8 @@ pub struct SettingsPage {
     start_with_windows: Result<bool, String>,
     /// Why the last flip of "Start with Windows" did not happen.
     start_with_windows_error: Option<String>,
+    /// The Audio section, which saves its own changes.
+    sound: Entity<SoundPage>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -91,6 +94,7 @@ impl SettingsPage {
         let max_size_gb = input(&draft.max_size_gb);
         let reserve_gb = input(&draft.reserve_gb);
         let stop_delay_seconds = input(&draft.stop_delay_seconds);
+        let sound = cx.new(|cx| SoundPage::new(store.clone(), window, cx));
         let _subscriptions = vec![
             cx.observe(&store, |_, _, cx| cx.notify()),
             cx.observe(&status, |_, _, cx| cx.notify()),
@@ -113,6 +117,7 @@ impl SettingsPage {
             message: None,
             start_with_windows,
             start_with_windows_error: None,
+            sound,
             _subscriptions,
         }
     }
@@ -129,6 +134,12 @@ impl SettingsPage {
             stop_delay_seconds: typed(&self.stop_delay_seconds),
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+
+            // The sound section saves its own changes at once.
+            sound: self.store.read(cx).saved.sound.clone(),
+
+            // The Quality page's to change; this page saves it as it is.
+            quality: QualityDraft::of(&self.store.read(cx).saved.quality),
         }
     }
 
@@ -525,7 +536,8 @@ impl Render for SettingsPage {
                             .child(retention)
                             .child(stop_delay)
                             .child(focus)
-                            .child(start_with_windows),
+                            .child(start_with_windows)
+                            .child(self.sound.clone()),
                     ),
             )
             .child(
@@ -591,6 +603,7 @@ mod tests {
                 engine: Some(requests),
                 disk_total: |_| Some(1000 * GIB),
                 start_with_windows: windows.clone(),
+                screen: || None,
             };
             cx.update(|cx| {
                 gpui_kit::init(cx);
@@ -999,5 +1012,28 @@ mod tests {
             f.shown(STORAGE, cx).unwrap(),
             "D: 310 GB free, keeping 42 GB in reserve (automatic)"
         );
+    }
+
+    #[gpui_kit::test]
+    fn the_audio_section_is_on_the_page_and_a_save_keeps_its_rows(cx: &mut TestAppContext) {
+        let mut saved = Settings {
+            recordings_folder: Some("D:/Videos".into()),
+            ..Settings::default()
+        };
+        saved.sound.rows[1].muted = true;
+        saved.sound.add_app("spotify.exe");
+        let f = Fixture::new(saved.clone(), cx);
+
+        let fifth_row = f.in_window(cx, |window, _| {
+            let name = window.try_find((crate::pages::sound::NAME, 4usize))?;
+            Some(name.value().unwrap_or_default().to_string())
+        });
+        assert_eq!(fifth_row.as_deref(), Some("spotify"));
+
+        f.type_into(STOP_DELAY, "45", cx);
+        f.save(cx);
+
+        assert_eq!(f.file().stop_delay_seconds, 45);
+        assert_eq!(f.file().sound, saved.sound);
     }
 }

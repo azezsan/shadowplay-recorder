@@ -23,6 +23,7 @@ use super::Index;
 use crate::platform;
 pub use crate::platform::BinError;
 use crate::recognise::clean_name;
+use crate::recording_name;
 
 /// The Recycle Bin. [`SystemBin`] is the computer's; tests use
 /// [`testing::FakeBin`].
@@ -145,10 +146,13 @@ pub fn rename(index: &mut Index, file: &Path, title: &str) -> Result<PathBuf, Re
     Ok(target)
 }
 
-/// A file name as the app reads it: `<title>[ <date>][ (n)][ (edited)].<ext>`.
+/// A file name as the app reads it:
+/// `<title>[ <date>[ match <id>]][ (n)][ (edited)].<ext>`, see
+/// `recording_name`.
 struct Name<'a> {
     title: &'a str,
-    /// The date the app put in the name, with the space before it.
+    /// The date the app put in the name and the match id after it, with
+    /// the space before them.
     date: &'a str,
     /// " (edited)" or nothing.
     edited: &'a str,
@@ -159,7 +163,7 @@ struct Name<'a> {
 impl<'a> Name<'a> {
     fn of(name: &'a str) -> Self {
         static DATED: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"^(.+?)( \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2})(?: \(\d+\))?( \(edited\))?$")
+            Regex::new(r"^(.+?)( \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?: match \S+?)?)(?: \(\d+\))?( \(edited\))?$")
                 .unwrap()
         });
         let (stem, extension) = match name.rfind('.') {
@@ -167,7 +171,11 @@ impl<'a> Name<'a> {
             _ => (name, ""),
         };
         let part = |dated: &regex::Captures<'a>, group| dated.get(group).map_or("", |m| m.as_str());
-        match DATED.captures(stem) {
+        // Only a name `recording_name` reads as dated is taken apart, so
+        // that the title here is the title a card shows.
+        let recording = stem.strip_suffix(" (edited)").unwrap_or(stem);
+        let dated = recording_name::read(recording).is_some_and(|name| name.started.is_some());
+        match DATED.captures(stem).filter(|_| dated) {
             Some(dated) => Self {
                 title: part(&dated, 1),
                 date: part(&dated, 2),
@@ -394,6 +402,18 @@ mod tests {
             "the cut 2026-12-10 21-03-11 (edited).mp4"
         );
         assert_eq!(f.rename(&other, "scrim"), "scrim.mkv");
+        // A match's recording keeps its match id.
+        let of_match = f.put("Deadlock/Deadlock 2026-12-10 22-00-00 match 81038409.mp4");
+        assert_eq!(
+            f.rename(&of_match, "comeback"),
+            "comeback 2026-12-10 22-00-00 match 81038409.mp4"
+        );
+        // A date that is no date is part of the title, as on the card.
+        let odd = f.put("Deadlock/x 2026-99-99 21-03-11.mp4");
+        assert_eq!(f.rename(&odd, "y"), "y.mp4");
+        for file in ["comeback 2026-12-10 22-00-00 match 81038409.mp4", "y.mp4"] {
+            fs::remove_file(f.root().join("Deadlock").join(file)).unwrap();
+        }
         let titles: Vec<String> = f.items().into_iter().map(|item| item.title).collect();
         assert_eq!(titles.len(), 3);
         for title in ["the pentakill", "the cut", "scrim"] {

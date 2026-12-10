@@ -13,7 +13,7 @@ One game of Deadlock, from its lobby being created to its lobby being destroyed,
 _Avoid_: Game, round, session
 
 **Match id**:
-The number Deadlock gives a match. A recording is named after it.
+The number Deadlock gives a match. It is in the name of the match's recording, after the word "match". Today's app names the recording with the match id alone, and such a file is still read as a Deadlock match recording.
 
 **Console log**:
 The text file Deadlock writes when launched with `-condebug`. It is the only source of match events.
@@ -44,8 +44,12 @@ _Avoid_: State, mode
 ### Recording
 
 **Recording**:
-The video file the recorder writes for one match or one play session.
+The video file the recorder writes for one match or one play session. It is kept in its game's folder and named with the game, then the time the match or play session started, then for a match the word "match" and the match id, as in `Deadlock 2026-12-10 21-03-11 match 81038409.mp4`.
 _Avoid_: Capture, video
+
+**Game's folder**:
+The folder inside the recordings folder that holds one game's recordings, named after the game.
+_Avoid_: Game subfolder, game directory
 
 **Recorder**:
 What captures the game and writes the recording. Today it is ShadowPlay, driven through the overlay. The rewrite replaces it with the built-in recorder.
@@ -89,6 +93,41 @@ The sentence that says why the screen is recorded in place of the chosen apps. I
 What the game capture does to get into a game. It is tried a set number of times for each run of a game and then given up.
 _Avoid_: Hook (as a verb), inject
 
+**Sound row**:
+One thing the built-in recorder records sound from: the microphone, the game, voice chat, other sounds, or an app or a recording device the player added. Each has a name, a level and a mute.
+_Avoid_: Audio source, channel, input
+
+**Sound track**:
+One of the separate sounds inside a recording. Track 1 is the full mix; the first five sound rows each have a track of their own as well, named after the row.
+_Avoid_: Audio stream, channel
+
+**Full mix**:
+Every sound row together, as a recording's track 1. It is what a player hears when it plays one track.
+_Avoid_: Master, main track
+
+**All-PC sound**:
+Everything the PC plays, captured in one piece. It stands in as the full mix while an app's sound cannot be captured by itself, and never while a sound row of PC sound is muted.
+_Avoid_: Desktop audio, system sound
+
+**Quality level**:
+One of Light, Balanced, High, Ultra and Custom: a quality value the encoder aims for and a top bitrate it never goes over.
+_Avoid_: Preset, profile
+
+**Top bitrate**:
+The most bits a second a recording may use. A level's top bitrate is scaled by the picture's size, the frame rate and the codec.
+_Avoid_: Max bitrate, cap
+
+**Encoder**:
+The part of the built-in recorder that turns pictures into video: one on a graphics card (NVIDIA's, AMD's, Intel's) or the processor's. Encoders are tried in that order. It is not a word for the recorder.
+_Avoid_: Codec (that is H.264, HEVC or AV1, the kind of video an encoder writes)
+
+**Attempt**:
+One way to make a recording: an encoder with a picture size, a frame rate, a quality value and a top bitrate. A start lists its attempts in order and uses the first that starts.
+
+**Left out**:
+Said of an encoder that failed and is not tried for a while: 30 minutes, doubling to a day, and a week once it failed in two runs of the app.
+_Avoid_: Blacklisted, disabled, banned
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer
@@ -127,21 +166,21 @@ The time after a recordable map loads during which a start that has not worked i
 How long recording continues after a match ends, to capture the post-match screen.
 
 **Recordings folder**:
-The folder recordings are saved to, and the folder the retention rule applies to. With ShadowPlay it must be the folder ShadowPlay is set to save in.
+The folder that holds one folder per game, each with that game's recordings. It is the library's root, and the retention rule applies to the recordings in every game's folder. In today's app it is instead the one folder ShadowPlay is set to save a game's recordings in; the new app moves such a setting up to that folder's parent the first time it runs.
 
 **Retention rule**:
 How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
 _Avoid_: Mode, policy
 
 **Size cap**:
-The retention rule that deletes the oldest recordings once the recordings folder grows past a chosen total size.
+The retention rule that deletes the oldest recordings once the recordings in the recordings folder, across every game's folder, grow past a chosen total size.
 _Avoid_: Quota, limit
 
 **Fill the disk**:
 The retention rule that lets recordings use the whole disk holding the recordings folder, except the free-space reserve.
 
 **Free-space reserve**:
-The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it.
+The free space kept on the recordings folder's disk so the next recording fits. Under fill the disk, the oldest recordings are deleted to keep it. Unless the user sets it, it follows the largest recording of any game.
 _Avoid_: Headroom, buffer
 
 ### Recovery
@@ -209,8 +248,24 @@ _Avoid_: Audio stream, channel
 The time of the sound being heard right now. It decides which picture is on screen: the picture follows the sound, never the other way round.
 _Avoid_: Audio clock, master clock
 
+**Player**:
+The view that plays one video over the whole window, opened from a card of the library and closed back to it.
+_Avoid_: Viewer, lightbox, player page
+
+**Floating bar**:
+The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+_Avoid_: Toolbar, control strip
+
+**Speed**:
+How many times as fast as it was recorded a video plays. 1 is as recorded.
+_Avoid_: Rate, tempo
+
+**Loudness**:
+The player's volume and mute together, remembered between videos and between runs.
+_Avoid_: Volume settings, audio level
+
 **Readout**:
-The player's own figures, off unless switched on: pictures shown, pictures dropped, processor and memory use.
+The player's own figures, off unless switched on with the I key: pictures shown, pictures dropped, processor and memory use.
 _Avoid_: Stats, debug overlay, HUD
 
 ### Posting

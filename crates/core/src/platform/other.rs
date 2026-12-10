@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use super::{BinError, DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
+use crate::sound::SoundDevice;
 
 pub fn is_process_running(_name: &str) -> bool {
     false
@@ -109,6 +110,18 @@ pub fn shadowplay_instant_replay_is_on() -> bool {
     false
 }
 
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    None
+}
+
+pub fn graphics_drivers() -> String {
+    String::new()
+}
+
+pub fn pc_started() -> u64 {
+    0
+}
+
 pub fn hide_console(_process: &mut std::process::Command) {}
 
 pub fn login_command(_name: &str) -> io::Result<Option<String>> {
@@ -124,6 +137,18 @@ fn not_windows() -> io::Error {
         io::ErrorKind::Unsupported,
         "starting at login is only available on Windows",
     )
+}
+
+pub fn microphones() -> Vec<SoundDevice> {
+    Vec::new()
+}
+
+pub fn apps_playing_sound() -> Vec<String> {
+    Vec::new()
+}
+
+pub fn apps_with_a_window() -> Vec<String> {
+    Vec::new()
 }
 
 pub fn local_now() -> super::LocalTime {

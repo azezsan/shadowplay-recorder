@@ -39,7 +39,7 @@ pub enum AppEvent {
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
-    /// Play this video file on the player page.
+    /// Play this video file in the player.
     PlayVideo(std::path::PathBuf),
     /// The engine followed games the settings do not list yet.
     GamesSeen(Vec<recorder_core::game::GameIdentity>),
@@ -164,7 +164,7 @@ fn handle(event: AppEvent, cx: &mut App) {
             }
         },
         AppEvent::PlayVideo(video) => {
-            crate::pages::player::play(video, cx);
+            crate::player::play(crate::player::Video::at(video), cx);
             show_window(cx);
         }
         AppEvent::GamesSeen(games) => {
@@ -271,7 +271,7 @@ pub(crate) mod tests {
     use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{self, MATCH_ID, NO_MATCH, NOTICE, PHASE};
     use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
-    use crate::pages::{games, library, player, settings};
+    use crate::pages::{games, library, settings};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -724,12 +724,11 @@ pub(crate) mod tests {
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 7] = [
+        let pages: [(&str, &str); 6] = [
             (status::PAGE, PHASE),
             (setup::PAGE, SUMMARY),
             (activity::PAGE, NO_ACTIVITY),
             (settings::PAGE, settings::SAVE),
-            (player::PAGE, player::PROMPT),
             (games::PAGE, games::NO_GAMES),
             (library::PAGE, library::MESSAGE),
         ];
@@ -755,11 +754,7 @@ pub(crate) mod tests {
         let (width, height) = window::LEAST_SIZE;
         cx.simulate_window_resize(window, size(px(width), px(height)));
 
-        // The last pages in the sidebar are the ones a narrow window hid.
-        open_page(player::PAGE, cx);
-
-        assert_eq!(shown(player::PROMPT, cx), "Choose a video to play");
-
+        // The last page in the sidebar is the one a narrow window hid.
         open_page(games::PAGE, cx);
 
         assert_eq!(shown(games::NO_GAMES, cx), games::NO_GAMES_YET);
