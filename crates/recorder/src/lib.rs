@@ -37,6 +37,12 @@ pub trait Engine {
     fn start(&mut self, file: &Path, video: VideoSettings) -> Result<Started, String>;
     /// Stops the recording and returns once its file is complete.
     fn stop(&mut self) -> Result<(), String>;
+    /// The engine's names for the video encoders it found, in the order a
+    /// recording tries them.
+    fn encoders(&mut self) -> Vec<String>;
+    /// How many encoded pictures went into the file of the recording in
+    /// progress. `None` when the engine cannot tell.
+    fn frames(&mut self) -> Option<u64>;
 }
 
 /// How a recording began.
@@ -70,6 +76,7 @@ pub fn serve<E: Engine>(
     say(Event::Ready {
         engine: engine.kind(),
         version: engine.version(),
+        encoders: engine.encoders(),
     });
 
     let mut recording: Option<PathBuf> = None;
@@ -104,6 +111,12 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::StopFailed { reason },
                 },
             }),
+            Command::Progress => say(Event::Progress {
+                frames: match recording {
+                    Some(_) => engine.frames(),
+                    None => Some(0),
+                },
+            }),
             Command::Shutdown => break,
         }
     }
@@ -126,6 +139,8 @@ mod tests {
     struct FakeEngine {
         asked: Rc<RefCell<Vec<String>>>,
         fails_to_start: bool,
+        /// What it says of the recording's frames, one answer a question.
+        frames: Vec<Option<u64>>,
     }
 
     impl Engine for FakeEngine {
@@ -155,6 +170,14 @@ mod tests {
             self.asked.borrow_mut().push("stop".into());
             Ok(())
         }
+
+        fn encoders(&mut self) -> Vec<String> {
+            vec!["obs_nvenc_h264_tex".into(), "obs_x264".into()]
+        }
+
+        fn frames(&mut self) -> Option<u64> {
+            self.frames.remove(0)
+        }
     }
 
     fn start(file: &str) -> Command {
@@ -180,6 +203,7 @@ mod tests {
         Event::Ready {
             engine: EngineKind::Obs,
             version: "32.1.0".into(),
+            encoders: vec!["obs_nvenc_h264_tex".into(), "obs_x264".into()],
         }
     }
 
@@ -205,6 +229,37 @@ mod tests {
             ]
         );
         assert_eq!(*asked.borrow(), ["start a.mp4 at 60", "stop"]);
+    }
+
+    #[test]
+    fn progress_is_the_engine_s_frames_while_recording_and_none_otherwise() {
+        let engine = FakeEngine {
+            frames: vec![Some(0), Some(61), None],
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[
+                ask.clone(),
+                start("a.mp4"),
+                ask.clone(),
+                ask.clone(),
+                ask.clone(),
+                Command::Stop,
+                ask,
+            ],
+        );
+
+        let frames: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Progress { frames } => Some(*frames),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames, [Some(0), Some(0), Some(61), None, Some(0)]);
     }
 
     #[test]

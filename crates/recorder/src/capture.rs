@@ -19,7 +19,7 @@ use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
 use libobs_wrapper::data::audio::{AudioEncoderSlot, AudioMixIndex, ObsAudioInfo};
 use libobs_wrapper::data::object::ObsObjectTrait;
-use libobs_wrapper::data::output::{ObsOutputRef, ObsOutputTrait};
+use libobs_wrapper::data::output::{ObsOutputRef, ObsOutputStatisticsExt, ObsOutputTrait};
 use libobs_wrapper::data::video::ObsVideoInfoBuilder;
 use libobs_wrapper::data::{ObsData, ObsDataSetters};
 use libobs_wrapper::encoders::video::ObsVideoEncoder;
@@ -270,6 +270,27 @@ impl Engine for Obs {
             .output
             .stop_with_timeout(STOP_WITHIN)
             .map_err(explain("the recording did not stop cleanly"))
+    }
+
+    fn encoders(&mut self) -> Vec<String> {
+        let capabilities = match self.context.capabilities() {
+            Ok(capabilities) => capabilities,
+            Err(e) => {
+                log::warn!("could not list the encoders: {e}");
+                return Vec::new();
+            }
+        };
+        let found = capabilities.select_video_encoder().codec("h264").matches();
+        encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect())
+    }
+
+    fn frames(&mut self) -> Option<u64> {
+        let output = &self.pipelines[self.recording?].output;
+        output
+            .status_snapshot()
+            .inspect_err(|e| log::warn!("could not read the recording's progress: {e}"))
+            .ok()
+            .map(|status| status.total_output_frames)
     }
 }
 

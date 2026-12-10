@@ -20,6 +20,9 @@ pub enum Command {
     /// Stop the recording and finish its file. Answered by
     /// [`Event::Stopped`] or [`Event::StopFailed`].
     Stop,
+    /// Say how far the recording has got. Answered by [`Event::Progress`],
+    /// recording or not, so it also shows the process still answers.
+    Progress,
     /// Stop whatever records, then exit.
     Shutdown,
 }
@@ -32,6 +35,11 @@ pub enum Event {
     Ready {
         engine: EngineKind,
         version: String,
+        /// The engine's names for the video encoders it found on this PC,
+        /// in the order a recording tries them. Empty when it found none,
+        /// and then nothing can be recorded.
+        #[serde(default)]
+        encoders: Vec<String>,
     },
     /// The engine could not start. The process exits after sending this.
     EngineFailed {
@@ -54,6 +62,12 @@ pub enum Event {
     },
     StopFailed {
         reason: String,
+    },
+    /// How far the recording has got. `frames` is how many encoded pictures
+    /// went into the file so far: `Some(0)` while nothing records, `None`
+    /// when the engine cannot tell.
+    Progress {
+        frames: Option<u64>,
     },
 }
 
@@ -128,6 +142,30 @@ mod tests {
         };
 
         assert_eq!(decode::<Event>(&encode(&started)), Some(started));
+    }
+
+    #[test]
+    fn a_ready_from_before_encoders_were_listed_names_none() {
+        let ready =
+            decode::<Event>("{\"event\":\"ready\",\"engine\":\"obs\",\"version\":\"32.1.0\"}");
+
+        assert_eq!(
+            ready,
+            Some(Event::Ready {
+                engine: EngineKind::Obs,
+                version: "32.1.0".into(),
+                encoders: Vec::new(),
+            })
+        );
+    }
+
+    #[test]
+    fn progress_is_asked_for_and_answered_in_frames() {
+        assert_eq!(encode(&Command::Progress), "{\"command\":\"progress\"}\n");
+        assert_eq!(
+            encode(&Event::Progress { frames: Some(120) }),
+            "{\"event\":\"progress\",\"frames\":120}\n"
+        );
     }
 
     #[test]

@@ -87,16 +87,16 @@ ShadowPlay's own start or stop instruction, sent through the overlay. Never a si
 _Avoid_: Hotkey, keypress
 
 **Confirmed recording**:
-A recording proven to have started because its file appeared in the recordings folder. The overlay's reply is not proof.
+A recording proven to have started. With ShadowPlay the proof is its file appearing in the recordings folder; with the built-in recorder it is encoded pictures going into the file. Neither the overlay's reply nor the engine's is proof.
 
 **Start window**:
-The time after a recordable map loads during which the start command is re-sent until the recording is confirmed.
+The time after a recordable map loads during which a start that has not worked is tried again: ShadowPlay's start command is re-sent, and the built-in recorder starts over with a fresh recorder process.
 
 **Stop delay**:
 How long recording continues after a match ends, to capture the post-match screen.
 
 **Recordings folder**:
-The folder ShadowPlay saves recordings to, and the folder the retention rule applies to.
+The folder recordings are saved to, and the folder the retention rule applies to. With ShadowPlay it must be the folder ShadowPlay is set to save in.
 
 **Retention rule**:
 How the app decides when to delete the oldest recordings: either the size cap or fill the disk.

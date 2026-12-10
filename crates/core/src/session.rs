@@ -10,6 +10,8 @@
 //! - Recording starts only when a recordable map loads inside a match.
 //! - The recorder is asked whether the recording has started on every tick
 //!   until it has, or the recorder gives up.
+//! - A recording that ends by itself during a match is saved under the
+//!   match id and a new one is started, a few times a match at most.
 //! - The stop is delayed after the match ends to capture the post-match
 //!   screen.
 //! - The finished file is named after the match id, whatever the recorder.
@@ -25,6 +27,10 @@ use crate::recorder::{Recorder, StartState, name_recording};
 
 /// Consecutive missed process polls before the game counts as closed.
 const MISSES_BEFORE_EXIT: u32 = 2;
+/// How many times in one match a recording that ended by itself is started
+/// again. Each one leaves a file, so a recorder that keeps failing cannot
+/// fill the folder with pieces.
+const RESTARTS_A_MATCH: u32 = 2;
 
 /// The game's window, as far as the session cares.
 pub trait GameWindow {
@@ -83,6 +89,9 @@ struct Match {
     started: SystemTime,
     /// A recordable map loaded, so a recording was asked for.
     entered: bool,
+    /// How many times its recording was started again after ending by
+    /// itself.
+    restarts: u32,
 }
 
 pub struct Session<R: Recorder, W: GameWindow> {
@@ -203,6 +212,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                     id: match_id,
                     started: wall,
                     entered: false,
+                    restarts: 0,
                 });
                 // A match was just found while the player is likely in
                 // another window.
@@ -242,16 +252,40 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         if self.stop.as_ref().is_some_and(|s| now >= s.at) {
             self.flush_stop();
         }
-        if !self.starting {
-            return;
-        }
-        match self.recorder.start_state(now) {
-            StartState::Starting => {}
-            StartState::Started => {
-                self.recording = true;
-                self.starting = false;
+        if self.starting {
+            match self.recorder.start_state(now) {
+                StartState::Starting => {}
+                StartState::Started => {
+                    self.recording = true;
+                    self.starting = false;
+                }
+                StartState::Failed => self.starting = false,
             }
-            StartState::Failed => self.starting = false,
+        } else if self.recording && self.recorder.start_state(now) == StartState::Failed {
+            self.recording_ended(now);
+        }
+    }
+
+    /// The recording ended by itself: saves what there is of it and, while
+    /// the match goes on, starts a new one.
+    fn recording_ended(&mut self, now: Duration) {
+        // Ended inside the stop delay: the match is over, so this is all.
+        if self.stop.is_some() {
+            return self.flush_stop();
+        }
+        let Some(current) = &mut self.current else {
+            self.recording = false;
+            return;
+        };
+        let (id, since) = (current.id.clone(), current.started);
+        let again = current.restarts < RESTARTS_A_MATCH;
+        current.restarts += 1;
+        self.stop_and_name(&id);
+        if again {
+            log::info!("starting a new recording of match {id}");
+            self.begin_start(since, now);
+        } else {
+            log::warn!("the recording of match {id} ended by itself again; it is not restarted");
         }
     }
 
@@ -513,6 +547,64 @@ mod tests {
         assert_eq!(s.phase(), Phase::GameRunning);
         assert_eq!(calls(&s), [Call::Start, Call::Stop]);
         assert!(dir.path().join("12.mp4").exists());
+    }
+
+    #[test]
+    fn a_recording_that_ends_by_itself_is_saved_and_a_new_one_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path(), config());
+        record(&mut s, "44");
+
+        s.recorder_mut().end_recording();
+        s.tick(secs(200.0));
+
+        assert!(dir.path().join("44.mp4").exists(), "what was recorded");
+        assert_eq!(calls(&s), [Call::Start, Call::Stop, Call::Start]);
+        assert_eq!(s.phase(), Phase::Starting);
+        s.tick(secs(201.0));
+        s.tick(secs(202.0));
+        assert_eq!(s.phase(), Phase::Recording);
+
+        s.on_event(GameEvent::MatchEnded, secs(300.0), SystemTime::now());
+        assert!(dir.path().join("44 (2).mp4").exists(), "the rest of it");
+        assert!(dir.path().join("44.mp4").exists());
+    }
+
+    #[test]
+    fn a_recording_that_keeps_ending_is_not_restarted_for_ever() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path(), config());
+        record(&mut s, "45");
+
+        for round in 0..5 {
+            s.recorder_mut().end_recording();
+            for tick in 0..3 {
+                s.tick(secs(200.0 + f64::from(round * 10 + tick)));
+            }
+        }
+
+        assert_eq!(s.phase(), Phase::InMatch);
+        assert_eq!(s.recorder().stops(), 3, "the first and two restarts");
+        assert_eq!(calls(&s).len(), 6);
+    }
+
+    #[test]
+    fn a_recording_that_ends_inside_the_stop_delay_is_just_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = SessionConfig {
+            stop_delay: Duration::from_secs(10),
+            ..config()
+        };
+        let mut s = session(dir.path(), config);
+        record(&mut s, "46");
+        s.on_event(GameEvent::MatchEnded, secs(102.0), SystemTime::now());
+
+        s.recorder_mut().end_recording();
+        s.tick(secs(103.0));
+
+        assert!(dir.path().join("46.mp4").exists());
+        assert_eq!(calls(&s), [Call::Start, Call::Stop]);
+        assert_eq!(s.phase(), Phase::GameRunning);
     }
 
     #[test]

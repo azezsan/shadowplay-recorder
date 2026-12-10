@@ -251,7 +251,12 @@ export type TestRecordingError =
  */
 { kind: "noRecordingAppeared"; folder: string } | 
 /**  A recording started but the stop failed, so it may still be running. */
-{ kind: "stopFailed"; recording: string; detail: string };
+{ kind: "stopFailed"; recording: string; detail: string } | 
+/**
+ *  The built-in recorder could not make the recording. `detail` is a
+ *  sentence saying why.
+ */
+{ kind: "recorderFailed"; detail: string };
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
