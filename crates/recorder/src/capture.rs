@@ -276,7 +276,10 @@ impl Obs {
         if encoded != self.encoded {
             self.context.reset_video(video_info(encoded))?;
             self.encoded = encoded;
-            log::info!("recording at {width}×{height}, {} frames a second", encoded.2);
+            log::info!(
+                "recording at {width}×{height}, {} frames a second",
+                encoded.2
+            );
         }
         let index = self.pipeline(kind, capabilities)?;
         self.start_with(index, file, attempt)?;

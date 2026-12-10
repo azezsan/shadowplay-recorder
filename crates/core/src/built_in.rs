@@ -1435,11 +1435,10 @@ mod tests {
                             }
                         }
                         for encoder in failed {
-                            wire.notices
-                                .push_back(Notice::Event(Event::EncoderFailed {
-                                    encoder: encoder.clone(),
-                                    reason: "no session".into(),
-                                }));
+                            wire.notices.push_back(Notice::Event(Event::EncoderFailed {
+                                encoder: encoder.clone(),
+                                reason: "no session".into(),
+                            }));
                         }
                         match started {
                             Some(encoder) => {
@@ -2761,7 +2760,11 @@ mod tests {
         f.record();
 
         assert_eq!(f.plans()[0][0], (NVENC.to_string(), 2));
-        assert!(fs::read_to_string(&memory).unwrap().contains("32.0.15.6094"));
+        assert!(
+            fs::read_to_string(&memory)
+                .unwrap()
+                .contains("32.0.15.6094")
+        );
     }
 
     #[test]

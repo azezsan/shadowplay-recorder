@@ -15,9 +15,7 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div, px};
-use recorder_core::quality::{
-    Codec, FRAME_RATES, Level, Quality, Resolution, Screen, above_refresh_rate,
-};
+use recorder_core::quality::{Codec, FRAME_RATES, Level, Resolution, Screen, above_refresh_rate};
 use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, Settings};
 
 use crate::settings::{SaveError, SettingsStore};
@@ -238,8 +236,7 @@ impl Render for QualityPage {
                 RadioGroup::horizontal("quality-level")
                     .selected_index(Level::ALL.iter().position(|level| *level == self.level))
                     .children(
-                        Level::ALL
-                            .map(|level| Radio::new(level_id(level)).label(level.name())),
+                        Level::ALL.map(|level| Radio::new(level_id(level)).label(level.name())),
                     )
                     .on_change(cx.listener(|this, chosen: &usize, _, cx| {
                         this.level = Level::ALL[*chosen];
@@ -295,8 +292,7 @@ impl Render for QualityPage {
                 RadioGroup::horizontal("quality-codec")
                     .selected_index(Codec::ALL.iter().position(|codec| *codec == self.codec))
                     .children(
-                        Codec::ALL
-                            .map(|codec| Radio::new(codec_id(codec)).label(codec.name())),
+                        Codec::ALL.map(|codec| Radio::new(codec_id(codec)).label(codec.name())),
                     )
                     .on_change(cx.listener(|this, chosen: &usize, _, cx| {
                         this.codec = Codec::ALL[*chosen];
@@ -437,6 +433,7 @@ mod tests {
     use super::*;
     use crate::engine::EngineRequest;
     use crate::settings::testing::FakeStartWithWindows;
+    use recorder_core::quality::Quality;
 
     const QHD_165: fn() -> Option<Screen> = || {
         Some(Screen {

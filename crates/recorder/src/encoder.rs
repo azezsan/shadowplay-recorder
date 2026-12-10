@@ -39,8 +39,8 @@ pub enum Value {
 pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
     let on = card(&attempt.encoder);
     // NVIDIA's and AMD's AV1 encoders count quality as the levels do.
-    let counts_as_av1 = codec(&attempt.encoder) == Codec::Av1
-        && matches!(on, Some(Card::Nvidia | Card::Amd));
+    let counts_as_av1 =
+        codec(&attempt.encoder) == Codec::Av1 && matches!(on, Some(Card::Nvidia | Card::Amd));
     let quality = match counts_as_av1 {
         true => u32::from(attempt.quality),
         // Rounded to the nearest, and never 0, which means "automatic".
@@ -309,10 +309,7 @@ mod tests {
     #[test]
     fn amd_s_look_ahead_is_off() {
         let settings = settings(&attempt("h265_texture_amf", 2));
-        assert_eq!(
-            setting(&settings, "pre_analysis"),
-            Some(Value::Flag(false))
-        );
+        assert_eq!(setting(&settings, "pre_analysis"), Some(Value::Flag(false)));
     }
 
     #[test]

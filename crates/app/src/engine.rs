@@ -59,7 +59,15 @@ pub fn spawn(
     let (requests, received) = mpsc::channel();
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || run(settings, told_file.as_deref(), encoder_memory, &events, &received))
+        .spawn(move || {
+            run(
+                settings,
+                told_file.as_deref(),
+                encoder_memory,
+                &events,
+                &received,
+            )
+        })
         .expect("failed to start the engine thread");
     requests
 }

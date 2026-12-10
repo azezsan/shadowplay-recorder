@@ -705,7 +705,13 @@ mod tests {
                 ),
             ]
         );
-        for (quality, top) in [("46", "40"), ("", "40"), ("22", "4"), ("22", "fast"), ("2.5", "40")] {
+        for (quality, top) in [
+            ("46", "40"),
+            ("", "40"),
+            ("22", "4"),
+            ("22", "fast"),
+            ("2.5", "40"),
+        ] {
             assert_eq!(
                 refusals(&custom(quality, top, Level::Custom)).len(),
                 1,
@@ -738,7 +744,11 @@ mod tests {
         fs::write(&path, r#"{"maxSizeGb": 20}"#).unwrap();
         assert_eq!(Settings::load(&path).quality, Quality::default());
 
-        fs::write(&path, r#"{"quality": {"codec": "hevc", "framesPerSecond": 61}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"quality": {"codec": "hevc", "framesPerSecond": 61}}"#,
+        )
+        .unwrap();
         let quality = Settings::load(&path).quality;
         assert_eq!(quality.codec, Codec::Hevc);
         assert_eq!(quality.frames_per_second, 60);

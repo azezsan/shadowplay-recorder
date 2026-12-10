@@ -462,7 +462,7 @@ mod tests {
         );
         assert_eq!(
             asked.borrow()[..3],
-            ["start a.mp4 at 60", "stop", "rebuild"]
+            ["start a.mp4 in 0 ways", "stop", "rebuild"]
         );
     }
 

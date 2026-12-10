@@ -263,9 +263,7 @@ impl LeftOut {
         });
         run.failures += 1;
         let doublings = (run.failures - 1).min(16);
-        let wait = FIRST_WAIT
-            .saturating_mul(1 << doublings)
-            .min(LONGEST_WAIT);
+        let wait = FIRST_WAIT.saturating_mul(1 << doublings).min(LONGEST_WAIT);
         run.until = now + wait;
         let trouble = self
             .remembered
@@ -504,12 +502,9 @@ mod tests {
             frames_per_second: 60,
             ..Quality::default()
         };
-        let attempts = plan(
-            &quality,
-            QHD,
-            &ids(&[NVIDIA[1], NVIDIA[0], X264]),
-            |_| false,
-        );
+        let attempts = plan(&quality, QHD, &ids(&[NVIDIA[1], NVIDIA[0], X264]), |_| {
+            false
+        });
         // HEVC at 1440p60, then H.264 at 1440p60, then H.264 at 1080p30 on
         // the processor: 40 Mbps × 1.15, × 1.5, and × 0.5625^0.75 ×
         // 0.5^0.75 × 1.5.
@@ -640,10 +635,7 @@ mod tests {
         let mut first = fresh();
         first.failed(NVIDIA[0], Duration::ZERO, WALL);
         // Failing twice in one run is still one run.
-        assert_eq!(
-            first.failed(NVIDIA[0], HOUR, WALL),
-            LeftOutFor::Run(HOUR)
-        );
+        assert_eq!(first.failed(NVIDIA[0], HOUR, WALL), LeftOutFor::Run(HOUR));
 
         let mut second = next_run(&first, &PC(), 60);
         assert_eq!(
