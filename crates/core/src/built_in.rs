@@ -174,7 +174,10 @@ enum Process {
 enum Recording {
     Idle,
     /// Asked for by the session; tried until `deadline`.
-    Starting { deadline: Duration, attempt: Attempt },
+    Starting {
+        deadline: Duration,
+        attempt: Attempt,
+    },
     /// Encoded pictures are going into `file`.
     Running {
         file: PathBuf,
@@ -447,11 +450,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 frames: seen,
                 last_picture_at,
                 ..
-            } => {
-                if frames.is_none_or(|frames| frames > *seen) {
-                    *seen = frames.unwrap_or(*seen);
-                    *last_picture_at = now;
-                }
+            } if frames.is_none_or(|frames| frames > *seen) => {
+                *seen = frames.unwrap_or(*seen);
+                *last_picture_at = now;
             }
             _ => {}
         }

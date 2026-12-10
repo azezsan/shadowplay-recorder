@@ -146,7 +146,8 @@ mod tests {
 
     #[test]
     fn a_ready_from_before_encoders_were_listed_names_none() {
-        let ready = decode::<Event>("{\"event\":\"ready\",\"engine\":\"obs\",\"version\":\"32.1.0\"}");
+        let ready =
+            decode::<Event>("{\"event\":\"ready\",\"engine\":\"obs\",\"version\":\"32.1.0\"}");
 
         assert_eq!(
             ready,

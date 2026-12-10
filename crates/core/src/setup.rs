@@ -195,8 +195,7 @@ fn explain_recorder(readiness: &Readiness) -> Check {
         Readiness::StandIn => Check::missing(
             id,
             "The recorder cannot record on this system".into(),
-            "This is the stand-in recorder, which records nothing. Recording needs Windows."
-                .into(),
+            "This is the stand-in recorder, which records nothing. Recording needs Windows.".into(),
         ),
         Readiness::Failed(why) => Check::missing(
             id,
@@ -425,7 +424,14 @@ mod tests {
             assert!(check.steps.is_empty());
         }
 
-        let checks = checklist_from(&Settings::default(), &DEADLOCK, &[], &Readiness::Ready, None, None);
+        let checks = checklist_from(
+            &Settings::default(),
+            &DEADLOCK,
+            &[],
+            &Readiness::Ready,
+            None,
+            None,
+        );
 
         assert!(checks.iter().all(|check| !check.ready), "{checks:?}");
     }
@@ -435,7 +441,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = Settings::default();
         let console_log = |steam: &Path| {
-            let checks = checklist_from(&settings, &DEADLOCK, &[], &Readiness::Ready, Some(steam), None);
+            let checks = checklist_from(
+                &settings,
+                &DEADLOCK,
+                &[],
+                &Readiness::Ready,
+                Some(steam),
+                None,
+            );
             find(&checks, CONSOLE_LOG_CHECK).clone()
         };
 

@@ -273,13 +273,14 @@ impl Engine for Obs {
     }
 
     fn encoders(&mut self) -> Vec<String> {
-        let found = match self.context.capabilities() {
-            Ok(capabilities) => capabilities.select_video_encoder().codec("h264").matches(),
+        let capabilities = match self.context.capabilities() {
+            Ok(capabilities) => capabilities,
             Err(e) => {
                 log::warn!("could not list the encoders: {e}");
                 return Vec::new();
             }
         };
+        let found = capabilities.select_video_encoder().codec("h264").matches();
         encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect())
     }
 
