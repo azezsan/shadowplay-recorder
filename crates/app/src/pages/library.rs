@@ -16,6 +16,10 @@
 //!
 //! Clicking a video's card plays it on the player page. A screenshot opens
 //! in the system's own viewer until the app has one.
+//!
+//! A match recording's card says which match it is of, and its right-click
+//! menu copies that match id. The search box narrows the cards as the user
+//! types, by title, game and match id (`library::Filter::finds`).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -28,8 +32,9 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
     ActiveTheme, Icon, Selectable, Sizable, StyledExt, VirtualListScrollHandle, h_flex, v_flex,
@@ -37,13 +42,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, ObjectFit, Pixels, RenderImage, Size,
-    Subscription, Window, div, img, px, size,
+    AnyElement, App, ClipboardItem, Context, ElementId, Entity, ObjectFit, Pixels, RenderImage,
+    Size, Subscription, Window, div, img, px, size,
 };
 use jiff::tz::TimeZone;
 use recorder_core::library::{
-    self, Heading, Item, Listing, Row, Show, THUMBNAILS_HELD, Watcher, length_text, size_text,
-    when_text,
+    self, Heading, Item, Listing, Row, Show, THUMBNAILS_HELD, Watcher, length_text, match_text,
+    size_text, when_text,
 };
 
 use crate::library::{LibraryFiles, Made, thumbnail};
@@ -100,6 +105,19 @@ pub fn heading_id(row: usize) -> ElementId {
     ("library-heading", row).into()
 }
 
+// #44: the match id and the search.
+/// The search box.
+pub const SEARCH: &str = "library-search";
+/// The entry of a match recording's right-click menu that copies its match
+/// id.
+pub const MENU_COPY_MATCH_ID: &str = "Copy match id";
+/// A match recording's match, on its thumbnail.
+pub fn match_id(place: usize) -> ElementId {
+    ("library-match", place).into()
+}
+/// The search box's width, in pixels.
+const SEARCH_WIDTH: f32 = 220.;
+
 /// The space around the page's content and between two cards, in pixels.
 const PADDING: f32 = 24.;
 const GAP: f32 = 12.;
@@ -134,6 +152,9 @@ pub struct LibraryPage {
     /// Set by the watcher's thread when the folder changed and went quiet.
     folder_changed: Arc<AtomicBool>,
     _settings_changed: Subscription,
+    /// The search box (#44), made by the first draw, which has the window
+    /// a text field needs.
+    search: Option<(Entity<InputState>, Subscription)>,
 }
 
 /// The rows of the page for one width, and each row's size.
@@ -190,6 +211,7 @@ impl LibraryPage {
             watcher: None,
             folder_changed,
             _settings_changed,
+            search: None,
         };
         page.follow_settings(cx);
         page
@@ -212,6 +234,12 @@ impl LibraryPage {
         }
         self.folder = folder;
         self.listing = Listing::default();
+        // #44: the search box keeps its text, so the new listing keeps
+        // the search.
+        if let Some((search, _)) = &self.search {
+            let text = search.read(cx).value().to_string();
+            self.listing.search(&text);
+        }
         self.layout.current = false;
         self.unreadable = None;
         self.watcher = self.folder.as_ref().and_then(|folder| {
@@ -284,6 +312,25 @@ impl LibraryPage {
         self.listing.show_group(group);
         self.layout.current = false;
         cx.notify();
+    }
+
+    /// The search box, made on first use. Each change to its text narrows
+    /// the cards.
+    fn search_box(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((search, _)) = &self.search {
+            return search.clone();
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let typed = cx.subscribe(&search, |page, search, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = search.read(cx).value().to_string();
+                page.listing.search(&text);
+                page.layout.current = false;
+                cx.notify();
+            }
+        });
+        self.search = Some((search.clone(), typed));
+        search
     }
 
     /// Plays the video at `place`, or opens the screenshot there.
@@ -467,7 +514,24 @@ impl LibraryPage {
             when_text(item.modified, heading, zone),
             size_text(item.size)
         );
-        v_flex()
+        // #44: which match a match recording is of.
+        let of_match = item.match_id.as_deref().map(|id| {
+            div()
+                .absolute()
+                .bottom_1()
+                .left_1()
+                .px_1()
+                .rounded_sm()
+                .bg(gpui_kit::black().opacity(0.7))
+                .child(
+                    Label::new(match_text(id))
+                        .id(match_id(place))
+                        .text_xs()
+                        .text_color(gpui_kit::white()),
+                )
+        });
+        let copied = item.match_id.clone();
+        let card = v_flex()
             .id(card_id(place))
             .test_support()
             .w(px(width))
@@ -491,7 +555,8 @@ impl LibraryPage {
                             .test_support()
                     }))
                     .children(badge)
-                    .children(new),
+                    .children(new)
+                    .children(of_match),
             )
             .child(
                 Label::new(item.title.clone())
@@ -506,11 +571,25 @@ impl LibraryPage {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .truncate(),
-            )
+            );
+        // #44: a match recording's menu copies its match id.
+        match copied {
+            Some(id) => card
+                .context_menu(move |menu, _, _| {
+                    let id = id.clone();
+                    menu.item(
+                        PopupMenuItem::new(MENU_COPY_MATCH_ID).on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(id.clone()));
+                        }),
+                    )
+                })
+                .into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 
     /// The bar of All, Videos and Screenshots, and the menu of games.
-    fn filters(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn filters(&self, search: Entity<InputState>, cx: &Context<Self>) -> impl IntoElement + use<> {
         let counts = self.listing.counts();
         let shown = self.listing.filter().show;
         let kind = |id: &'static str, show: Show, label: String| {
@@ -571,6 +650,16 @@ impl LibraryPage {
             ))
             .child(div().flex_1())
             .child(games)
+            // #44
+            .child(
+                div().w(px(SEARCH_WIDTH)).child(
+                    Input::new(&search)
+                        .id(SEARCH)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small()),
+                ),
+            )
     }
 
     /// What to say in place of the cards, if anything. Nothing is said
@@ -603,6 +692,7 @@ impl Render for LibraryPage {
                 .text_color(cx.theme().muted_foreground)
         });
         let listed = self.listing.is_scanned() && !self.listing.items().is_empty();
+        let search = self.search_box(window, cx);
         let list = (!self.layout.rows.is_empty()).then(|| {
             let rows = v_virtual_list(
                 cx.entity(),
@@ -623,7 +713,7 @@ impl Render for LibraryPage {
             .size_full()
             .p(px(PADDING))
             .gap_2()
-            .children(listed.then(|| self.filters(cx)))
+            .children(listed.then(|| self.filters(search, cx)))
             .children(message)
             .children(list)
     }
@@ -1147,5 +1237,166 @@ mod tests {
             page.read_with(cx, |page, _| listed(page)),
             ["in the second"]
         );
+    }
+
+    // #44: the match id and the search.
+
+    const NEW_NAME: &str = "Deadlock/Deadlock 2026-12-08 19-03-00 match 81038409.mp4";
+    const OLD_NAME: &str = "Deadlock/81038410.mp4";
+
+    fn type_in_search(text: &str, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(SEARCH, cx);
+            window.press("secondary-a", cx);
+            window.press("backspace", cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    /// Opens the menu of the card at `place`. False if the card has none.
+    fn menu_has(place: usize, entry: &str, cx: &mut TestAppContext) -> bool {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(card_id(place), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find_by_label(entry).is_some()
+        })
+        .unwrap()
+    }
+
+    fn click_entry(entry: &str, cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            let middle = window.find_by_label(entry).bounds().center();
+            window.pointer_down(middle, MouseButton::Left, cx);
+            window.pointer_up(middle, MouseButton::Left, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn a_match_recording_s_card_shows_its_match_id(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put(NEW_NAME, HOUR);
+        f.put(OLD_NAME, 2 * HOUR);
+        f.put("Hades II/Hades II 2026-12-08 19-03-00.mp4", 3 * HOUR);
+        f.start(cx);
+
+        assert_eq!(titles(cx), ["Deadlock", "Deadlock", "Hades II"]);
+        assert_eq!(shown(match_id(0), cx), "Match 81038409");
+        assert_eq!(shown(match_id(1), cx), "Match 81038410");
+        assert!(!is_shown(match_id(2), cx));
+    }
+
+    #[gpui_kit::test]
+    fn typing_in_the_search_box_narrows_the_cards_by_title_game_and_match_id(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        f.put(NEW_NAME, HOUR);
+        f.put(OLD_NAME, 2 * HOUR);
+        f.put("Hades II/first run.mp4", 3 * HOUR);
+        f.put_screenshot("Hades II/shot.png", 4 * HOUR);
+        f.start(cx);
+        assert_eq!(titles(cx).len(), 4);
+
+        type_in_search("81038410", cx);
+
+        assert_eq!(titles(cx), ["Deadlock"]);
+        assert_eq!(shown(match_id(1), cx), "Match 81038410");
+        assert_eq!(label(SHOW_ALL, cx), "All (1)");
+
+        type_in_search("hades", cx);
+
+        assert_eq!(titles(cx), ["first run", "shot"]);
+
+        type_in_search("FIRST", cx);
+
+        assert_eq!(titles(cx), ["first run"]);
+
+        type_in_search("nothing like this", cx);
+
+        assert_eq!(titles(cx), [] as [&str; 0]);
+        assert_eq!(shown(MESSAGE, cx), "Nothing here matches what is shown.");
+
+        type_in_search("", cx);
+
+        assert_eq!(titles(cx).len(), 4);
+    }
+
+    #[gpui_kit::test]
+    fn the_search_narrows_as_each_letter_is_typed(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put("pentakill.mp4", HOUR);
+        f.put("pending.mp4", 2 * HOUR);
+        f.put("other.mp4", 3 * HOUR);
+        f.start(cx);
+        let window = cx.windows()[0];
+        let type_more = |text: &str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.click(SEARCH, cx);
+                window.input(text, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+
+        type_more("pen", cx);
+
+        assert_eq!(titles(cx), ["pentakill", "pending"]);
+
+        type_more("t", cx);
+
+        assert_eq!(titles(cx), ["pentakill"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_match_recording_s_menu_copies_its_match_id(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put(NEW_NAME, HOUR);
+        f.put("Hades II/first run.mp4", 2 * HOUR);
+        f.start(cx);
+        assert!(
+            !menu_has(1, MENU_COPY_MATCH_ID, cx),
+            "a video of no match offers to copy a match id"
+        );
+
+        assert!(menu_has(0, MENU_COPY_MATCH_ID, cx));
+        click_entry(MENU_COPY_MATCH_ID, cx);
+
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(copied.as_deref(), Some("81038409"));
+    }
+
+    #[gpui_kit::test]
+    fn playing_a_match_recording_shows_its_match_id_in_the_player(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video(NEW_NAME, HOUR);
+        f.put_video("Hades II/first run.mp4", 2 * HOUR);
+        f.start(cx);
+
+        click(card_id(0), cx);
+
+        until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+        assert_eq!(shown(player::MATCH, cx), "Match 81038409");
+
+        open_page(PAGE, cx);
+        click(card_id(1), cx);
+
+        until("showed the other video", cx, |cx| {
+            shown(player::FACTS, cx).ends_with("0:02") && !is_shown(player::MATCH, cx)
+        });
     }
 }

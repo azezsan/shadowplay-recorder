@@ -40,6 +40,8 @@ pub const POSITION: &str = "player-position";
 pub const READOUT_SWITCH: &str = "player-readout-switch";
 pub const READOUT: &str = "player-readout";
 pub const ERROR: &str = "player-error";
+/// The match a match recording is of (#44), above the picture.
+pub const MATCH: &str = "player-match";
 
 /// How often the readout measures processor and memory use.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
@@ -99,6 +101,8 @@ struct Video {
     picture: Option<Arc<RenderImage>>,
     /// Whether this play-through's summary was written to the activity.
     summarised: bool,
+    /// The match id in the file's name (#44).
+    match_id: Option<String>,
 }
 
 impl Video {
@@ -193,6 +197,7 @@ impl PlayerPage {
                     player,
                     picture: None,
                     summarised: false,
+                    match_id: recorder_core::library::match_id_in_name(path),
                 });
             }
             Err(e) => {
@@ -315,6 +320,13 @@ impl Render for PlayerPage {
             .size_full()
             .gap_3()
             .p_6()
+            // #44: the top bar says which match this is a recording of.
+            .children(video.match_id.as_deref().map(|id| {
+                Label::new(recorder_core::library::match_text(id))
+                    .id(MATCH)
+                    .text_sm()
+                    .text_color(muted)
+            }))
             .child(
                 // The picture takes the room the controls leave.
                 div()
