@@ -16,6 +16,7 @@ pub mod retention;
 pub mod session;
 pub mod settings;
 pub mod setup;
+pub mod single_instance;
 pub mod steam;
 pub mod tail;
 pub mod test_recording;

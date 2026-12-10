@@ -1,0 +1,61 @@
+//! The engine thread: steps `recorder-core`'s engine once a second for the
+//! life of the app and sends each new status to the main thread.
+
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Instant, SystemTime};
+
+use async_channel::Sender;
+use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
+use recorder_core::game::DEADLOCK;
+use recorder_core::overlay::Overlay;
+use recorder_core::platform::ProcessWindow;
+use recorder_core::settings::Settings;
+
+use crate::app::AppEvent;
+
+/// What the engine thread is asked to do between steps.
+pub enum EngineRequest {
+    /// Stop or save what is in progress, then send [`AppEvent::Quit`].
+    Quit,
+}
+
+/// Starts the engine thread. It sends a status only when it differs from
+/// the last one sent, starting from [`Status::idle`].
+pub fn spawn(settings: Settings, events: Sender<AppEvent>) -> mpsc::Sender<EngineRequest> {
+    let (requests, received) = mpsc::channel();
+    thread::Builder::new()
+        .name("engine".into())
+        .spawn(move || run(settings, &events, &received))
+        .expect("failed to start the engine thread");
+    requests
+}
+
+fn run(settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<EngineRequest>) {
+    let window = ProcessWindow {
+        process: DEADLOCK.process,
+    };
+    let mut engine = Engine::new(&DEADLOCK, Overlay::default(), window, SystemHost);
+    engine.apply_settings(settings);
+    let started = Instant::now();
+    let mut sent = Status::idle(&DEADLOCK);
+    loop {
+        let status = engine.step(started.elapsed(), SystemTime::now());
+        if status != sent {
+            sent = status.clone();
+            let _ = events.send_blocking(AppEvent::Status(status));
+        }
+        if engine.take_window_request() {
+            let _ = events.send_blocking(AppEvent::ShowWindow);
+        }
+        match requests.try_recv() {
+            Ok(EngineRequest::Quit) => {
+                engine.quit();
+                let _ = events.send_blocking(AppEvent::Quit);
+                return;
+            }
+            Err(_) => {}
+        }
+        thread::sleep(STEP_INTERVAL);
+    }
+}
