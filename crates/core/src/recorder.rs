@@ -131,6 +131,35 @@ pub trait Recorder {
     fn is_paused(&self) -> bool {
         false
     }
+
+    // Screenshots (#83).
+    /// Asks for a still of the picture as it is now, as a PNG in `file`,
+    /// which does not exist yet. Does not block: what came of it is told by
+    /// [`Recorder::shots`]. It works while nothing records, and never
+    /// changes what is captured. An error says why it was not even asked.
+    fn take_screenshot(&mut self, _file: &Path) -> Result<(), String> {
+        Err("this recorder takes no screenshots".into())
+    }
+
+    /// What came of the screenshots asked for, since the last call. Called
+    /// on every step.
+    fn shots(&mut self) -> Vec<Shot> {
+        Vec::new()
+    }
+}
+
+/// What came of a screenshot asked for with [`Recorder::take_screenshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shot {
+    /// The picture is in `file`, whole.
+    Taken {
+        file: PathBuf,
+        /// The app's own sounds are being recorded just now, so no shutter
+        /// sound should play.
+        silent: bool,
+    },
+    /// Nothing is at `file`; `reason` is a sentence for the activity.
+    Failed { file: PathBuf, reason: String },
 }
 
 /// How many recordings of one match are told apart by a number.
@@ -162,6 +191,24 @@ pub fn name_recording_by_hand(
     let subject = subject.unwrap_or_else(|| "Recording".into());
     rename_to_free(recording, &format!("{subject} {}", began.for_file_name()))
 }
+
+/// Where a screenshot taken at `taken` goes: in `folder`, named as a
+/// recording started by hand is, after the game running at the time (or
+/// `Screenshot` with none) and the time, as in
+/// `Deadlock 2026-12-10 14.03.22.png`. A name that is taken gets a number.
+/// `None` when 99 are.
+pub fn screenshot_file(folder: &Path, game: Option<&str>, taken: LocalTime) -> Option<PathBuf> {
+    let subject = game.map(sanitize).filter(|game| !game.is_empty());
+    let subject = subject.unwrap_or_else(|| "Screenshot".into());
+    let name = format!("{subject} {}", taken.for_file_name());
+    std::iter::once(format!("{name}.{SCREENSHOT_EXTENSION}"))
+        .chain((2..=MOST_PARTS).map(|part| format!("{name} ({part}).{SCREENSHOT_EXTENSION}")))
+        .map(|name| folder.join(name))
+        .find(|file| !file.exists())
+}
+
+/// A screenshot is a PNG.
+pub const SCREENSHOT_EXTENSION: &str = "png";
 
 /// Renames `recording` to `name`, keeping its extension and folder, with a
 /// number after the name if a file has it already.
@@ -253,6 +300,16 @@ pub(crate) mod testing {
         /// How often `tick` was called.
         pub ticks: u32,
         pub paused: bool,
+        /// The files screenshots were asked into.
+        pub screenshots_asked: Vec<PathBuf>,
+        /// False for a recorder that says nothing of a screenshot until
+        /// `answer_screenshot`.
+        pub answers_screenshots: bool,
+        /// Why screenshots fail; `None` takes them.
+        pub screenshot_failure: Option<String>,
+        /// Whether a screenshot is told as one to play no sound for.
+        pub silent_screenshots: bool,
+        shots: Vec<Shot>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -274,6 +331,11 @@ pub(crate) mod testing {
                 following: None,
                 ticks: 0,
                 paused: false,
+                screenshots_asked: Vec::new(),
+                answers_screenshots: true,
+                screenshot_failure: None,
+                silent_screenshots: false,
+                shots: Vec::new(),
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -285,6 +347,22 @@ pub(crate) mod testing {
         /// recorded stays, to be asked for with `stop`.
         pub fn end_recording(&mut self) {
             self.state = StartState::Failed;
+        }
+
+        /// Answers the screenshot asked for last, as a recorder does that
+        /// took its time.
+        pub fn answer_screenshot(&mut self) {
+            let file = self.screenshots_asked.last().unwrap().clone();
+            self.shots.push(match self.screenshot_failure.clone() {
+                Some(reason) => Shot::Failed { file, reason },
+                None => {
+                    fs::write(&file, b"a picture").unwrap();
+                    Shot::Taken {
+                        file,
+                        silent: self.silent_screenshots,
+                    }
+                }
+            });
         }
 
         pub fn stops(&self) -> usize {
@@ -372,6 +450,21 @@ pub(crate) mod testing {
 
         fn finished_file(&mut self) -> Option<PathBuf> {
             self.finished.take()
+        }
+
+        fn take_screenshot(&mut self, file: &Path) -> Result<(), String> {
+            if !self.capabilities.screenshots {
+                return Err("this recorder takes no screenshots".into());
+            }
+            self.screenshots_asked.push(file.to_path_buf());
+            if self.answers_screenshots {
+                self.answer_screenshot();
+            }
+            Ok(())
+        }
+
+        fn shots(&mut self) -> Vec<Shot> {
+            std::mem::take(&mut self.shots)
         }
 
         fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError> {
