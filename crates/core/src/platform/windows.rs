@@ -4,6 +4,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
@@ -24,13 +25,14 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
+    BringWindowToTop, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW,
     GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE,
-    SetForegroundWindow, ShowWindow,
+    SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR, w};
 
-use super::{DiskSpace, ElevationError};
+use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
@@ -155,6 +157,95 @@ pub fn process_can_be_opened(pid: u32) -> bool {
             Err(_) => false,
         }
     }
+}
+
+/// Notes every top-level window.
+unsafe extern "system" fn note_window(window: HWND, param: LPARAM) -> BOOL {
+    // SAFETY: `param` is the list passed to `EnumWindows` in `open_windows`,
+    // which outlives the enumeration.
+    let windows = unsafe { &mut *(param.0 as *mut Vec<HWND>) };
+    windows.push(window);
+    BOOL::from(true)
+}
+
+pub fn open_windows() -> Vec<OpenWindow> {
+    let mut windows: Vec<HWND> = Vec::new();
+    // SAFETY: the callback only uses `windows` during this call.
+    let listed = unsafe { EnumWindows(Some(note_window), LPARAM(&raw mut windows as isize)) };
+    if listed.is_err() {
+        return Vec::new();
+    }
+    // The window in front, or the one a dialog in front belongs to.
+    // SAFETY: plain queries; no window in front yields a null handle.
+    let front = unsafe {
+        let front = GetForegroundWindow();
+        match front.is_invalid() {
+            true => front,
+            false => GetAncestor(front, GA_ROOTOWNER),
+        }
+    };
+    // Only looked up for a process whose path cannot be read.
+    let mut names: Option<Vec<(u32, String)>> = None;
+    let mut open = Vec::new();
+    for window in windows {
+        let mut pid = 0u32;
+        let mut title = [0u16; 512];
+        let mut class = [0u16; 256];
+        let mut cloaked = 0u32;
+        // SAFETY: plain queries on a window the enumeration gave; every
+        // buffer is writable for the size passed, and a window that has
+        // gone since yields zeroes.
+        let (title_len, class_len, minimised) = unsafe {
+            let shown = IsWindowVisible(window).as_bool()
+                && GetWindow(window, GW_OWNER).is_err()
+                && GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 == 0
+                && GetWindowThreadProcessId(window, Some(&mut pid)) != 0;
+            if !shown {
+                continue;
+            }
+            // A cloaked window is one Windows keeps hidden: a suspended
+            // Store app, or a window on another virtual desktop.
+            let _ = DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED,
+                (&raw mut cloaked).cast::<c_void>(),
+                size_of::<u32>() as u32,
+            );
+            (
+                GetWindowTextW(window, &mut title),
+                GetClassNameW(window, &mut class),
+                IsIconic(window).as_bool(),
+            )
+        };
+        let text = |buffer: &[u16], len: i32| {
+            String::from_utf16_lossy(&buffer[..usize::try_from(len).unwrap_or(0).min(buffer.len())])
+        };
+        let (title, class) = (text(&title, title_len), text(&class, class_len));
+        if cloaked != 0 || pid == 0 || title.trim().is_empty() || class.is_empty() {
+            continue;
+        }
+        let exe = match process_path(pid) {
+            Some(path) => path.rsplit('\\').next().map(str::to_string),
+            None => names
+                .get_or_insert_with(processes)
+                .iter()
+                .find(|(id, _)| *id == pid)
+                .map(|(_, exe)| exe.clone()),
+        };
+        let Some(exe) = exe else {
+            continue;
+        };
+        open.push(OpenWindow {
+            id: window.0 as usize as u64,
+            pid,
+            exe,
+            title,
+            class,
+            minimised,
+            in_front: window == front,
+        });
+    }
+    open
 }
 
 pub fn app_files(path: &str) -> AppFiles {

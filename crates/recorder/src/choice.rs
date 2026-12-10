@@ -155,27 +155,7 @@ pub struct Seen {
 
 /// An app's window, as Windows lists it: one with a title and no owner,
 /// the kind Alt+Tab shows.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AppWindow {
-    /// Windows's own number for the window, which tells two windows of one
-    /// app apart.
-    pub id: u64,
-    pub pid: u32,
-    /// The exe's file name.
-    pub exe: String,
-    pub title: String,
-    pub class: String,
-    pub minimised: bool,
-    /// It is the window in front, or a dialog of its is.
-    pub in_front: bool,
-}
-
-impl AppWindow {
-    /// OBS's name for the window, as its `window` setting takes it.
-    pub fn window_id(&self) -> String {
-        window_id(&self.title, &self.class, &self.exe)
-    }
-}
+pub use recorder_core::platform::OpenWindow as AppWindow;
 
 /// The window the game capture is aimed at.
 #[derive(Debug, Clone, PartialEq, Eq)]

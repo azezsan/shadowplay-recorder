@@ -2,7 +2,8 @@
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
 //! free space, keeping the PC awake, running a command with administrator
-//! rights, and the command Windows runs at login.
+//! rights, the command Windows runs at login, and listing the windows that
+//! are open.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -73,6 +74,29 @@ pub fn steam_root() -> Option<PathBuf> {
 /// window of its own.
 pub fn hide_console(process: &mut std::process::Command) {
     imp::hide_console(process);
+}
+
+/// A window that is open, of the kind Alt+Tab shows: visible, with a title
+/// and no owner, so not a dialog, a menu or a tool window.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenWindow {
+    /// Windows's own number for the window, which tells two windows of one
+    /// app apart.
+    pub id: u64,
+    pub pid: u32,
+    /// The exe's file name, such as `notepad.exe`.
+    pub exe: String,
+    pub title: String,
+    /// The window's class, which OBS needs to name a window.
+    pub class: String,
+    pub minimised: bool,
+    /// It is the window in front, or a dialog of its is.
+    pub in_front: bool,
+}
+
+/// Every window that is open, from the front one back.
+pub fn open_windows() -> Vec<OpenWindow> {
+    imp::open_windows()
 }
 
 /// The size and free space of a disk, in bytes.
