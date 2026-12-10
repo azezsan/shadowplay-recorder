@@ -6,6 +6,7 @@
 //! is tested on any OS, with `engine` taking its OS access through `Host`.
 
 pub mod activity;
+pub mod detector;
 pub mod engine;
 pub mod game;
 pub mod overlay;

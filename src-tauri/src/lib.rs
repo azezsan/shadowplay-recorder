@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::overlay::Overlay;
 use recorder_core::platform::ProcessWindow;
 use recorder_core::settings::Settings;
@@ -95,10 +95,7 @@ pub fn export_bindings() {
 /// requests between steps.
 fn run_engine(app: AppHandle, requests: Receiver<EngineRequest>) {
     let overlay = Overlay::default();
-    let window = ProcessWindow {
-        process: DEADLOCK.process,
-    };
-    let mut engine = Engine::new(&DEADLOCK, overlay, window, SystemHost);
+    let mut engine = Engine::new(KNOWN_GAMES, overlay, ProcessWindow::default(), SystemHost);
     let started = Instant::now();
     loop {
         let state = app.state::<AppState>();
@@ -191,7 +188,7 @@ pub fn run() {
                 })
                 .unwrap_or_default();
             let (request_sender, request_receiver) = mpsc::channel();
-            let status = Status::idle(&DEADLOCK);
+            let status = Status::idle(KNOWN_GAMES);
             tray::install(app.handle(), &status)?;
             app.manage(AppState {
                 settings: RwLock::new(settings),

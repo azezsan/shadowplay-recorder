@@ -7,6 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::game::GameIdentity;
 use crate::session::GameWindow;
 
 #[cfg(windows)]
@@ -54,12 +55,18 @@ pub fn run_elevated(program: &Path, arguments: &str) -> Result<u32, ElevationErr
     imp::run_elevated(program, arguments)
 }
 
-/// The main window of a process, found by executable name.
+/// The main window of the game being followed, found by executable name.
+/// Before any game is followed there is no window.
+#[derive(Default)]
 pub struct ProcessWindow {
-    pub process: &'static str,
+    process: &'static str,
 }
 
 impl GameWindow for ProcessWindow {
+    fn follow(&mut self, game: &GameIdentity) {
+        self.process = game.process;
+    }
+
     fn focus(&mut self) -> bool {
         let focused = imp::focus_process(self.process);
         if !focused {

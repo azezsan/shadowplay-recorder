@@ -36,7 +36,7 @@ mod tests {
     use crate::session::Phase;
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
-        Status::new(&DEADLOCK, phase, match_id.map(str::to_string), false)
+        Status::new(DEADLOCK.name, phase, match_id.map(str::to_string), false)
     }
 
     #[test]
