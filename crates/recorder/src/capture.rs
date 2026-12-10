@@ -13,12 +13,20 @@
 //! [`Picture`] only tells it what Windows and OBS say and shows or hides
 //! what it asks for, a few times a second.
 //!
+//! Instant replay is OBS's replay buffer: an output that keeps the encoded
+//! packets of the last minutes in memory and writes them to a file when
+//! asked, without encoding them again. It is attached to the same video
+//! and sound encoders as the file writer, so instant replay and a
+//! recording are one encode. The shorter save is a second replay buffer on
+//! the same encoders.
+//!
 //! The file is OBS's "hybrid MP4": written in fragments, so a crash leaves
 //! it playable, and given a normal MP4's index when it stops cleanly.
 
 use std::any::Any;
 use std::ffi::c_void;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -33,7 +41,9 @@ use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
 use libobs_wrapper::data::audio::{AudioEncoderSlot, AudioMixIndex, ObsAudioInfo};
 use libobs_wrapper::data::object::ObsObjectTrait;
-use libobs_wrapper::data::output::{ObsOutputRef, ObsOutputStatisticsExt, ObsOutputTrait};
+use libobs_wrapper::data::output::{
+    ObsOutputRef, ObsOutputStatisticsExt, ObsOutputTrait, ObsReplayBufferOutputRef,
+};
 use libobs_wrapper::data::video::ObsVideoInfoBuilder;
 use libobs_wrapper::data::{ObsData, ObsDataSetters, ObsObjectUpdater};
 use libobs_wrapper::encoders::video::ObsVideoEncoder;
@@ -42,10 +52,13 @@ use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::{ObsSceneItemRef, ObsSceneRef, SceneItemTrait};
 use libobs_wrapper::settings::PropertyValue;
 use libobs_wrapper::sources::{ObsSourceBuilder, ObsSourceTrait};
-use libobs_wrapper::utils::{ObsError, ObsPath, StartupInfo};
+use libobs_wrapper::encoders::audio::ObsAudioEncoder;
+use libobs_wrapper::utils::{ObsError, ObsPath, OutputInfo, StartupInfo};
 use libobs_wrapper::{run_with_obs, sys};
 use recorder_core::platform;
-use recorder_core::recorder_process::protocol::{EngineKind, Event, FollowedGame, VideoSettings};
+use recorder_core::recorder_process::protocol::{
+    EngineKind, Event, FollowedGame, Kept, ReplayKeep, VideoSettings,
+};
 
 use crate::black;
 use crate::choice::{
@@ -66,6 +79,13 @@ const DEFAULT_DEVICE: &str = "default";
 const SOUND_KBPS: i64 = 192;
 /// How long a stopping recording may take to finish its file.
 const STOP_WITHIN: Duration = Duration::from_secs(30);
+// Instant replay (#81).
+/// OBS's output that keeps the last minutes in memory.
+const REPLAY: &str = "replay_buffer";
+/// How long instant replay may take to stop.
+const REPLAY_STOPS_WITHIN: Duration = Duration::from_secs(5);
+/// How long OBS may take to write a clip.
+const CLIP_WITHIN: Duration = Duration::from_secs(110);
 /// How long a look waits for OBS to hand over one frame.
 const FRAME_WITHIN: Duration = Duration::from_millis(500);
 /// After this many looks in a row with no frame, looking stops: each one
@@ -86,6 +106,19 @@ pub struct Obs {
     /// How many times the capture was built again. It goes into the names
     /// of the encoders and writers, so a rebuild's are new ones.
     rebuilds: u32,
+    /// Instant replay, while it is kept.
+    replay: Option<Keeping>,
+    /// The recording is paused, and so is the encode it shares.
+    paused: bool,
+}
+
+// Instant replay (#81).
+/// Instant replay being kept.
+struct Keeping {
+    /// The index in `pipelines` of the encoders it shares.
+    index: usize,
+    /// How the clip being written went, once OBS says.
+    clip: Option<Receiver<Result<(), String>>>,
 }
 
 /// Set when OBS says its graphics device went away, until the app is told.
@@ -98,7 +131,12 @@ const DEVICE_LOST_LINE: &str = "Device Remove/Reset";
 struct Pipeline {
     kind: EncoderTypeInfo,
     encoder: std::sync::Arc<ObsVideoEncoder>,
+    sound: Arc<ObsAudioEncoder>,
     output: ObsOutputRef,
+    /// Instant replay on these encoders, and its shorter save: each built
+    /// on first use, as the file writer is.
+    replay: Option<ObsReplayBufferOutputRef>,
+    quick: Option<ObsReplayBufferOutputRef>,
     /// Set when it would not start. It is left out until the process is
     /// started again, so one bad encoder costs one attempt, not one a
     /// recording.
@@ -166,6 +204,8 @@ impl Obs {
             pipelines: Vec::new(),
             recording: None,
             rebuilds: 0,
+            replay: None,
+            paused: false,
         })
     }
 
@@ -208,13 +248,16 @@ impl Obs {
                 None,
             )
             .video_encoder(encoder.clone())
-            .audio_encoder_at_slot(AudioEncoderSlot::new(0)?, sound_encoder)
+            .audio_encoder_at_slot(AudioEncoderSlot::new(0)?, sound_encoder.clone())
             .build()?
             .into_output();
         self.pipelines.push(Pipeline {
             kind: kind.clone(),
             encoder,
+            sound: sound_encoder,
             output,
+            replay: None,
+            quick: None,
             failed: false,
         });
         Ok(self.pipelines.len() - 1)
@@ -222,6 +265,13 @@ impl Obs {
 
     /// Points the pipeline at `file`, sets its encoder up and starts it.
     fn start_with(&self, index: usize, file: &Path, video: VideoSettings) -> Result<(), ObsError> {
+        self.set_up_encoder(index, video)?;
+        self.start_file(index, file)
+    }
+
+    /// Gives the pipeline's video encoder its settings. Only while nothing
+    /// uses the encoder.
+    fn set_up_encoder(&self, index: usize, video: VideoSettings) -> Result<(), ObsError> {
         let pipeline = &self.pipelines[index];
         let mut settings = pipeline.kind.default_settings_mut()?;
         let schema = pipeline.kind.settings_schema_for(&settings)?;
@@ -241,12 +291,119 @@ impl Obs {
                 log::info!("{}: {name} = {value:?}", pipeline.kind.id());
             }
         }
-        pipeline.encoder.update_settings(settings)?;
+        pipeline.encoder.update_settings(settings)
+    }
 
+    /// Points the pipeline's file writer at `file` and starts it.
+    fn start_file(&self, index: usize, file: &Path) -> Result<(), ObsError> {
+        let pipeline = &self.pipelines[index];
         let mut target: ObsData = self.context.data()?;
         target.set_string("path", file.to_string_lossy().as_ref())?;
         pipeline.output.update_settings(target)?;
         pipeline.output.start()
+    }
+
+    /// Has OBS use `video`'s frame rate, which it can only change while
+    /// nothing is being written or kept.
+    fn set_frame_rate(&mut self, video: VideoSettings) -> Result<(), String> {
+        if video.frames_per_second == self.frames_per_second {
+            return Ok(());
+        }
+        self.context
+            .reset_video(video_info(video.frames_per_second))
+            .map_err(explain("could not change the frame rate"))?;
+        self.frames_per_second = video.frames_per_second;
+        Ok(())
+    }
+
+    /// The H.264 encoders OBS found, with their names in the order they
+    /// are tried.
+    fn found_encoders(&self) -> Result<(ObsCapabilities, Vec<String>), String> {
+        let capabilities = self
+            .context
+            .capabilities()
+            .map_err(explain("could not list the encoders"))?;
+        let found = capabilities.select_video_encoder().codec("h264").matches();
+        let order = encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect());
+        Ok((capabilities, order))
+    }
+
+    // Instant replay (#81).
+    /// The replay buffer of the pipeline for one kind of save, built on
+    /// first use and attached to the pipeline's encoders, set to keep
+    /// `kept`. OBS reads how much to keep when the output starts.
+    fn replay_output(
+        &mut self,
+        index: usize,
+        quick: bool,
+        kept: Kept,
+    ) -> Result<ObsReplayBufferOutputRef, ObsError> {
+        let existing = match quick {
+            true => self.pipelines[index].quick.clone(),
+            false => self.pipelines[index].replay.clone(),
+        };
+        let output = match existing {
+            Some(output) => output,
+            None => {
+                let which = if quick { "the shorter save" } else { "instant replay" };
+                let name = format!(
+                    "{which} with {} #{}",
+                    self.pipelines[index].kind.id(),
+                    self.rebuilds
+                );
+                let output = self
+                    .context
+                    .replay_buffer(OutputInfo::new(REPLAY, name, None, None))?;
+                let pipeline = &mut self.pipelines[index];
+                output.set_video_encoder(pipeline.encoder.clone())?;
+                output.set_audio_encoder_at_slot(pipeline.sound.clone(), AudioEncoderSlot::new(0)?)?;
+                match quick {
+                    true => pipeline.quick = Some(output.clone()),
+                    false => pipeline.replay = Some(output.clone()),
+                }
+                output
+            }
+        };
+        let mut settings: ObsData = self.context.data()?;
+        settings.set_int("max_time_sec", i64::from(kept.seconds))?;
+        settings.set_int("max_size_mb", i64::from(kept.megabytes))?;
+        output.update_settings(settings)?;
+        Ok(output)
+    }
+
+    /// Starts instant replay on the pipeline, and its shorter save.
+    fn keep_on(&mut self, index: usize, keep: &ReplayKeep) -> Result<(), ObsError> {
+        let full = self.replay_output(index, false, keep.full)?;
+        full.start()?;
+        if let Some(kept) = keep.quick {
+            let started = self
+                .replay_output(index, true, kept)
+                .and_then(|quick| quick.start());
+            if let Err(e) = started {
+                // Not left half kept.
+                let _ = full.stop_with_timeout(REPLAY_STOPS_WITHIN);
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+
+    /// The replay buffers that are kept now: instant replay's and, if it
+    /// is kept, the shorter save's.
+    fn kept_outputs(&self) -> Vec<ObsReplayBufferOutputRef> {
+        let Some(keeping) = &self.replay else {
+            return Vec::new();
+        };
+        let pipeline = &self.pipelines[keeping.index];
+        let kept = |output: &Option<ObsReplayBufferOutputRef>| {
+            output
+                .clone()
+                .filter(|output| output.is_active().unwrap_or(false))
+        };
+        kept(&pipeline.replay)
+            .into_iter()
+            .chain(kept(&pipeline.quick))
+            .collect()
     }
 }
 
@@ -262,18 +419,20 @@ impl Engine for Obs {
     }
 
     fn start(&mut self, file: &Path, video: VideoSettings) -> Result<Started, String> {
-        if video.frames_per_second != self.frames_per_second {
-            self.context
-                .reset_video(video_info(video.frames_per_second))
-                .map_err(explain("could not change the frame rate"))?;
-            self.frames_per_second = video.frames_per_second;
+        // Instant replay's encode is the one a recording shares, as it is.
+        if let Some(index) = self.replay.as_ref().map(|keeping| keeping.index) {
+            self.start_file(index, file)
+                .map_err(explain("the recording did not start beside instant replay"))?;
+            self.recording = Some(index);
+            let id = self.pipelines[index].kind.id().to_string();
+            return Ok(Started {
+                hardware: encoder::is_hardware(&id),
+                encoder: id,
+            });
         }
-        let capabilities = self
-            .context
-            .capabilities()
-            .map_err(explain("could not list the encoders"))?;
+        self.set_frame_rate(video)?;
+        let (capabilities, order) = self.found_encoders()?;
         let found = capabilities.select_video_encoder().codec("h264").matches();
-        let order = encoder::in_order(found.iter().map(|kind| kind.id().to_string()).collect());
         log::info!("H.264 encoders, in the order tried: {order:?}");
 
         let mut failures = Vec::new();
@@ -316,6 +475,7 @@ impl Engine for Obs {
         let Some(index) = self.recording.take() else {
             return Ok(());
         };
+        self.paused = false;
         self.pipelines[index]
             .output
             .stop_with_timeout(STOP_WITHIN)
@@ -355,7 +515,9 @@ impl Engine for Obs {
             true => output.pause(),
             false => output.unpause(),
         }
-        .map_err(explain("the recording could not be paused or resumed"))
+        .map_err(explain("the recording could not be paused or resumed"))?;
+        self.paused = paused;
+        Ok(())
     }
 
     // Recovery (#84).
@@ -364,6 +526,8 @@ impl Engine for Obs {
     /// old ones until the process ends; they are no longer used.
     fn rebuild(&mut self) -> Result<(), String> {
         self.recording = None;
+        self.replay = None;
+        self.paused = false;
         self.pipelines.clear();
         self.rebuilds += 1;
         self.context
@@ -388,6 +552,163 @@ impl Engine for Obs {
         log::info!("the chosen apps are {apps:?}");
         self.picture.chooser.choose_apps(&apps);
     }
+
+    // Instant replay (#81).
+    /// Starts the replay buffers on the recording's encoders or, with no
+    /// recording, on the first encoder that starts, set up as a recording
+    /// would set it up.
+    fn keep_replay(&mut self, keep: &ReplayKeep) -> Result<(), String> {
+        if let Some(index) = self.recording {
+            self.keep_on(index, keep)
+                .map_err(explain("instant replay did not start beside the recording"))?;
+            self.replay = Some(Keeping { index, clip: None });
+            return Ok(());
+        }
+        self.set_frame_rate(keep.video)?;
+        let (capabilities, order) = self.found_encoders()?;
+        let found = capabilities.select_video_encoder().codec("h264").matches();
+        let mut failures = Vec::new();
+        for id in order {
+            let Some(kind) = found.iter().find(|kind| kind.id() == id) else {
+                continue;
+            };
+            let attempt = self.pipeline(kind, &capabilities).and_then(|index| {
+                if self.pipelines[index].failed {
+                    return Err(ObsError::InvalidOperation(
+                        "left out after failing earlier".into(),
+                    ));
+                }
+                self.set_up_encoder(index, keep.video)?;
+                self.keep_on(index, keep).inspect_err(|_| {
+                    self.pipelines[index].failed = true;
+                })?;
+                Ok(index)
+            });
+            match attempt {
+                Ok(index) => {
+                    log::info!(
+                        "instant replay keeps {} s in at most {} MB, encoding with {id}",
+                        keep.full.seconds,
+                        keep.full.megabytes
+                    );
+                    self.replay = Some(Keeping { index, clip: None });
+                    return Ok(());
+                }
+                Err(e) => {
+                    log::warn!("instant replay did not start with {id}: {e}");
+                    failures.push(format!("{id}: {e}"));
+                }
+            }
+        }
+        Err(match failures.is_empty() {
+            true => "OBS found no H.264 encoder".into(),
+            false => format!("no encoder started ({})", failures.join("; ")),
+        })
+    }
+
+    fn drop_replay(&mut self) {
+        for output in self.kept_outputs() {
+            if let Err(e) = output.stop_with_timeout(REPLAY_STOPS_WITHIN) {
+                log::warn!("instant replay did not stop cleanly: {e}");
+            }
+        }
+        self.replay = None;
+    }
+
+    fn replay_frames(&mut self) -> Option<u64> {
+        let keeping = self.replay.as_ref()?;
+        let output = self.pipelines[keeping.index].replay.as_ref()?;
+        output
+            .status_snapshot()
+            .inspect_err(|e| log::warn!("could not read instant replay's progress: {e}"))
+            .ok()
+            .map(|status| status.total_output_frames)
+    }
+
+    /// OBS stops an output by itself when its encoder fails.
+    fn replay_ended(&mut self) -> Option<String> {
+        let keeping = self.replay.as_ref()?;
+        let output = self.pipelines[keeping.index].replay.as_ref()?;
+        match output.is_active() {
+            Ok(true) => None,
+            Ok(false) => Some("OBS stopped keeping it, as it does when the encoder fails".into()),
+            Err(e) => Some(format!("OBS does not say whether it is kept: {e}")),
+        }
+    }
+
+    /// Tells the replay buffer where to write and has it save on a thread
+    /// of its own, because OBS's answer comes when the file is whole.
+    fn save_replay(&mut self, file: &Path, quick: bool) -> Result<(), String> {
+        // OBS drops a save without a word while the encoders are paused.
+        if self.paused {
+            return Err("the recording is paused, and instant replay with it".into());
+        }
+        let keeping = self.replay.as_ref().ok_or("instant replay is not kept")?;
+        let pipeline = &self.pipelines[keeping.index];
+        let output = match quick {
+            true => pipeline.quick.clone(),
+            false => pipeline.replay.clone(),
+        }
+        .ok_or("that save is not kept")?;
+        let (Some(folder), Some(name), Some(extension)) =
+            (file.parent(), file.file_stem(), file.extension())
+        else {
+            return Err(format!("{} is no file name", file.display()));
+        };
+        let target = || -> Result<ObsData, ObsError> {
+            let mut target: ObsData = self.context.data()?;
+            target.set_string("directory", folder.to_string_lossy().as_ref())?;
+            // OBS reads a per cent sign as the start of a date.
+            target.set_string("format", name.to_string_lossy().replace('%', "%%").as_str())?;
+            target.set_string("extension", extension.to_string_lossy().as_ref())?;
+            target.set_bool("allow_spaces", true)?;
+            Ok(target)
+        };
+        output
+            .update_settings(target().map_err(explain("the clip could not be given its name"))?)
+            .map_err(explain("the clip could not be given its name"))?;
+
+        let (done, clip) = mpsc::channel();
+        let expected = file.to_path_buf();
+        thread::Builder::new()
+            .name("clip".into())
+            .spawn(move || {
+                let saved = match output.save_buffer_with_timeout(CLIP_WITHIN) {
+                    Ok(written) if same_file(&written, &expected) => Ok(()),
+                    Ok(written) => Err(format!(
+                        "OBS wrote {} and not {}",
+                        written.display(),
+                        expected.display()
+                    )),
+                    Err(e) => Err(format!("OBS did not write the clip: {e}")),
+                };
+                // Nobody listens once instant replay was dropped.
+                let _ = done.send(saved);
+            })
+            .map_err(explain("the clip's thread did not start"))?;
+        if let Some(keeping) = &mut self.replay {
+            keeping.clip = Some(clip);
+        }
+        Ok(())
+    }
+
+    fn saved_replay(&mut self) -> Option<Result<(), String>> {
+        let keeping = self.replay.as_mut()?;
+        let saved = match keeping.clip.as_ref()?.try_recv() {
+            Ok(saved) => saved,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err("the clip's thread ended without a word".into()),
+        };
+        keeping.clip = None;
+        Some(saved)
+    }
+}
+
+/// Whether OBS's path for a file it wrote is `expected`. OBS writes every
+/// separator as a forward slash.
+fn same_file(written: &Path, expected: &Path) -> bool {
+    let plain = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+    plain(written) == plain(expected)
 }
 
 /// The scene's captures, and what chooses between them.

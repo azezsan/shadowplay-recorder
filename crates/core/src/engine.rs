@@ -239,6 +239,19 @@ fn free_name(folder: &Path, name: &str) -> PathBuf {
         .expect("some name is free")
 }
 
+/// A name no file in `folder` has, for a clip until it is whole. It starts
+/// with a dot, so the library does not list it, has nothing in it the
+/// recorder could misread, and ends as the video it is.
+fn working_clip_name(folder: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    (0..)
+        .map(|n| folder.join(format!(".clip-{stamp}-{n}.mp4")))
+        .find(|file| !file.exists())
+        .expect("some name is free")
+}
+
 /// The game being followed.
 enum Followed {
     /// The position in the known list.
@@ -560,9 +573,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         };
         let name = instant_replay::clip_name(&game, platform::local_now());
         let file = free_name(&folder, &name);
-        // Dot-named until it is whole, so the library does not list it.
-        let stem = file.file_stem().unwrap_or_default().to_string_lossy();
-        let working = folder.join(format!(".{stem}.mp4"));
+        let working = working_clip_name(&folder);
         match self.session.recorder_mut().save_replay(&working, quick) {
             Ok(()) => {
                 log::info!("saving the last {seconds} s as a clip");
