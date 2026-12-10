@@ -2,6 +2,7 @@
 //! observes the app state it shows; `window::MainWindow` holds the pages.
 
 pub mod activity;
+pub mod player;
 pub mod settings;
 pub mod setup;
 pub mod status;

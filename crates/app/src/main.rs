@@ -110,6 +110,10 @@ fn main() -> ExitCode {
         .as_deref()
         .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
     let hidden = starts_hidden(std::env::args(), false, after_update);
+    // `--play <video>` plays a video file at start.
+    if let Some(video) = std::env::args().skip_while(|arg| arg != "--play").nth(1) {
+        let _ = events.send_blocking(AppEvent::PlayVideo(video.into()));
+    }
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)

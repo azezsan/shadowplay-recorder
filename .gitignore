@@ -15,3 +15,6 @@ target/
 Thumbs.db
 .idea/
 .vscode/
+
+# The pinned FFmpeg, linked by `pnpm ffmpeg`
+.ffmpeg

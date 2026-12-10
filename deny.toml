@@ -43,6 +43,8 @@ allow = [
   "MIT",
   "MPL-2.0",
   "Unicode-3.0",
+  # ffmpeg-next, the FFmpeg bindings.
+  "WTFPL",
   "Zlib",
 ]
 

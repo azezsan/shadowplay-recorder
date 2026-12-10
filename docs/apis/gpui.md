@@ -40,6 +40,16 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.
 - **A release build for Windows compiles shaders with `fxc.exe`,** from the Windows SDK. GitHub's Windows runners have it.
 
+## Showing a video
+
+How the player page (`crates/app/src/pages/player.rs`) puts decoded pictures on screen:
+
+- **A picture is an image made from memory.** `RenderImage::new` takes BGRA bytes wrapped in the `image` crate's RGBA type, and `img(Arc<RenderImage>)` draws it. GPUI uploads each new image to a texture of its own. There is no way to hand GPUI a texture that is already on the graphics card.
+- **The old image must be dropped by hand.** `Window::drop_image` removes an image's texture; without it every picture stays in GPUI's texture store. The page drops the picture it replaces in the same step that sets the new one. `App::drop_image` does the same from outside a draw.
+- **`Window::request_animation_frame`** asks for the view to be drawn again on the screen's next refresh. The page calls it on every draw while a video plays, and takes the picture that is due each time.
+- **No refresh arrives while the window cannot be seen** (minimized, covered, or the screen locked, on macOS at least). Nothing that must keep going may hang on a draw: the player's clock runs on sound, not on draws.
+- **`App::prompt_for_paths`** shows the system's file chooser. It cannot filter by file type; a chooser that can needs `rfd`.
+
 ## Testing
 
 `gpui-kit`'s `test-support` feature, enabled for tests only, gives:
@@ -51,6 +61,9 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - `cx.simulate_path_prompt_response(|_| Some(vec![path]))` answers the picker `prompt_for_paths` opened, and `cx.opened_path()` is what `open_with_system` was last given.
 - `window.within("id")` narrows `find` and `click` to one element's children. The tabs of a Kit `TabBar` are its children by place, `0usize` onwards, and so are `Label`s given a number as their id.
 - A Kit `Label` reports its text as the snapshot's `value()`. Plain text in a `div` is not reported at all, so text a test must read goes in a `Label` with an `.id(...)`.
+- A plain GPUI element is found by a test only if it has an `.id(...)` and ends with `.test_support()` (`gpui_kit::base::TestSupportExt`), which does nothing outside tests. Kit controls do this themselves.
+- A tab in a `TabBar` has its place in the bar as its id: `window.within("bar-id").click(1usize, cx)`.
+- The test clock knows nothing of other threads. A test that waits for one (the video decoder) draws, sleeps for real, and draws again.
 
 Not covered by these tests: pixels, the real platform window, the tray.
 
