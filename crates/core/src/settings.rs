@@ -294,12 +294,6 @@ pub struct Draft {
     pub stop_delay_seconds: String,
     pub focus_on_match_start: bool,
     pub console_log: Option<String>,
-
-    // Play sessions (#37).
-    pub record_play_sessions: bool,
-    /// The automatic-recording switch of each game listed, by its process.
-    /// A game seen after the draft was made keeps what is saved for it.
-    pub games: Vec<(String, bool)>,
 }
 
 impl Draft {
@@ -313,12 +307,6 @@ impl Draft {
             stop_delay_seconds: settings.stop_delay_seconds.to_string(),
             focus_on_match_start: settings.focus_on_match_start,
             console_log: settings.console_log.clone(),
-            record_play_sessions: settings.record_play_sessions,
-            games: settings
-                .games
-                .iter()
-                .map(|game| (game.process.clone(), game.record))
-                .collect(),
         }
     }
 
@@ -375,19 +363,10 @@ impl Draft {
             stop_delay_seconds,
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
-            record_play_sessions: self.record_play_sessions,
-            games: saved
-                .games
-                .iter()
-                .map(|game| GameChoice {
-                    record: self
-                        .games
-                        .iter()
-                        .find(|(process, _)| process.eq_ignore_ascii_case(&game.process))
-                        .map_or(game.record, |(_, record)| *record),
-                    ..game.clone()
-                })
-                .collect(),
+            // Not part of the draft: the Games page changes these as
+            // they are flipped, and games are listed as they are seen.
+            record_play_sessions: saved.record_play_sessions,
+            games: saved.games.clone(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -487,21 +466,23 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_changes_the_switch_of_a_listed_game_and_keeps_one_seen_since() {
+    fn saving_a_draft_keeps_the_games_seen_and_switched_since_it_was_made() {
         let mut saved = Settings::default();
+        let draft = Draft {
+            stop_delay_seconds: "3".into(),
+            ..Draft::of(&saved)
+        };
+        // While the settings page is being edited a game is seen and
+        // switched off, and play sessions are turned off.
         saved.add_game(&mole());
-        let mut draft = Draft::of(&saved);
-        draft.games[0].1 = false;
-        draft.record_play_sessions = false;
-        // Deadlock is seen while the draft is being edited.
-        saved.add_game(&DEADLOCK);
+        saved.games[0].record = false;
+        saved.record_play_sessions = false;
 
         let settings = draft.check(&saved, no_disk).unwrap();
 
+        assert_eq!(settings.stop_delay_seconds, 3);
         assert!(!settings.record_play_sessions);
-        assert_eq!(settings.games.len(), 2);
         assert!(!settings.records("mole.exe"));
-        assert!(settings.records("deadlock.exe"));
     }
 
     #[test]

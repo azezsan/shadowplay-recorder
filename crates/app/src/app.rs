@@ -40,6 +40,8 @@ pub enum AppEvent {
     OpenRecordingsFolder,
     /// Play this video file on the player page.
     PlayVideo(std::path::PathBuf),
+    /// The engine followed games the settings do not list yet.
+    GamesSeen(Vec<recorder_core::game::GameIdentity>),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
 }
@@ -153,6 +155,16 @@ fn handle(event: AppEvent, cx: &mut App) {
         AppEvent::PlayVideo(video) => {
             crate::pages::player::play(video, cx);
             show_window(cx);
+        }
+        AppEvent::GamesSeen(games) => {
+            cx.global::<Shell>()
+                .settings
+                .clone()
+                .update(cx, |settings, cx| {
+                    for game in &games {
+                        settings.game_seen(game, cx);
+                    }
+                });
         }
         AppEvent::Quit => cx.quit(),
     }
@@ -387,6 +399,17 @@ pub(crate) mod tests {
         );
 
         assert_eq!(shown(PHASE, cx), "Deadlock is running");
+        assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
+    }
+
+    #[gpui_kit::test]
+    fn the_window_says_which_game_is_being_recorded(cx: &mut TestAppContext) {
+        let events = start_app(false, cx);
+
+        let recording = Status::new("Hollow Mole", Phase::Recording, None, false);
+        send(&events, AppEvent::Status(recording), cx);
+
+        assert_eq!(shown(PHASE, cx), "Recording Hollow Mole");
         assert_eq!(shown(MATCH_ID, cx), NO_MATCH);
     }
 

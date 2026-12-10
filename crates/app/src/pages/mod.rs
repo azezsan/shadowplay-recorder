@@ -8,3 +8,5 @@ pub mod setup;
 pub mod status;
 pub mod test_recording;
 pub mod update;
+
+pub mod games;

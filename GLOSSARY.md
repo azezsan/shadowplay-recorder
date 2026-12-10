@@ -34,7 +34,7 @@ The piece that turns one game's own signals into match events. Deadlock's is the
 _Avoid_: Profile, plugin
 
 **Play session**:
-One run of a game, from the game starting to the game closing. A game without a detector gets one recording per play session.
+One run of a game without a detector, from the game being in front to the game closing or a second game taking its place. Alt+Tab away and back does not end it. It gets one recording.
 _Avoid_: Game session, run
 
 **Phase**:
