@@ -9,6 +9,7 @@ use recorder_core::engine::Status;
 
 use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::player::{self, PlayerPage};
+use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
@@ -66,9 +67,15 @@ impl MainWindow {
             ),
             Page::new(
                 settings::PAGE,
-                cx.new(|cx| SettingsPage::new(settings, status, window, cx)),
+                cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
             ),
             Page::new(player::PAGE, cx.new(PlayerPage::new)),
+            // Quality and encoders (#78). After the pages the tests of
+            // other pages reach by their place.
+            Page::new(
+                quality::PAGE,
+                cx.new(|cx| QualityPage::new(settings, window, cx)),
+            ),
         ];
         // Asking for a video to be played brings the player page forward,
         // also when it was asked for before the window opened.

@@ -3,6 +3,7 @@
 
 pub mod activity;
 pub mod player;
+pub mod quality;
 pub mod settings;
 pub mod setup;
 pub mod status;

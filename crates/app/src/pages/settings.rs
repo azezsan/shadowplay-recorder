@@ -20,7 +20,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
 use recorder_core::engine::Status;
-use recorder_core::settings::{Draft, Field, Refusal, RetentionRule, Settings};
+use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
 
 use crate::settings::{SaveError, SettingsStore};
 
@@ -129,6 +129,8 @@ impl SettingsPage {
             stop_delay_seconds: typed(&self.stop_delay_seconds),
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
+            // The Quality page's to change; this page saves it as it is.
+            quality: QualityDraft::of(&self.store.read(cx).saved.quality),
         }
     }
 
@@ -594,6 +596,7 @@ mod tests {
                 engine: Some(requests),
                 disk_total: |_| Some(1000 * GIB),
                 start_with_windows: windows.clone(),
+                screen: || None,
             };
             cx.update(|cx| {
                 gpui_kit::init(cx);

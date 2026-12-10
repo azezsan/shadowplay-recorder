@@ -12,6 +12,7 @@ use std::sync::mpsc::Sender;
 
 use gpui_kit::Context;
 use recorder_core::game::DEADLOCK;
+use recorder_core::quality::Screen;
 use recorder_core::settings::{Draft, Refusal, Settings};
 use recorder_core::start_with_windows::StartWithWindows;
 
@@ -29,6 +30,9 @@ pub struct SettingsStore {
     pub disk_total: fn(&Path) -> Option<u64>,
     /// Held by Windows, not by the settings file.
     pub start_with_windows: Rc<dyn StartWithWindows>,
+    /// The main screen, for what the Quality page offers. `None` when it
+    /// cannot be read.
+    pub screen: fn() -> Option<Screen>,
 }
 
 /// Why a draft was not saved.
@@ -107,6 +111,7 @@ pub mod testing {
                 engine: None,
                 disk_total: |_| None,
                 start_with_windows: Rc::new(FakeStartWithWindows::default()),
+                screen: || None,
             }
         }
     }

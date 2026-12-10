@@ -5,6 +5,7 @@
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
 
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -39,19 +40,34 @@ pub enum EngineRequest {
 
 /// Starts the engine thread. It sends a status only when it differs from
 /// the last one sent, starting from [`Status::idle`].
-pub fn spawn(settings: Settings, events: Sender<AppEvent>) -> mpsc::Sender<EngineRequest> {
+///
+/// `encoder_memory` is the file the recorder keeps what it learns about
+/// video encoders that fail in; without one that is forgotten at exit.
+pub fn spawn(
+    settings: Settings,
+    encoder_memory: Option<PathBuf>,
+    events: Sender<AppEvent>,
+) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || run(settings, &events, &received))
+        .spawn(move || run(settings, encoder_memory, &events, &received))
         .expect("failed to start the engine thread");
     requests
 }
 
-fn run(mut settings: Settings, events: &Sender<AppEvent>, requests: &Receiver<EngineRequest>) {
+fn run(
+    mut settings: Settings,
+    encoder_memory: Option<PathBuf>,
+    events: &Sender<AppEvent>,
+    requests: &Receiver<EngineRequest>,
+) {
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
-    let recorder = BuiltInRecorder::beside_current_exe();
+    let mut recorder = BuiltInRecorder::beside_current_exe();
+    if let Some(file) = encoder_memory {
+        recorder = recorder.with_memory(file);
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
