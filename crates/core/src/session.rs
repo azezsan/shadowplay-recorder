@@ -15,15 +15,30 @@
 //! - The stop is delayed after the match ends to capture the post-match
 //!   screen.
 //! - The finished file is named after the match id, whatever the recorder.
+//! - A recording can be started and stopped by hand, with the record key or
+//!   the tray, whether or not a game runs. One started by hand is stopped
+//!   only by hand, by the app quitting, or by the recorder itself (the disk
+//!   filling up): a match starting or ending and the game closing leave it
+//!   alone. It is named after the game and the time it began.
+//! - A second press within a second of starting by hand is ignored, so a
+//!   key that bounces does not stop what it just began.
+//! - Pressed while a match is being recorded, the record key stops that
+//!   recording now, and the rest of the match is not recorded.
+//! - A recording can be paused and resumed, staying one file, by a recorder
+//!   that can pause.
+//! - A moment can be marked in the recording in progress. A mark is how far
+//!   into the video the moment is, so paused time does not count.
 //!
 //! How a recording is started and confirmed is the recorder's business; see
 //! `recorder` for the interface.
 
+use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use crate::detector::GameEvent;
 use crate::game::GameIdentity;
-use crate::recorder::{Recorder, StartState, name_recording};
+use crate::platform::{self, LocalTime};
+use crate::recorder::{Recorder, StartState, name_recording, name_recording_by_hand};
 
 /// Consecutive missed process polls before the game counts as closed.
 const MISSES_BEFORE_EXIT: u32 = 2;
@@ -31,6 +46,9 @@ const MISSES_BEFORE_EXIT: u32 = 2;
 /// again. Each one leaves a file, so a recorder that keeps failing cannot
 /// fill the folder with pieces.
 const RESTARTS_A_MATCH: u32 = 2;
+/// A press of the record key this soon after the press that started a
+/// recording is the same finger, and is ignored.
+const SECOND_PRESS_WITHIN: Duration = Duration::from_secs(1);
 
 /// The game's window, as far as the session cares.
 pub trait GameWindow {
@@ -92,6 +110,53 @@ struct Match {
     /// How many times its recording was started again after ending by
     /// itself.
     restarts: u32,
+    /// The player stopped its recording by hand, or was recording by hand
+    /// when it could have started: the rest of it is not recorded.
+    left: bool,
+}
+
+/// A recording started by hand.
+struct ByHand {
+    /// What the PC's clock showed when it was asked for; it is named
+    /// after this.
+    began: LocalTime,
+    since: SystemTime,
+    asked_at: Duration,
+    /// How many times it was started again after ending by itself.
+    restarts: u32,
+}
+
+/// The recording that runs.
+struct Progress {
+    began: Duration,
+    paused_at: Option<Duration>,
+    /// How long it was paused for, not counting a pause still on.
+    paused_for: Duration,
+    marks: Vec<Duration>,
+}
+
+impl Progress {
+    /// How much video there is at `now`.
+    fn recorded(&self, now: Duration) -> Duration {
+        self.paused_at
+            .unwrap_or(now)
+            .saturating_sub(self.began)
+            .saturating_sub(self.paused_for)
+    }
+}
+
+/// What a finished recording is named after.
+enum Name<'a> {
+    Match(&'a str),
+    ByHand(LocalTime),
+}
+
+/// A recording that was stopped and saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub file: PathBuf,
+    /// The moments marked in it, each as how far into the video it is.
+    pub marks: Vec<Duration>,
 }
 
 pub struct Session<R: Recorder, W: GameWindow> {
@@ -108,6 +173,15 @@ pub struct Session<R: Recorder, W: GameWindow> {
     /// A recording was asked for and the recorder has not said how it went.
     starting: bool,
     stop: Option<PendingStop>,
+    /// The recording asked for or running was started by hand.
+    by_hand: Option<ByHand>,
+    /// Set while a recording runs.
+    progress: Option<Progress>,
+    /// The recordings saved since `take_saved` was last called.
+    saved: Vec<Saved>,
+    /// What the PC's clock shows now. A recording started by hand is named
+    /// after it.
+    pub clock: fn() -> LocalTime,
 }
 
 impl<R: Recorder, W: GameWindow> Session<R, W> {
@@ -123,6 +197,10 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
             recording: false,
             starting: false,
             stop: None,
+            by_hand: None,
+            progress: None,
+            saved: Vec::new(),
+            clock: platform::local_now,
         }
     }
 
@@ -146,6 +224,9 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     /// file modified since then is it. `None` when nothing is being recorded
     /// or started.
     pub fn recording_since(&self) -> Option<SystemTime> {
+        if let Some(by_hand) = &self.by_hand {
+            return Some(by_hand.since);
+        }
         match (&self.stop, &self.current) {
             (Some(stop), _) => Some(stop.since),
             (None, Some(current)) if current.entered => Some(current.started),
@@ -154,6 +235,13 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     }
 
     pub fn phase(&self) -> Phase {
+        // A recording by hand needs no game.
+        if self.by_hand.is_some() {
+            return match self.starting {
+                true => Phase::Starting,
+                false => Phase::Recording,
+            };
+        }
         if !self.running {
             Phase::Idle
         } else if self.starting {
@@ -213,6 +301,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                     started: wall,
                     entered: false,
                     restarts: 0,
+                    left: false,
                 });
                 // A match was just found while the player is likely in
                 // another window.
@@ -224,7 +313,15 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                 let Some(current) = &mut self.current else {
                     return;
                 };
-                if current.entered || !recordable {
+                if current.entered || current.left || !recordable {
+                    return;
+                }
+                if self.by_hand.is_some() {
+                    current.left = true;
+                    log::info!(
+                        "recordable map {map:?} loaded; the recording started by hand goes on, \
+                         and the match gets none of its own"
+                    );
                     return;
                 }
                 current.entered = true;
@@ -240,7 +337,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                 self.cancel_start();
                 if ended.entered {
                     self.begin_stop(ended, now);
-                } else {
+                } else if !ended.left {
                     log::info!("the match was not on a recordable map; nothing to save");
                 }
             }
@@ -258,8 +355,19 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
                 StartState::Started => {
                     self.recording = true;
                     self.starting = false;
+                    self.progress = Some(Progress {
+                        began: now,
+                        paused_at: None,
+                        paused_for: Duration::ZERO,
+                        marks: Vec::new(),
+                    });
                 }
-                StartState::Failed => self.starting = false,
+                StartState::Failed => {
+                    self.starting = false;
+                    if self.by_hand.take().is_some() {
+                        log::warn!("the recording started by hand did not start");
+                    }
+                }
             }
         } else if self.recording && self.recorder.start_state(now) == StartState::Failed {
             self.recording_ended(now);
@@ -269,6 +377,20 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     /// The recording ended by itself: saves what there is of it and, while
     /// the match goes on, starts a new one.
     fn recording_ended(&mut self, now: Duration) {
+        if let Some(by_hand) = &mut self.by_hand {
+            let again = by_hand.restarts < RESTARTS_A_MATCH;
+            by_hand.restarts += 1;
+            let (began, since) = (by_hand.began, by_hand.since);
+            self.stop_and_save(Name::ByHand(began));
+            if again {
+                log::info!("the recording started by hand ended by itself; starting a new one");
+                self.begin_start(since, now);
+            } else {
+                log::warn!("the recording started by hand ended by itself again; it is over");
+                self.by_hand = None;
+            }
+            return;
+        }
         // Ended inside the stop delay: the match is over, so this is all.
         if self.stop.is_some() {
             return self.flush_stop();
@@ -298,6 +420,10 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     }
 
     fn cancel_start(&mut self) {
+        // A start asked for by hand is not the match's to end.
+        if self.by_hand.is_some() {
+            return;
+        }
         if std::mem::take(&mut self.starting) {
             log::info!("stopped retrying the start");
         }
@@ -323,26 +449,153 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     }
 
     fn stop_and_name(&mut self, match_id: &str) {
+        self.stop_and_save(Name::Match(match_id));
+    }
+
+    fn stop_and_save(&mut self, name: Name) {
         let stopped = self.recorder.stop();
         self.recording = false;
+        let marks = self.progress.take().map(|progress| progress.marks);
         // Nothing was recording, so there is no file to wait for.
         if !stopped {
             return;
         }
-        let named = self.recorder.finished_file();
-        if let Some(path) = named.and_then(|file| name_recording(&file, match_id)) {
+        let Some(file) = self.recorder.finished_file() else {
+            return;
+        };
+        let named = match name {
+            Name::Match(match_id) => name_recording(&file, match_id),
+            Name::ByHand(began) => {
+                let game = self.running.then_some(self.game.as_str());
+                name_recording_by_hand(&file, game, began)
+            }
+        };
+        if let Some(path) = &named {
             log::info!(
                 "recording saved as {:?}",
                 path.file_name().unwrap_or_default()
             );
         }
+        self.saved.push(Saved {
+            file: named.unwrap_or(file),
+            marks: marks.unwrap_or_default(),
+        });
     }
 
     /// Ends whatever is in progress right away, as the app quits: stops
     /// retrying the start, and saves a recording now instead of waiting out
     /// the rest of the stop delay or the match.
     pub fn end_now(&mut self) {
+        self.stop_by_hand();
         self.game_exit();
+    }
+
+    /// The record key, or the tray's item: starts a recording by hand, or
+    /// stops whatever is recording.
+    pub fn toggle_recording(&mut self, now: Duration, wall: SystemTime) {
+        if let Some(by_hand) = &self.by_hand {
+            if now.saturating_sub(by_hand.asked_at) < SECOND_PRESS_WITHIN {
+                log::info!("a second press within a second of starting was ignored");
+                return;
+            }
+            log::info!("stopping the recording, by hand");
+            return self.stop_by_hand();
+        }
+        if self.stop.is_some() {
+            log::info!("saving the recording now, by hand");
+            return self.flush_stop();
+        }
+        if self.recording || self.starting {
+            let id = self.match_id().unwrap_or_default().to_string();
+            log::info!("stopping the recording of match {id}, by hand");
+            self.cancel_start();
+            self.stop_and_name(&id);
+            if let Some(current) = &mut self.current {
+                current.entered = false;
+                current.left = true;
+            }
+            return;
+        }
+        log::info!("starting a recording, by hand");
+        // A match in progress is not recorded by itself from here on, so
+        // its end does not stop this recording.
+        if let Some(current) = &mut self.current {
+            current.entered = false;
+            current.left = true;
+        }
+        self.by_hand = Some(ByHand {
+            began: (self.clock)(),
+            since: wall,
+            asked_at: now,
+            restarts: 0,
+        });
+        self.begin_start(wall, now);
+    }
+
+    fn stop_by_hand(&mut self) {
+        let Some(by_hand) = self.by_hand.take() else {
+            return;
+        };
+        self.starting = false;
+        self.stop_and_save(Name::ByHand(by_hand.began));
+    }
+
+    /// True while the recording asked for or running was started by hand.
+    pub fn is_by_hand(&self) -> bool {
+        self.by_hand.is_some()
+    }
+
+    /// The pause key, or the tray's item: pauses the recording that runs,
+    /// or lets a paused one go on.
+    pub fn toggle_pause(&mut self, now: Duration) {
+        let Some(progress) = &mut self.progress else {
+            log::info!("nothing is recording, so there is nothing to pause");
+            return;
+        };
+        if !self.recorder.capabilities().pause {
+            log::info!("this recorder cannot pause a recording");
+            return;
+        }
+        let pause = !self.recorder.is_paused();
+        if !self.recorder.set_paused(pause) {
+            log::warn!("the recording could not be paused or resumed");
+            return;
+        }
+        if pause {
+            progress.paused_at = Some(now);
+            log::info!("the recording is paused");
+        } else {
+            if let Some(at) = progress.paused_at.take() {
+                progress.paused_for += now.saturating_sub(at);
+            }
+            log::info!("the recording goes on");
+        }
+    }
+
+    /// True while a recording is paused.
+    pub fn is_paused(&self) -> bool {
+        self.recording && self.recorder.is_paused()
+    }
+
+    /// The mark key: marks this moment in the recording that runs.
+    pub fn mark(&mut self, now: Duration) {
+        let Some(progress) = &mut self.progress else {
+            log::info!("nothing is recording, so no moment was marked");
+            return;
+        };
+        let at = progress.recorded(now);
+        progress.marks.push(at);
+        let seconds = at.as_secs();
+        log::info!(
+            "marked the moment at {}:{:02}",
+            seconds / 60,
+            seconds % 60
+        );
+    }
+
+    /// The recordings saved since the last call, each with its marks.
+    pub fn take_saved(&mut self) -> Vec<Saved> {
+        std::mem::take(&mut self.saved)
     }
 
     fn game_exit(&mut self) {
@@ -737,5 +990,320 @@ mod tests {
         s.tick(secs(100.0));
         assert_eq!(focuses.get(), 0);
         assert_eq!(calls(&s), [Call::Start]);
+    }
+
+    fn clock() -> LocalTime {
+        LocalTime {
+            year: 2026,
+            month: 12,
+            day: 10,
+            hour: 14,
+            minute: 3,
+            second: 22,
+        }
+    }
+
+    const BY_HAND: &str = "Recording 2026-12-10 14.03.22.mp4";
+
+    /// A session whose recorder can pause and whose clock stands still.
+    fn by_hand_session(folder: &Path) -> TestSession {
+        let mut recorder = FakeRecorder::new();
+        recorder.capabilities.pause = true;
+        let mut s = session_with(folder, recorder, config(), FakeWindow::in_front());
+        s.clock = clock;
+        s
+    }
+
+    /// Presses the record key and waits for the recording to run.
+    fn record_by_hand(s: &mut TestSession, at: f64) {
+        s.toggle_recording(secs(at), SystemTime::now());
+        assert_eq!(s.phase(), Phase::Starting);
+        s.tick(secs(at));
+        s.tick(secs(at + 1.0));
+        assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn a_recording_is_started_and_stopped_by_hand_with_no_game_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        assert_eq!(s.phase(), Phase::Idle);
+
+        record_by_hand(&mut s, 100.0);
+        assert_eq!(calls(&s), [Call::Start]);
+        assert!(s.recording_since().is_some(), "its file is not deleted");
+
+        s.toggle_recording(secs(160.0), SystemTime::now());
+
+        assert_eq!(calls(&s), [Call::Start, Call::Stop]);
+        assert_eq!(s.phase(), Phase::Idle);
+        assert!(dir.path().join(BY_HAND).exists());
+    }
+
+    #[test]
+    fn a_recording_by_hand_is_named_after_the_game_that_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.on_game(&DEADLOCK);
+        s.on_running(true);
+
+        record_by_hand(&mut s, 100.0);
+        s.toggle_recording(secs(160.0), SystemTime::now());
+
+        assert_eq!(s.phase(), Phase::GameRunning);
+        assert!(dir.path().join("Deadlock 2026-12-10 14.03.22.mp4").exists());
+    }
+
+    #[test]
+    fn a_second_press_within_a_second_of_starting_is_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        let wall = SystemTime::now();
+
+        s.toggle_recording(secs(100.0), wall);
+        s.toggle_recording(secs(100.3), wall);
+        s.toggle_recording(secs(100.9), wall);
+
+        assert_eq!(calls(&s), [Call::Start], "the bounce stopped nothing");
+        s.tick(secs(101.0));
+        s.tick(secs(102.0));
+        assert_eq!(s.phase(), Phase::Recording);
+
+        s.toggle_recording(secs(102.5), wall);
+        assert_eq!(calls(&s), [Call::Start, Call::Stop], "a real second press");
+    }
+
+    #[test]
+    fn match_rules_do_not_cut_a_recording_started_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        let wall = SystemTime::now();
+        s.on_game(&DEADLOCK);
+        s.on_running(true);
+        record_by_hand(&mut s, 100.0);
+
+        // A whole match, then the game closes.
+        s.on_event(started("7"), secs(110.0), wall);
+        s.on_event(map("start"), secs(111.0), wall);
+        s.tick(secs(112.0));
+        s.on_event(GameEvent::MatchEnded, secs(500.0), wall);
+        s.tick(secs(501.0));
+        s.on_running(false);
+        s.on_running(false);
+        s.tick(secs(600.0));
+
+        assert_eq!(calls(&s), [Call::Start], "one recording, never stopped");
+        assert_eq!(s.phase(), Phase::Recording);
+
+        s.toggle_recording(secs(700.0), wall);
+        assert!(dir.path().join(BY_HAND).exists());
+        assert!(!dir.path().join("7.mp4").exists());
+    }
+
+    #[test]
+    fn a_match_that_was_not_recorded_does_not_end_a_recording_started_in_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recorder = FakeRecorder::new();
+        recorder.starts = false;
+        let mut s = session_with(dir.path(), recorder, config(), FakeWindow::in_front());
+        s.clock = clock;
+        let wall = SystemTime::now();
+        s.on_running(true);
+        s.on_event(started("7"), secs(100.0), wall);
+        s.on_event(map("start"), secs(100.0), wall);
+        s.tick(secs(100.0));
+        assert_eq!(s.phase(), Phase::InMatch, "the match's start failed");
+
+        s.recorder_mut().starts = true;
+        record_by_hand(&mut s, 200.0);
+        s.on_event(GameEvent::MatchEnded, secs(300.0), wall);
+        s.tick(secs(301.0));
+
+        assert_eq!(s.phase(), Phase::Recording);
+        assert_eq!(s.recorder().stops(), 0);
+    }
+
+    #[test]
+    fn the_record_key_stops_a_match_s_recording_for_the_rest_of_the_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record(&mut s, "81");
+        let wall = SystemTime::now();
+
+        s.toggle_recording(secs(150.0), wall);
+
+        assert_eq!(calls(&s), [Call::Start, Call::Stop]);
+        assert!(dir.path().join("81.mp4").exists());
+        assert_eq!(s.phase(), Phase::InMatch);
+
+        // The map loading again does not start it over, and the match's end
+        // has nothing to save.
+        s.on_event(map("start"), secs(160.0), wall);
+        s.on_event(GameEvent::MatchEnded, secs(170.0), wall);
+        s.tick(secs(171.0));
+        assert_eq!(calls(&s), [Call::Start, Call::Stop]);
+        assert_eq!(s.phase(), Phase::GameRunning);
+    }
+
+    #[test]
+    fn the_record_key_saves_at_once_a_recording_in_its_stop_delay() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.config.stop_delay = Duration::from_secs(10);
+        record(&mut s, "82");
+        s.on_event(GameEvent::MatchEnded, secs(102.0), SystemTime::now());
+        assert_eq!(s.phase(), Phase::Finishing);
+
+        s.toggle_recording(secs(103.0), SystemTime::now());
+
+        assert!(dir.path().join("82.mp4").exists());
+        assert_eq!(calls(&s), [Call::Start, Call::Stop], "and no new one");
+    }
+
+    #[test]
+    fn a_paused_recording_is_resumed_and_stays_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record_by_hand(&mut s, 100.0);
+
+        s.toggle_pause(secs(110.0));
+        assert!(s.is_paused());
+        assert_eq!(s.phase(), Phase::Recording);
+        s.tick(secs(111.0));
+        s.toggle_pause(secs(120.0));
+        assert!(!s.is_paused());
+        s.toggle_recording(secs(130.0), SystemTime::now());
+
+        assert_eq!(
+            calls(&s),
+            [Call::Start, Call::Pause, Call::Resume, Call::Stop]
+        );
+        assert_eq!(fs_names(dir.path()), [BY_HAND]);
+    }
+
+    #[test]
+    fn a_paused_recording_can_be_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record_by_hand(&mut s, 100.0);
+        s.toggle_pause(secs(110.0));
+
+        s.toggle_recording(secs(120.0), SystemTime::now());
+
+        assert!(!s.is_paused());
+        assert_eq!(fs_names(dir.path()), [BY_HAND]);
+    }
+
+    #[test]
+    fn pausing_does_nothing_without_a_recording_or_a_recorder_that_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.toggle_pause(secs(10.0));
+        assert!(!s.is_paused());
+
+        let mut cannot = session(dir.path(), config());
+        record(&mut cannot, "5");
+        cannot.toggle_pause(secs(110.0));
+        assert!(!cannot.is_paused());
+        assert_eq!(calls(&cannot), [Call::Start]);
+    }
+
+    #[test]
+    fn a_marked_moment_is_kept_with_the_recording_it_is_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        // The recording runs from 101 s on.
+        record_by_hand(&mut s, 100.0);
+
+        s.mark(secs(111.0));
+        // Paused for 30 s: that time is not in the video.
+        s.toggle_pause(secs(120.0));
+        s.toggle_pause(secs(150.0));
+        s.mark(secs(151.0));
+        s.toggle_recording(secs(160.0), SystemTime::now());
+
+        assert_eq!(
+            s.take_saved(),
+            [Saved {
+                file: dir.path().join(BY_HAND),
+                marks: vec![secs(10.0), secs(20.0)],
+            }]
+        );
+        assert_eq!(s.take_saved(), [], "handed over once");
+    }
+
+    #[test]
+    fn a_match_s_recording_can_be_marked_too_and_nothing_is_marked_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        s.mark(secs(50.0));
+        record(&mut s, "9");
+
+        s.mark(secs(131.0));
+        s.on_event(GameEvent::MatchEnded, secs(200.0), SystemTime::now());
+
+        assert_eq!(
+            s.take_saved(),
+            [Saved {
+                file: dir.path().join("9.mp4"),
+                marks: vec![secs(30.0)],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_recording_by_hand_that_ends_by_itself_is_saved_and_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record_by_hand(&mut s, 100.0);
+
+        s.recorder_mut().end_recording();
+        s.tick(secs(200.0));
+
+        assert!(dir.path().join(BY_HAND).exists(), "what was recorded");
+        assert_eq!(calls(&s), [Call::Start, Call::Stop, Call::Start]);
+        s.tick(secs(201.0));
+        s.tick(secs(202.0));
+        assert_eq!(s.phase(), Phase::Recording);
+    }
+
+    #[test]
+    fn a_recording_by_hand_the_recorder_will_not_start_again_is_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record_by_hand(&mut s, 100.0);
+
+        // The disk is full: the recorder ends it and refuses a new one.
+        s.recorder_mut().end_recording();
+        s.recorder_mut().starts = false;
+        s.tick(secs(200.0));
+        s.tick(secs(201.0));
+
+        assert_eq!(s.phase(), Phase::Idle);
+        assert!(dir.path().join(BY_HAND).exists());
+        // The record key starts a new one; it does not "stop" the old.
+        s.recorder_mut().starts = true;
+        record_by_hand(&mut s, 300.0);
+    }
+
+    #[test]
+    fn quitting_saves_a_recording_started_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = by_hand_session(dir.path());
+        record_by_hand(&mut s, 100.0);
+
+        s.end_now();
+
+        assert!(dir.path().join(BY_HAND).exists());
+        assert_eq!(s.phase(), Phase::Idle);
+    }
+
+    fn fs_names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
     }
 }

@@ -2,7 +2,8 @@
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
 //! free space, keeping the PC awake, running a command with administrator
-//! rights, and the command Windows runs at login.
+//! rights, the command Windows runs at login, the time of day where the PC
+//! is, and the keys that are down with the hotkeys Windows reports.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -130,5 +131,60 @@ impl GameWindow for ProcessWindow {
 
     fn is_foreground(&self) -> bool {
         imp::is_foreground(&self.process)
+    }
+}
+
+/// A date and time of day as the PC's clock shows it, in its own time zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+}
+
+impl LocalTime {
+    /// As a file name can hold it: `2026-12-10 14.03.22`.
+    pub fn for_file_name(&self) -> String {
+        let Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+        } = self;
+        format!("{year:04}-{month:02}-{day:02} {hour:02}.{minute:02}.{second:02}")
+    }
+}
+
+/// What the PC's clock shows now. Off Windows it is the time in UTC.
+pub fn local_now() -> LocalTime {
+    imp::local_now()
+}
+
+/// The real keyboard and mouse, for hearing the hotkeys. Windows reports a
+/// registered hotkey to the thread that registered it, so one thread must
+/// make every call. Off Windows no key is ever down.
+#[derive(Default)]
+pub struct Keys;
+
+impl crate::hotkeys::Keyboard for Keys {
+    fn is_down(&self, virtual_key: u16) -> bool {
+        imp::key_is_down(virtual_key)
+    }
+
+    fn register(&mut self, id: i32, key: crate::hotkeys::Key) -> bool {
+        imp::register_hotkey(id, key)
+    }
+
+    fn unregister(&mut self, id: i32) {
+        imp::unregister_hotkey(id);
+    }
+
+    fn pressed(&mut self) -> Vec<i32> {
+        imp::pressed_hotkeys()
     }
 }
