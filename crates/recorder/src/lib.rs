@@ -23,9 +23,9 @@
 pub mod black;
 #[cfg(windows)]
 pub mod capture;
-pub mod choice;
 #[cfg(windows)]
 mod capture_sound;
+pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
 pub mod sound;
