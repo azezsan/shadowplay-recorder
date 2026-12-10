@@ -38,6 +38,10 @@ use windows::core::{BOOL, PCWSTR, PWSTR, w};
 use super::{DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 
+#[path = "windows_sound.rs"]
+mod sound;
+pub use sound::{apps_playing_sound, apps_with_a_window, microphones};
+
 fn wide(text: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain(Some(0)).collect()
 }

@@ -14,6 +14,7 @@ use crate::hotkeys::Hotkeys;
 use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
+use crate::sound::SoundSettings;
 
 /// The longest stop delay the app honours.
 const MAX_STOP_DELAY_SECONDS: u32 = 600;
@@ -92,6 +93,8 @@ pub struct Settings {
     /// has hotkeys, so the Tauri window's types leave it out.
     #[specta(skip)]
     pub hotkeys: Hotkeys,
+    /// The sound rows the built-in recorder records, and their switches.
+    pub sound: SoundSettings,
 
     // Quality and encoders (#78).
     /// How recordings look and how big they are. The new app's; today's
@@ -117,6 +120,7 @@ impl Default for Settings {
             chosen_apps: Vec::new(),
 
             hotkeys: Hotkeys::default(),
+            sound: SoundSettings::default(),
             quality: Quality::default(),
         }
     }
@@ -167,6 +171,8 @@ impl Settings {
         }
         self.chosen_apps = distinct_apps(&self.chosen_apps);
         self.chosen_apps.truncate(MOST_APPS);
+
+        self.sound = self.sound.normalized();
         self.quality = self.quality.normalized();
         self
     }
@@ -348,6 +354,10 @@ pub struct Draft {
     pub focus_on_match_start: bool,
     pub console_log: Option<String>,
 
+    /// The sound rows. Nothing in them is typed as a number, so nothing in
+    /// them is refused.
+    pub sound: SoundSettings,
+
     // Quality and encoders (#78).
     pub quality: QualityDraft,
 }
@@ -420,6 +430,9 @@ impl Draft {
             stop_delay_seconds: settings.stop_delay_seconds.to_string(),
             focus_on_match_start: settings.focus_on_match_start,
             console_log: settings.console_log.clone(),
+
+            sound: settings.sound.clone(),
+
             quality: QualityDraft::of(&settings.quality),
         }
     }
@@ -489,6 +502,7 @@ impl Draft {
 
             // Not the draft's: see the field.
             hotkeys: saved.hotkeys.clone(),
+            sound: self.sound.clone(),
             quality,
         }
         .normalized();
@@ -1069,6 +1083,44 @@ mod tests {
         assert_eq!(settings.max_size_gb, 1.0);
         assert_eq!(settings.reserve_gb, 1.0);
         assert_eq!(settings.stop_delay_seconds, 600);
+    }
+
+    #[test]
+    fn the_sound_rows_are_saved_with_the_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.sound.rows[1].level = 140;
+        settings.sound.rows[2].muted = true;
+        settings.sound.add_app("spotify.exe");
+        settings.sound.remove_microphone_noise = true;
+
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_sound_rows_gets_the_standard_four() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "{\"stopDelaySeconds\": 30}").unwrap();
+
+        let settings = Settings::load(&path);
+
+        assert_eq!(settings.stop_delay_seconds, 30);
+        assert_eq!(settings.sound, SoundSettings::default());
+    }
+
+    #[test]
+    fn a_draft_carries_the_sound_rows_through_a_save() {
+        let saved = Settings::default();
+        let mut draft = Draft::of(&saved);
+        draft.sound.rows[0].level = 999;
+
+        let checked = draft.check(&saved, |_| None).unwrap();
+
+        assert_eq!(checked.sound.rows[0].level, 200, "brought into range");
     }
 
     #[test]

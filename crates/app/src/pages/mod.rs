@@ -10,6 +10,7 @@ pub mod player;
 pub mod quality;
 pub mod settings;
 pub mod setup;
+pub mod sound;
 pub mod status;
 pub mod test_recording;
 pub mod update;

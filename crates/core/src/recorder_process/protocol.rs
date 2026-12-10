@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::game::GameIdentity;
+use crate::sound::SoundSettings;
 
 /// What the app asks of the recorder process.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +53,15 @@ pub enum Command {
     /// Pause the recording, or let it go on, in the same file. Answered by
     /// [`Event::Paused`] or [`Event::PauseFailed`].
     Pause { paused: bool },
+
+    /// The sound rows to record from now on, and the game whose sound the
+    /// Game row records, by its executable name. Not answered. Levels and
+    /// mutes take effect at once, in a recording that is running too; the
+    /// number of sound tracks and their names are set when one starts.
+    Sound {
+        sound: SoundSettings,
+        game: Option<String>,
+    },
 }
 
 /// How many apps can be chosen to record instead of the full screen.
@@ -401,6 +411,20 @@ mod tests {
              \"reason\":\"no session\"}\n"
         );
     }
+    #[test]
+    fn the_sound_rows_travel_with_the_game_they_are_for() {
+        let sound = Command::Sound {
+            sound: SoundSettings::default(),
+            game: Some("deadlock.exe".into()),
+        };
+
+        let line = encode(&sound);
+
+        assert!(line.starts_with("{\"command\":\"sound\",\"sound\":{\"rows\":["));
+        assert!(line.ends_with(",\"game\":\"deadlock.exe\"}\n"));
+        assert_eq!(decode::<Command>(&line), Some(sound));
+    }
+
     #[test]
     fn a_pause_says_which_way_and_is_answered_the_same_way() {
         assert_eq!(
