@@ -25,8 +25,10 @@ use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::DEADLOCK;
 use recorder_core::overlay::Overlay;
 use recorder_core::platform::ProcessWindow;
+use recorder_core::recorder::{Recorder, RecorderCheck};
 use recorder_core::settings::Settings;
 use recorder_core::setup::{self, default_recordings_folder};
+use recorder_core::shadowplay::ShadowPlayRecorder;
 use recorder_core::test_recording::TestRecordingError;
 use recorder_core::tray::{LAUNCHED_AT_LOGIN_FLAG, starts_hidden};
 use recorder_core::update::take_relaunch_mark;
@@ -44,6 +46,8 @@ pub struct AppState {
     /// until the app quits.
     pub settings_path: Option<PathBuf>,
     pub status: Mutex<Status>,
+    /// The setup checks the recorder in use needs.
+    pub recorder_checks: &'static [RecorderCheck],
     /// Asks the engine thread for something between its steps.
     pub engine_requests: Mutex<Sender<EngineRequest>>,
 }
@@ -91,14 +95,23 @@ pub fn export_bindings() {
         .expect("failed to export the TypeScript bindings");
 }
 
+/// The game's window.
+fn game_window() -> ProcessWindow {
+    ProcessWindow {
+        process: DEADLOCK.process,
+    }
+}
+
+/// The recorder this app records with. This is the one place that decides
+/// it; the engine and the setup checklist work with whatever it returns.
+fn recorder() -> impl Recorder + Send {
+    ShadowPlayRecorder::new(Overlay::default(), game_window())
+}
+
 /// Steps the engine once a second for the life of the app, and handles
 /// requests between steps.
-fn run_engine(app: AppHandle, requests: Receiver<EngineRequest>) {
-    let overlay = Overlay::default();
-    let window = ProcessWindow {
-        process: DEADLOCK.process,
-    };
-    let mut engine = Engine::new(&DEADLOCK, overlay, window, SystemHost);
+fn run_engine(app: AppHandle, recorder: impl Recorder, requests: Receiver<EngineRequest>) {
+    let mut engine = Engine::new(&DEADLOCK, recorder, game_window(), SystemHost);
     let started = Instant::now();
     loop {
         let state = app.state::<AppState>();
@@ -193,10 +206,12 @@ pub fn run() {
             let (request_sender, request_receiver) = mpsc::channel();
             let status = Status::idle(&DEADLOCK);
             tray::install(app.handle(), &status)?;
+            let recorder = recorder();
             app.manage(AppState {
                 settings: RwLock::new(settings),
                 settings_path,
                 status: Mutex::new(status),
+                recorder_checks: recorder.setup_checks(),
                 engine_requests: Mutex::new(request_sender),
             });
             // The window starts hidden (`visible: false`), so a launch at
@@ -217,7 +232,7 @@ pub fn run() {
             }
 
             let handle = app.handle().clone();
-            thread::spawn(move || run_engine(handle, request_receiver));
+            thread::spawn(move || run_engine(handle, recorder, request_receiver));
             update::start(app.handle().clone());
             Ok(())
         })

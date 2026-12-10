@@ -40,8 +40,12 @@ pub fn get_recent_activity() -> Vec<ActivityEntry> {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_setup_report(app: AppHandle) -> SetupReport {
-    let settings = app.state::<AppState>().settings.read().unwrap().clone();
-    tauri::async_runtime::spawn_blocking(move || setup::check(&settings, &DEADLOCK))
+    let state = app.state::<AppState>();
+    let settings = state.settings.read().unwrap().clone();
+    let recorder_checks = state.recorder_checks;
+    tauri::async_runtime::spawn_blocking(move || {
+        setup::check(&settings, &DEADLOCK, recorder_checks)
+    })
         .await
         .expect("the setup check panicked")
 }

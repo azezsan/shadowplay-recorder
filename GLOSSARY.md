@@ -27,8 +27,12 @@ _Avoid_: State, mode
 ### Recording
 
 **Recording**:
-The video file ShadowPlay writes for one match.
+The video file the recorder writes for one match.
 _Avoid_: Clip, capture, video
+
+**Recorder**:
+The part of the app that makes the recording: it starts one, says whether it has started, stops and saves it, and says where the file is. ShadowPlay is the only recorder today, and the app that starts the engine chooses it.
+_Avoid_: Capturer, backend
 
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
@@ -76,7 +80,7 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 ### App
 
 **Setup checklist**:
-The three conditions that must hold before a match can be recorded: the overlay is reachable, Deadlock writes its console log, and a recordings folder is set.
+The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
 
 **Activity**:
 The running list of what the recorder did, shown in the window and written to a log file.

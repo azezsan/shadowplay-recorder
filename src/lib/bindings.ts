@@ -149,9 +149,9 @@ export type Phase =
  *  recording never started).
  */
 "inMatch" | 
-/**  Start commands are being sent; no recording file yet. */
+/**  A recording was asked for and has not started yet. */
 "starting" | 
-/**  A recording file exists for the current match. */
+/**  A recording is running for the current match. */
 "recording" | 
 /**  The match ended and the recording is kept running for the stop delay. */
 "finishing";
@@ -190,7 +190,8 @@ export type Settings = {
 };
 
 export type SetupReport = {
-	overlay: OverlayState,
+	/**  `None` when the recorder does not need the overlay. */
+	overlay: OverlayState | null,
 	consoleLog: ConsoleLogState,
 	recordingsFolder: FolderState,
 };

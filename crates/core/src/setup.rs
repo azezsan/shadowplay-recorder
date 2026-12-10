@@ -1,5 +1,7 @@
-//! The setup checklist: the three things that must be true before a match
-//! can be recorded, each with a state the UI can explain and fix.
+//! The setup checklist: the things that must be true before a match can be
+//! recorded, each with a state the UI can explain and fix. The console log
+//! and the recordings folder are always checked; the recorder in use says
+//! which other checks it needs (`Recorder::setup_checks`).
 
 use std::path::{Path, PathBuf};
 
@@ -7,6 +9,7 @@ use serde::Serialize;
 
 use crate::game::GameProfile;
 use crate::overlay::{Overlay, Probe};
+use crate::recorder::RecorderCheck;
 use crate::settings::Settings;
 use crate::{overlay_setup, platform, steam};
 
@@ -48,22 +51,31 @@ pub enum FolderState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupReport {
-    pub overlay: OverlayState,
+    /// Null when the recorder in use does not need the overlay.
+    pub overlay: Option<OverlayState>,
     pub console_log: ConsoleLogState,
     pub recordings_folder: FolderState,
 }
 
 impl SetupReport {
     pub fn is_ready(&self) -> bool {
-        self.overlay == OverlayState::Ready
+        self.overlay.is_none_or(|overlay| overlay == OverlayState::Ready)
             && self.console_log == ConsoleLogState::Ready
             && self.recordings_folder == FolderState::Ready
     }
 }
 
-pub fn check(settings: &Settings, game: &GameProfile) -> SetupReport {
+/// Checks the setup now. `recorder_checks` are the checks the recorder in
+/// use needs.
+pub fn check(
+    settings: &Settings,
+    game: &GameProfile,
+    recorder_checks: &[RecorderCheck],
+) -> SetupReport {
     SetupReport {
-        overlay: overlay_state(),
+        overlay: recorder_checks
+            .contains(&RecorderCheck::Overlay)
+            .then(overlay_state),
         console_log: console_log_state(settings, game, platform::steam_root().as_deref()),
         recordings_folder: folder_state(settings),
     }
@@ -166,12 +178,39 @@ mod tests {
 
     use super::*;
     use crate::game::DEADLOCK;
+    use crate::recorder::RecorderCheck;
 
     const UNPATCHED: &str = r#"{"switches":["nv-osc=true"]}"#;
     const PATCHED: &str = r#"{"switches":["nv-remote-debugging-port=49222"]}"#;
 
     fn unreachable() -> Probe {
         Probe::Unreachable("connection refused".into())
+    }
+
+    #[test]
+    fn runs_only_the_checks_the_recorder_needs() {
+        let settings = Settings::default();
+        let without = check(&settings, &DEADLOCK, &[]);
+        assert_eq!(without.overlay, None, "no overlay check asked for");
+        assert_eq!(without.recordings_folder, FolderState::NotSet);
+
+        let with = check(&settings, &DEADLOCK, &[RecorderCheck::Overlay]);
+        assert!(with.overlay.is_some());
+    }
+
+    #[test]
+    fn a_check_the_recorder_does_not_need_never_holds_up_the_setup() {
+        let report = SetupReport {
+            overlay: None,
+            console_log: ConsoleLogState::Ready,
+            recordings_folder: FolderState::Ready,
+        };
+        assert!(report.is_ready());
+        let report = SetupReport {
+            overlay: Some(OverlayState::NotReachable),
+            ..report
+        };
+        assert!(!report.is_ready());
     }
 
     #[test]
