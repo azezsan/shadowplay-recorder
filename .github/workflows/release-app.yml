@@ -50,11 +50,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: app-release
-      # FFmpeg: the package takes FFmpeg's libraries from `$FFMPEG_DIR/bin`
-      # (scripts/app-package.ts, `ffmpegLibraries`). The step that fetches
-      # the pinned FFmpeg for the build belongs here, before the build, and
-      # must export FFMPEG_DIR to $GITHUB_ENV. Until it does, the pack step
-      # fails rather than publish an app without them.
+      # The pinned FFmpeg the app is built against. The package takes its
+      # libraries from `$FFMPEG_DIR/bin` (scripts/app-package.ts,
+      # `ffmpegLibraries`). The bindings are generated with libclang, which
+      # the runner has as part of LLVM.
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
+      - name: Fetch the pinned FFmpeg
+        run: |
+          node scripts/ffmpeg.ts
+          echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
       # The recorder process's build script downloads the pinned OBS runtime
       # and places it beside the exe (crates/recorder/build.rs); the package
       # takes it from there.

@@ -36,6 +36,30 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: <https://github.com/tauri-apps/tray-icon> at 0.25.
 - **Licence**: MIT or Apache License 2.0.
 
+## FFmpeg
+
+- **What**: the libraries that read and decode video files, shipped beside the app as DLLs, unchanged.
+- **Source**: <https://ffmpeg.org> at 9.1, as built by <https://github.com/BtbN/FFmpeg-Builds> (the shared GPL build for 64-bit Windows; the exact file and its checksum are in `scripts/ffmpeg.ts`). The build includes x264 and x265 among other libraries; its own `LICENSE.txt` lists them and ships with the DLLs.
+- **Licence**: GNU General Public License, version 3 or later.
+
+## ffmpeg-next
+
+- **What**: the Rust bindings to FFmpeg.
+- **Source**: <https://github.com/zmwangx/rust-ffmpeg> at 9.1.0.
+- **Licence**: WTFPL.
+
+## cpal
+
+- **What**: sound output.
+- **Source**: <https://github.com/RustAudio/cpal> at 0.18.
+- **Licence**: Apache License 2.0.
+
+## sysinfo
+
+- **What**: the processor and memory figures in the player's readout.
+- **Source**: <https://github.com/GuillaumeGomez/sysinfo> at 0.40.
+- **Licence**: MIT.
+
 ## OBS Studio
 
 - **What**: the engine that captures, encodes and writes recordings (libobs), with its capture, sound and encoder modules, and the FFmpeg and x264 builds it comes with. It ships inside the app as the OBS runtime: the files of the official Windows build, unmodified.

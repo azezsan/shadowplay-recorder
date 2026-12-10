@@ -38,6 +38,8 @@ pub enum AppEvent {
     /// Show the window, opening it if it is closed.
     ShowWindow,
     OpenRecordingsFolder,
+    /// Play this video file on the player page.
+    PlayVideo(std::path::PathBuf),
     /// Exit now. Whatever was recording has already been stopped or saved.
     Quit,
 }
@@ -148,6 +150,10 @@ fn handle(event: AppEvent, cx: &mut App) {
                 show_window(cx);
             }
         },
+        AppEvent::PlayVideo(video) => {
+            crate::pages::player::play(video, cx);
+            show_window(cx);
+        }
         AppEvent::Quit => cx.quit(),
     }
 }
@@ -216,7 +222,7 @@ fn open_window(cx: &mut App) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::Path;
     use std::time::SystemTime;
@@ -241,7 +247,7 @@ mod tests {
 
     /// Starts the app as `main` does, without a tray or an engine thread.
     /// The returned sender stands in for both.
-    fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
+    pub(crate) fn start_app(hidden: bool, cx: &mut TestAppContext) -> Sender<AppEvent> {
         start_app_reporting_to(None, hidden, cx)
     }
 
@@ -279,7 +285,7 @@ mod tests {
     }
 
     /// Clicks the element `id`.
-    fn click(id: impl Into<ElementId>, cx: &mut TestAppContext) {
+    pub(crate) fn click(id: impl Into<ElementId>, cx: &mut TestAppContext) {
         let window = cx.windows()[0];
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -301,19 +307,19 @@ mod tests {
         .unwrap_or_else(|| panic!("entry {place} shows no text"))
     }
 
-    fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
+    pub(crate) fn send(events: &Sender<AppEvent>, event: AppEvent, cx: &mut TestAppContext) {
         events.send_blocking(event).unwrap();
         cx.run_until_parked();
     }
 
     /// The text of the element `id` in the app's one window.
-    fn shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
+    pub(crate) fn shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
         let id = id.into();
         try_shown(id.clone(), cx).unwrap_or_else(|| panic!("{id} shows no text"))
     }
 
     /// The text of the element `id`, or `None` if the window does not show it.
-    fn try_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> Option<String> {
+    pub(crate) fn try_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> Option<String> {
         let windows = cx.windows();
         assert_eq!(windows.len(), 1, "the app should have one window open");
         cx.update_window(windows[0], |_, window, cx| {

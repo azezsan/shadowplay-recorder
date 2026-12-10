@@ -20,6 +20,9 @@ gpui-kit = "=0.13.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
 recorder-core = { path = "../core" }
+recorder-media = { path = "../media" }
+# The readout's processor and memory use of this process.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 recorder-site-window = { path = "../site-window" }
 # The version Tauri locks. A newer one needs a newer GTK on Linux, and since
 # only one GTK may be linked, Cargo would raise Tauri to match. Raise this
@@ -31,4 +34,5 @@ velopack = "=1.2.161"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+recorder-media = { path = "../media", features = ["test-support"] }
 tempfile = "3"
