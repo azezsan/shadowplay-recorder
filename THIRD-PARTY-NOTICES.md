@@ -35,3 +35,9 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the new app's tray icon and its menu.
 - **Source**: <https://github.com/tauri-apps/tray-icon> at 0.25.
 - **Licence**: MIT or Apache License 2.0.
+
+## Velopack
+
+- **What**: the new app's Setup and the updater installed beside it (`Update.exe`), and the library the app checks for updates with.
+- **Source**: <https://github.com/velopack/velopack> at 1.2.161.
+- **Licence**: MIT.

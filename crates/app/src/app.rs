@@ -22,6 +22,7 @@ use recorder_core::setup::Check;
 use crate::pages::activity::Report;
 use crate::pages::setup::Checklist;
 use crate::tray::Tray;
+use crate::update::LiveStatus;
 use crate::window::{self, MainWindow};
 
 /// Something that happened outside the window.
@@ -104,6 +105,9 @@ pub fn start(
 fn handle(event: AppEvent, cx: &mut App) {
     match event {
         AppEvent::Status(status) => {
+            if let Some(live) = cx.try_global::<LiveStatus>() {
+                live.set(&status);
+            }
             if let Some(tray) = &cx.global::<Shell>().tray {
                 tray.show_status(&status);
             }

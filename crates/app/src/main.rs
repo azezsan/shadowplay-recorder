@@ -24,10 +24,12 @@ mod app;
 mod engine;
 mod pages;
 mod tray;
+mod update;
 mod window;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use async_channel::Sender;
 use gpui_kit::QuitMode;
@@ -37,6 +39,7 @@ use recorder_core::report::ReportSource;
 use recorder_core::settings::Settings;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::tray::starts_hidden;
+use recorder_core::update::take_relaunch_mark;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
@@ -53,6 +56,8 @@ const LOG_FOLDER: &str = "logs";
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
 
 fn main() -> ExitCode {
+    // First: the Setup and the updater start the app only to have it exit.
+    update::startup();
     let (events, received) = async_channel::unbounded();
     let activity = activity::install(events.clone());
     let data_folder = dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER));
@@ -83,7 +88,12 @@ fn main() -> ExitCode {
         dirs::desktop_dir(),
     );
     let recordings_folder = settings.recordings_folder.clone().map(PathBuf::from);
-    let hidden = starts_hidden(std::env::args(), false, false);
+    let relaunch_marker =
+        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(update::RELAUNCH_MARKER));
+    let after_update = relaunch_marker
+        .as_deref()
+        .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
+    let hidden = starts_hidden(std::env::args(), false, after_update);
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -93,6 +103,7 @@ fn main() -> ExitCode {
             gpui_kit::init(cx);
             let status = Status::idle();
             let engine = engine::spawn(settings, events.clone());
+            update::start(engine.clone(), events.clone(), relaunch_marker, cx);
             let tray = tray::install(&status, move |action| {
                 let event = match action {
                     TrayAction::OpenWindow => AppEvent::ShowWindow,

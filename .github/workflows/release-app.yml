@@ -1,0 +1,65 @@
+name: Release the new app
+
+# Pushing a tag `app-vX.Y.Z` builds the new app (crates/app), packs it with
+# Velopack into a per-user Setup and update packages, and publishes them as a
+# GitHub pre-release. A pre-release is never the repository's latest release,
+# which is the only one the Tauri app's updater reads, so installed copies of
+# the Tauri app never see it. The new app reads pre-releases.
+# The Tauri app is released by release.yml, on tags `vX.Y.Z`.
+# How to cut and undo a release is in CLAUDE.md, "Releasing".
+
+on:
+  push:
+    tags: ["app-v*"]
+
+# Two tags pushed at once must not pack against each other's packages.
+concurrency:
+  group: release-app
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Full history, to check the tagged commit is on main.
+          fetch-depth: 0
+      # The scripts use nothing but Node itself, so nothing is installed.
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
+
+      - name: Tag matches the app version
+        run: node scripts/app-release-tag.ts "$GITHUB_REF_NAME"
+      - name: Tagged commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-release
+      # FFmpeg: the package takes FFmpeg's libraries from `$FFMPEG_DIR/bin`
+      # (scripts/app-package.ts, `ffmpegLibraries`). The step that fetches
+      # the pinned FFmpeg for the build belongs here, before the build, and
+      # must export FFMPEG_DIR to $GITHUB_ENV. Until it does, the pack step
+      # fails rather than publish an app without them.
+      - run: cargo build --release --locked -p recorder-app
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Velopack's packer
+        run: dotnet tool install --global vpk --version "$(node scripts/app-package.ts vpk-version)"
+      - name: Pack the Setup and the update packages
+        run: node scripts/app-package.ts pack
+      - name: Publish as a pre-release
+        run: node scripts/app-package.ts publish "$GITHUB_REF_NAME"
