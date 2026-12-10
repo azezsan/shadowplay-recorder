@@ -41,7 +41,10 @@ pub struct GameChoice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Where ShadowPlay saves recordings. Nothing is recorded while unset.
+    /// Where recordings are saved. Nothing is recorded while unset. For
+    /// today's app it is the one folder ShadowPlay saves a game's
+    /// recordings in; for the new app it holds one folder per game (see
+    /// `holds_game_folders`).
     pub recordings_folder: Option<String>,
     pub retention_rule: RetentionRule,
     /// Size cap for the recordings folder, in GB. Kept while fill the disk

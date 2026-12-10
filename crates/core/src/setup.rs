@@ -247,13 +247,20 @@ fn explain_folder(state: FolderState, settings: &Settings, videos: Option<&Path>
         None => "a folder inside your Videos folder".into(),
     };
     match state {
-        FolderState::Ready => Check::ready(id, "The recordings folder is set".into()),
+        FolderState::Ready => {
+            let folder = settings.recordings_folder.as_deref().unwrap_or_default();
+            Check::ready(
+                id,
+                format!("Recordings go in {folder}, in a folder for each game"),
+            )
+        }
         FolderState::NotSet => Check::missing(
             id,
             "No recordings folder is set".into(),
             format!(
                 "Choose a recordings folder in Settings. Nothing is recorded until one is \
-                 set. A good place is {suggestion}."
+                 set. Each game gets a folder of its own inside it. A good place is \
+                 {suggestion}."
             ),
         ),
         FolderState::Missing => {
@@ -262,8 +269,8 @@ fn explain_folder(state: FolderState, settings: &Settings, videos: Option<&Path>
                 id,
                 "The recordings folder does not exist".into(),
                 format!(
-                    "Create {folder} again, or choose another folder in Settings. A good \
-                     place is {suggestion}."
+                    "Create {folder} again, or choose another folder in Settings. Each \
+                     game gets a folder of its own inside it. A good place is {suggestion}."
                 ),
             )
         }
@@ -490,7 +497,26 @@ mod tests {
             find(&checks, RECORDINGS_FOLDER_CHECK).clone()
         };
 
+        // The folder that holds the games' folders, not one game's.
+        let dir = tempfile::tempdir().unwrap();
+        let ready = folder(&settings_with_folder(dir.path()), Some(&videos));
+        assert!(ready.ready);
+        assert_eq!(
+            ready.title,
+            format!(
+                "Recordings go in {}, in a folder for each game",
+                dir.path().display()
+            )
+        );
+
         let not_set = folder(&Settings::default(), Some(&videos));
+        assert!(
+            not_set
+                .help
+                .as_deref()
+                .unwrap()
+                .contains("Each game gets a folder of its own inside it"),
+        );
         assert_eq!(not_set.title, "No recordings folder is set");
         let help = not_set.help.unwrap();
         assert!(help.contains(&suggested), "{help}");
