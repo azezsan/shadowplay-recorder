@@ -46,6 +46,9 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
+  # A file on the clipboard, for sharing.
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
 ] }
 # The safe registry API, for the login entry. The version Tauri's autostart
 # plugin already locks.
