@@ -163,7 +163,7 @@ mod tests {
     use crate::game::DEADLOCK;
 
     fn status(phase: Phase, test_recording_running: bool) -> Status {
-        Status::new(DEADLOCK.name, phase, None, test_recording_running)
+        Status::new(&DEADLOCK.name, phase, None, test_recording_running)
     }
 
     #[test]

@@ -107,7 +107,7 @@ struct Match {
 pub struct Session<R: Recorder, W: GameWindow> {
     pub config: SessionConfig,
     /// The name of the game being followed, for the activity.
-    game: &'static str,
+    game: String,
     recorder: R,
     window: W,
     running: bool,
@@ -123,7 +123,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     pub fn new(config: SessionConfig, recorder: R, window: W) -> Self {
         Self {
             config,
-            game: "The game",
+            game: "The game".to_string(),
             recorder,
             window,
             running: false,
@@ -181,7 +181,7 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
     /// Names the game whose process `on_running` reports on from now on.
     /// Call it only while no game is running.
     pub fn on_game(&mut self, game: &GameIdentity) {
-        self.game = game.name;
+        self.game = game.name.to_string();
         self.window.follow(game);
     }
 

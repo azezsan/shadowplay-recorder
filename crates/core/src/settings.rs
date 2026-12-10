@@ -89,7 +89,7 @@ impl Settings {
         let Some(folder) = &self.recordings_folder else {
             return false;
         };
-        let subfolder = Path::new(folder).join(game.name);
+        let subfolder = Path::new(folder).join(&*game.name);
         if !subfolder.is_dir() {
             return false;
         }

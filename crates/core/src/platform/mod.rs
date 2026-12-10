@@ -1,6 +1,7 @@
 //! The only code that calls the operating system directly: finding the game
-//! process, moving its window to the foreground, locating Steam, reading a
-//! disk's free space, and running a command with administrator rights.
+//! process, describing the app in front, moving the game's window to the
+//! foreground, locating Steam, reading a disk's free space, and running a
+//! command with administrator rights.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -8,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::game::GameIdentity;
+use crate::recognise::{AppFiles, FrontApp};
 use crate::session::GameWindow;
 
 #[cfg(windows)]
@@ -21,6 +23,24 @@ mod imp;
 /// True if a process with this executable name exists (case-insensitive).
 pub fn is_process_running(name: &str) -> bool {
     imp::is_process_running(name)
+}
+
+/// The app whose window is in front. `None` when no window is, or its
+/// process cannot be told.
+pub fn front_app() -> Option<FrontApp> {
+    imp::front_app()
+}
+
+/// What the files of the exe at `path` say about it: its product name, the
+/// names beside it, and whether Windows lists it as a game. See
+/// `docs/apis/windows-games.md`.
+pub fn app_files(path: &str) -> AppFiles {
+    imp::app_files(path)
+}
+
+/// Where Windows is installed, such as `C:\Windows`.
+pub fn windows_folder() -> Option<String> {
+    imp::windows_folder()
 }
 
 /// Where Steam is installed.
@@ -59,16 +79,16 @@ pub fn run_elevated(program: &Path, arguments: &str) -> Result<u32, ElevationErr
 /// Before any game is followed there is no window.
 #[derive(Default)]
 pub struct ProcessWindow {
-    process: &'static str,
+    process: String,
 }
 
 impl GameWindow for ProcessWindow {
     fn follow(&mut self, game: &GameIdentity) {
-        self.process = game.process;
+        self.process = game.process.to_string();
     }
 
     fn focus(&mut self) -> bool {
-        let focused = imp::focus_process(self.process);
+        let focused = imp::focus_process(&self.process);
         if !focused {
             log::warn!("could not bring {} to the foreground", self.process);
         }
@@ -76,6 +96,6 @@ impl GameWindow for ProcessWindow {
     }
 
     fn is_foreground(&self) -> bool {
-        imp::is_foreground(self.process)
+        imp::is_foreground(&self.process)
     }
 }
