@@ -7592,6 +7592,7 @@ dependencies = [
  "jiff 1.1.1",
  "log",
  "recorder-core",
+ "recorder-site-window",
  "tempfile",
  "tray-icon",
  "velopack",
@@ -7625,6 +7626,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "recorder-site-window"
+version = "0.1.1"
+dependencies = [
+ "async-channel",
+ "log",
+ "raw-window-handle",
+ "recorder-core",
+ "serde_json",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
 ]
 
 [[package]]

@@ -127,6 +127,32 @@ _Avoid_: Pinned, favourite, protected
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
 
+### Posting
+
+**Site**:
+A place a video is posted to by driving its own page: X, TikTok, Instagram or YouTube. A site has a name, a host and a step list.
+_Avoid_: Platform, network, destination
+
+**Site window**:
+A window of the app's own that holds one site's page. It is kept off screen and comes up only when the user is needed.
+_Avoid_: Browser, webview, popup
+
+**Profile folder**:
+The folder holding one site's sign-in and cache, apart from every other site's. Signing out of a site deletes it.
+_Avoid_: Session, cookie jar
+
+**Step**:
+One thing the app does on a site's page, or waits for there: go to an address, wait for an element, attach the file, type, click, wait for a sign of success.
+_Avoid_: Action, command
+
+**Step list**:
+The steps that post a video to one site, in order. It is data, so a changed page is a data fix.
+_Avoid_: Script, recipe, flow
+
+**Hand-over**:
+Leaving the post to the user, with the site window up, after a required step ran out of time.
+_Avoid_: Fallback, manual mode
+
 ### Editing
 
 **Edit**:
