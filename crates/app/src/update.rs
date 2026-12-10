@@ -134,9 +134,8 @@ impl Updates {
                     let _attempt = updates.0.attempt.lock().unwrap();
                     updates.attempt(VelopackUpdater::new(), true)
                 };
-                if matches!(outcome, Outcome::Installed { .. }) {
-                    return;
-                }
+                // After an install the app is quitting. Should it still be
+                // here later, the updater gave up, and this tries again.
                 thread::sleep(next_attempt_after(&outcome));
             }
         });
