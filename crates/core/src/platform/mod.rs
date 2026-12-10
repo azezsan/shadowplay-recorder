@@ -1,11 +1,13 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, and running a command with administrator rights.
+//! free space, running a command with administrator rights, and the command
+//! Windows runs at login.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::game::GameIdentity;
@@ -65,6 +67,18 @@ pub struct DiskSpace {
 /// The disk holding `path`, which must exist.
 pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     imp::disk_space(path)
+}
+
+/// The command Windows runs under `name` when this user logs in. `None` when
+/// there is none, or Task Manager's startup list has it switched off.
+pub fn login_command(name: &str) -> io::Result<Option<String>> {
+    imp::login_command(name)
+}
+
+/// Sets the command Windows runs under `name` when this user logs in, or
+/// removes it. Setting it also switches it back on in Task Manager's list.
+pub fn set_login_command(name: &str, command: Option<&str>) -> io::Result<()> {
+    imp::set_login_command(name, command)
 }
 
 /// Why a program could not be run with administrator rights.

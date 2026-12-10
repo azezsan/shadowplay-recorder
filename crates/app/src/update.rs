@@ -485,6 +485,7 @@ mod tests {
     use super::*;
     use crate::app::{self, AppEvent};
     use crate::pages::activity::Report;
+    use crate::settings::SettingsStore;
 
     fn recording() -> Status {
         Status::new(
@@ -714,7 +715,8 @@ mod tests {
                 },
                 None,
             );
-            app::start(Status::idle(), received, None, None, report, true, cx);
+            let settings = SettingsStore::detached(Default::default());
+            app::start(Status::idle(), received, None, settings, report, true, cx);
         });
         assert!(status.may_install());
 
