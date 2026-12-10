@@ -15,6 +15,8 @@ use jiff::tz::TimeZone;
 use recorder_core::activity::{Entry, Level, Recent};
 use recorder_core::report::ReportSource;
 
+/// The name on the page's tab.
+pub const PAGE: &str = "Activity";
 /// The element id of the list of entries. An entry's message is the
 /// element at its place in the list, counted from the newest at 0.
 pub const ENTRIES: &str = "activity-entries";
