@@ -14,6 +14,8 @@ The packer and the crate must be the same version: the packer puts its own `Upda
 
 **To raise the version:** change the `velopack` line in `crates/app/Cargo.toml`, run `pnpm check`, and read the Velopack release notes for a change to the package layout or to `Update.exe`'s arguments. Installed copies keep the `Update.exe` they were installed with until an update replaces it.
 
+**Advisories ignored for it:** `velopack` 1.2.161 needs `zip` 8.6, which has eight open advisories fixed only in `zip` 9. They concern `ZipArchive::extract`, `ZipStreamReader`, AES entries and the `legacy-zip` feature. Velopack uses none of these: it reads a package with `ZipArchive::by_index` and writes each entry itself to a path of its own. `deny.toml` ignores the eight by id. The 1.3 pre-releases of Velopack are built on `zip` 9; when a stable one is out, raise the version and delete those lines.
+
 ## What a release is made of
 
 `vpk pack` turns a folder of files into these, named after the pack id and the channel `win`:

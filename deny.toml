@@ -11,6 +11,20 @@ ignore = [
   # advisory excludes processes that never fork, which includes everything on
   # Windows, and Tauri pins cookie ^0.18, which has no fixed release.
   { id = "RUSTSEC-2026-0594", reason = "Windows-only app never forks; no fixed cookie 0.18" },
+  # zip 8.6 (via velopack 1.2.161, which needs ^8.6; the fixes are in zip 9).
+  # All eight are in `ZipArchive::extract`, `ZipStreamReader`, AES entries or
+  # the `legacy-zip` feature. Velopack uses none of them: it builds zip with
+  # `deflate` only and copies entries out one at a time to paths of its own
+  # (velopack's bundle.rs). Remove these with the Velopack release built on
+  # zip 9; see docs/apis/velopack.md.
+  { id = "RUSTSEC-2026-0367", reason = "ZipArchive::extract permission bits; velopack does not call it" },
+  { id = "RUSTSEC-2026-0368", reason = "ZipArchive::extract symlinks; velopack does not call it" },
+  { id = "RUSTSEC-2026-0369", reason = "extract() permissions through symlinks; velopack does not call it" },
+  { id = "RUSTSEC-2026-0429", reason = "ZipArchive::extract symlink buffer; velopack does not call it" },
+  { id = "RUSTSEC-2026-0545", reason = "AES entries; velopack builds zip without aes-crypto" },
+  { id = "RUSTSEC-2026-0546", reason = "ZipArchive::extract symlink chains; velopack does not call it" },
+  { id = "RUSTSEC-2026-0547", reason = "legacy-zip feature; velopack does not enable it" },
+  { id = "RUSTSEC-2026-0548", reason = "ZipStreamReader; velopack reads with ZipArchive" },
 ]
 
 [licenses]
@@ -23,6 +37,8 @@ allow = [
   "BSD-3-Clause",
   "BSL-1.0",
   "CC0-1.0",
+  # webpki-roots: Mozilla's root certificates as data, for velopack's HTTPS.
+  "CDLA-Permissive-2.0",
   "ISC",
   "MIT",
   "MPL-2.0",
