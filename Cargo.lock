@@ -7288,6 +7288,8 @@ dependencies = [
  "image",
  "log",
  "recorder-core",
+ "recorder-site-window",
+ "tempfile",
  "tray-icon",
 ]
 
@@ -7304,6 +7306,20 @@ dependencies = [
  "tungstenite",
  "ureq",
  "windows 0.62.2",
+]
+
+[[package]]
+name = "recorder-site-window"
+version = "0.1.1"
+dependencies = [
+ "async-channel",
+ "log",
+ "raw-window-handle",
+ "recorder-core",
+ "serde_json",
+ "webview2-com",
+ "windows 0.62.2",
+ "wry",
 ]
 
 [[package]]

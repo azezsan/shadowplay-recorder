@@ -1,0 +1,27 @@
+[package]
+name = "recorder-site-window"
+description = "The web page inside a site window: a locked-down webview and the calls that drive it"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel = "2"
+log = "0.4"
+raw-window-handle = "0.6"
+recorder-core = { path = "../core" }
+serde_json = "1"
+# The version Tauri locks, so that one WebView2 binding is built. Raise it
+# when the Tauri app is gone. See docs/apis/webview2.md.
+wry = { version = "=0.57.2", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+] }

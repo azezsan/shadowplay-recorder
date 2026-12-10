@@ -16,7 +16,7 @@ What changes, and when:
 Rules for rewrite code:
 
 - Logic still goes in a core with no window, media or graphics dependency, and behaviour is still tested through the engine step with fakes. A fake recorder takes the place of the fake overlay.
-- Windows-only code may live in the core's `platform` module and in the capture code of the built-in recorder, and nowhere else. Everything except real capture must build, run and be tested on macOS.
+- Windows-only code may live in the core's `platform` module, in `recorder-site-window`'s `windows.rs` (WebView2 and the site window's place) and in the capture code of the built-in recorder, and nowhere else. Everything except real capture must build, run and be tested on macOS.
 - "The shell crate has no tests" and "commit the regenerated bindings" are rules for the Tauri shell. They do not carry over to the new window.
 - New crates, their names and their commands are decided by the tickets that add them. Read the workspace `Cargo.toml` and each crate's own doc comment for the layout as it is now; the Layout section below lists only today's app until those tickets update it.
 - `pnpm check` stays the one check, and the tickets extend it as crates arrive.
@@ -59,7 +59,7 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 ## Rules that hold everywhere
 
 - The app only works on Windows with an NVIDIA GPU, and agents work on macOS. Code that calls Windows goes in `recorder-core`'s `platform` module and nowhere else. Everything else must build and be tested on macOS.
-- On macOS `pnpm check` also lints `recorder-core` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
+- On macOS `pnpm check` also lints `recorder-core` and `recorder-site-window` for the Windows target. Neither shell crate can be cross-checked, so keep Windows-only code out of both. For the new app the reason is GPUI's build script: for Windows it embeds an app manifest with a resource compiler (`llvm-rc`), which macOS does not have.
 - The Tauri shell crate has no tests, because its test binary cannot load on Windows. Put logic in `recorder-core`.
 - The new app's tests drive it through its event channel with GPUI's test context and read what the window shows. They cover what the window does, not the tray or the real platform window.
 - Behaviour is tested through the engine step with fakes, not through the UI. Recording a real match is verified by the owner by hand.
@@ -72,7 +72,8 @@ Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by
 One line per area. Details live in each module's own doc comment.
 
 - `crates/app/` is `recorder-app`, the new app: the engine thread, the tray, the window and its pages. Start at `crates/app/src/main.rs`.
-- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks. Start at `crates/core/src/lib.rs`.
+- `crates/core/` is `recorder-core`: match detection, the match session, the recorder interface and the ShadowPlay recorder behind it, the overlay client, recordings, setup checks, and the site browser (step lists and the driver that runs them). Start at `crates/core/src/lib.rs`.
+- `crates/site-window/` is `recorder-site-window`: the web page in a site window, its lockdown, and how a driver on another thread reaches it. No GPUI. Start at `crates/site-window/src/lib.rs` and `docs/apis/webview2.md`.
 - `src-tauri/` is the desktop shell: the engine thread, commands and events. Start at `src-tauri/src/lib.rs`.
 - `src/` is the Svelte UI. `src/lib/components/` has one component per section of the window, and `src/lib/components/ui/` is shadcn-svelte's generated code.
 - `scripts/` holds the multi-step pnpm scripts, in TypeScript.

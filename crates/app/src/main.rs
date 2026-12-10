@@ -10,6 +10,8 @@
 //! - the app state and its window (`app`), which receive the events on the
 //!   main thread. The window is built from pages (`pages`).
 //!
+//! A site's own page opens in a window apart from that one (`site_window`).
+//!
 //! Nothing here may call Windows directly: that belongs in the core's
 //! `platform` module. This crate must build and run on macOS, where the
 //! engine stays idle.
@@ -20,6 +22,7 @@
 mod app;
 mod engine;
 mod pages;
+mod site_window;
 mod tray;
 mod window;
 
@@ -34,6 +37,7 @@ use recorder_core::engine::Status;
 use recorder_core::settings::Settings;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::tray::starts_hidden;
+use recorder_site_window::Placement;
 
 use crate::app::AppEvent;
 use crate::engine::EngineRequest;
@@ -110,6 +114,12 @@ fn main() -> ExitCode {
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
             app::start(status, received, tray, recordings_folder, hidden, cx);
+            if let Some(data_folder) = dirs::data_local_dir() {
+                site_window::init(data_folder.join(DATA_FOLDER), cx);
+                if let Some((site, address)) = site_window::asked_for(std::env::args()) {
+                    site_window::open(&site, Some(&address), Placement::OnScreen, cx);
+                }
+            }
         });
     ExitCode::SUCCESS
 }

@@ -19,15 +19,16 @@ const steps: [name: string, command: string][] = [
   ["svelte-check", "pnpm exec svelte-check --tsgo --tsconfig ./tsconfig.json"],
   ["rustfmt", "cargo fmt --all --check"],
   ["Clippy", "cargo clippy --workspace --all-targets -- -D warnings"],
-  // Off Windows, also lint the core for Windows, where its platform layer is
-  // the real one. Neither shell crate can be cross-checked this way; for
-  // the new app, GPUI's build script needs a Windows resource compiler.
+  // Off Windows, also lint the core and the site window for Windows, where
+  // their platform code is the real one. Neither shell crate can be
+  // cross-checked this way; for the new app, GPUI's build script needs a
+  // Windows resource compiler.
   ...(onWindows
     ? []
     : ([
         [
           "Clippy for Windows",
-          "cargo clippy -p recorder-core --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+          "cargo clippy -p recorder-core -p recorder-site-window --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
         ],
       ] satisfies [string, string][])),
   ["cargo-deny", "cargo deny check"],

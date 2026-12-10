@@ -18,6 +18,7 @@ gpui-kit = "=0.13.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log = "0.4"
 recorder-core = { path = "../core" }
+recorder-site-window = { path = "../site-window" }
 # The version Tauri locks. A newer one needs a newer GTK on Linux, and since
 # only one GTK may be linked, Cargo would raise Tauri to match. Raise this
 # when the Tauri app is gone.
@@ -25,3 +26,4 @@ tray-icon = "0.25"
 
 [dev-dependencies]
 gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+tempfile = "3"
