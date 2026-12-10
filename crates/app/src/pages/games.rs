@@ -301,7 +301,10 @@ mod tests {
         assert!(!f.checked(RECORD_PLAY_SESSIONS, cx));
         assert!(!f.file().record_play_sessions);
         assert_eq!(
-            f.applied().iter().map(|s| s.record_play_sessions).collect::<Vec<_>>(),
+            f.applied()
+                .iter()
+                .map(|s| s.record_play_sessions)
+                .collect::<Vec<_>>(),
             [false]
         );
     }

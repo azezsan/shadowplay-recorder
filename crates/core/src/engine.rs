@@ -482,7 +482,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         };
         self.session.on_game(&game);
         let listed = |process: &String| process.eq_ignore_ascii_case(&game.process);
-        if self.settings.games.iter().any(|g| listed(&g.process)) || self.reported.iter().any(listed)
+        if self.settings.games.iter().any(|g| listed(&g.process))
+            || self.reported.iter().any(listed)
         {
             return;
         }
@@ -571,10 +572,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         if self.folder.is_none() {
             if !self.warned_no_folder {
                 self.warned_no_folder = true;
-                log::warn!(
-                    "no recordings folder is set; {} is not recorded",
-                    game.name
-                );
+                log::warn!("no recordings folder is set; {} is not recorded", game.name);
             }
             return;
         }
@@ -1375,7 +1373,10 @@ mod tests {
         f.run(3);
         let seen = f.engine.take_seen_games();
         assert_eq!(seen.len(), 1);
-        assert_eq!((&*seen[0].name, &*seen[0].process), ("Hollow Mole", "mole.exe"));
+        assert_eq!(
+            (&*seen[0].name, &*seen[0].process),
+            ("Hollow Mole", "mole.exe")
+        );
         f.run(9);
         assert!(f.engine.take_seen_games().is_empty(), "reported once");
 

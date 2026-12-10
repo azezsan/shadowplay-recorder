@@ -354,7 +354,12 @@ impl<R: Recorder, W: GameWindow> Session<R, W> {
         // how often its recording was started again.
         let (name, of, since, restarts) = if let Some(current) = &mut self.current {
             let of = format!("match {}", current.id);
-            (current.id.clone(), of, current.started, &mut current.restarts)
+            (
+                current.id.clone(),
+                of,
+                current.started,
+                &mut current.restarts,
+            )
         } else if let Some(play) = &mut self.play {
             let game = self.game.clone();
             (game.clone(), game, play.started, &mut play.restarts)
