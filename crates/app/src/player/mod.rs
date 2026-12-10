@@ -37,9 +37,9 @@ use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
-    Keystroke, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent,
-    Subscription, Window, div, img, px,
+    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, Keystroke,
+    MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent, Subscription, Window, div,
+    img, px,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -572,8 +572,9 @@ impl Render for PlayerView {
         }
         let loudness = sound::loudness(cx);
         if (self.volume.read(cx).value().end() - loudness.volume).abs() > 0.004 {
-            self.volume
-                .update(cx, |volume, cx| volume.set_value(loudness.volume, window, cx));
+            self.volume.update(cx, |volume, cx| {
+                volume.set_value(loudness.volume, window, cx)
+            });
         }
         let full_screen = window.is_fullscreen();
         let player = open.playback.as_ref().map(Playback::player);
@@ -662,7 +663,10 @@ impl Render for PlayerView {
                 .label(speed_text(speed))
                 .accessibility_label(format!("Speed {}", speed_text(speed)))
                 .dropdown_menu(move |menu, _, _| {
-                    let entry = |label: String, checked: bool, choose: fn(&mut Self, f32, &mut Context<Self>), value: f32| {
+                    let entry = |label: String,
+                                 checked: bool,
+                                 choose: fn(&mut Self, f32, &mut Context<Self>),
+                                 value: f32| {
                         let (view, focus) = (view.clone(), focus.clone());
                         PopupMenuItem::new(label)
                             .checked(checked)

@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
-use recorder_media::{Picture, Player, PlayerOptions, SoundFormat, Direction};
+use recorder_media::{Direction, Picture, Player, PlayerOptions, SoundFormat};
 
 const FORMAT: SoundFormat = SoundFormat {
     sample_rate: 48_000,

@@ -14,10 +14,7 @@ use super::*;
 use crate::app::AppEvent;
 use crate::app::tests::{click, send, shown, start_app, try_shown};
 
-fn in_window<R>(
-    cx: &mut TestAppContext,
-    act: impl FnOnce(&mut Window, &mut App) -> R,
-) -> R {
+fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
     let window = cx.windows()[0];
     let result = cx
         .update_window(window, |_, window, cx| {
@@ -482,9 +479,7 @@ fn a_looping_video_starts_over_instead_of_stopping(cx: &mut TestAppContext) {
 fn a_video_plays_to_its_end_and_stops_there(cx: &mut TestAppContext) {
     let _file = playing_a_test_video(cx);
 
-    until("reached the end", cx, |cx| {
-        shown(TIME, cx) == "0:02 / 0:02"
-    });
+    until("reached the end", cx, |cx| shown(TIME, cx) == "0:02 / 0:02");
 
     assert_eq!(name(PLAY, cx), "Play");
 }
