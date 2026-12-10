@@ -9,6 +9,8 @@
 //! - `capture` is OBS's engine through the libobs bindings. It exists on
 //!   Windows only, and is the one place the bindings are used.
 //! - `stand_in` records nothing. It is the engine everywhere else.
+//! - `choice` holds the rules for which capture gives the picture, the
+//!   game capture or the screen, and `black` tells a black picture.
 //! - `encoder` holds the rules for choosing and setting up a video encoder.
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //!
@@ -16,16 +18,27 @@
 //! is what happens when the app dies. Either way a recording in progress is
 //! stopped first, so its file is finished.
 
+pub mod black;
 #[cfg(windows)]
 pub mod capture;
+pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
 pub mod stand_in;
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use recorder_core::recorder_process::protocol::{self, Command, EngineKind, Event, VideoSettings};
+use recorder_core::recorder_process::protocol::{
+    self, Command, EngineKind, Event, FollowedGame, VideoSettings,
+};
+
+/// How often an engine is given a moment of its own, commands or not. The
+/// capture rules count in tenths of seconds, so a few times a second.
+pub const TICK: Duration = Duration::from_millis(250);
 
 /// What records. One recording at a time; [`serve`] sees to that.
 pub trait Engine {
@@ -43,6 +56,55 @@ pub trait Engine {
     /// How many encoded pictures went into the file of the recording in
     /// progress. `None` when the engine cannot tell.
     fn frames(&mut self) -> Option<u64>;
+    /// The game to capture from now on, or none. An engine that only
+    /// captures the screen has nothing to do.
+    fn follow(&mut self, _game: Option<FollowedGame>) {}
+    /// A moment of the engine's own, every [`TICK`], recording or not.
+    /// Returns what it has to tell the app.
+    fn tick(&mut self) -> Vec<Event> {
+        Vec::new()
+    }
+}
+
+/// Where commands come from, a line each.
+pub trait Commands {
+    /// The next line, waiting at most `wait` for it.
+    fn next(&mut self, wait: Duration) -> Next;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Next {
+    Line(String),
+    /// Nothing came in time.
+    Quiet,
+    /// Nothing will come: the app closed its end or died.
+    Closed,
+}
+
+/// The lines of `input`, read on a thread of their own so that waiting for
+/// one can end. The thread lives until `input` ends, or the process does.
+pub fn lines(input: impl BufRead + Send + 'static) -> impl Commands {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for line in input.lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    Lines(receiver)
+}
+
+struct Lines(Receiver<String>);
+
+impl Commands for Lines {
+    fn next(&mut self, wait: Duration) -> Next {
+        match self.0.recv_timeout(wait) {
+            Ok(line) => Next::Line(line),
+            Err(RecvTimeoutError::Timeout) => Next::Quiet,
+            Err(RecvTimeoutError::Disconnected) => Next::Closed,
+        }
+    }
 }
 
 /// How a recording began.
@@ -55,10 +117,11 @@ pub struct Started {
 
 /// Runs the recorder process's side of the conversation: starts the engine,
 /// says whether it came up, then answers each command on `commands` with an
-/// event on `events` until told to shut down or `commands` ends.
+/// event on `events` until told to shut down or `commands` ends. Between
+/// commands the engine gets its ticks.
 pub fn serve<E: Engine>(
     engine: impl FnOnce() -> Result<E, String>,
-    commands: impl BufRead,
+    mut commands: impl Commands,
     mut events: impl Write,
 ) {
     let mut say = |event: Event| {
@@ -80,7 +143,20 @@ pub fn serve<E: Engine>(
     });
 
     let mut recording: Option<PathBuf> = None;
-    for line in commands.lines().map_while(Result::ok) {
+    let mut ticked = Instant::now();
+    loop {
+        let line = match commands.next(TICK.saturating_sub(ticked.elapsed())) {
+            Next::Line(line) => Some(line),
+            Next::Quiet => None,
+            Next::Closed => break,
+        };
+        if line.is_none() || ticked.elapsed() >= TICK {
+            ticked = Instant::now();
+            engine.tick().into_iter().for_each(&mut say);
+        }
+        let Some(line) = line else {
+            continue;
+        };
         let Some(command) = protocol::decode::<Command>(&line) else {
             log::warn!("not a command: {line}");
             continue;
@@ -111,6 +187,7 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::StopFailed { reason },
                 },
             }),
+            Command::Follow { game } => engine.follow(game),
             Command::Progress => say(Event::Progress {
                 frames: match recording {
                     Some(_) => engine.frames(),
@@ -130,15 +207,39 @@ pub fn serve<E: Engine>(
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::io::Cursor;
     use std::rc::Rc;
 
     use super::*;
+
+    /// Commands and quiet moments in a set order, then the end.
+    struct Script(VecDeque<Next>);
+
+    impl Script {
+        fn of(commands: &[Command]) -> Self {
+            Self(
+                commands
+                    .iter()
+                    .map(|command| Next::Line(protocol::encode(command)))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Commands for Script {
+        fn next(&mut self, _wait: Duration) -> Next {
+            self.0.pop_front().unwrap_or(Next::Closed)
+        }
+    }
 
     /// An engine that notes what it was asked and does as its knobs say.
     #[derive(Default)]
     struct FakeEngine {
         asked: Rc<RefCell<Vec<String>>>,
         fails_to_start: bool,
+        /// What each tick has to tell, first tick first.
+        tells: VecDeque<Event>,
         /// What it says of the recording's frames, one answer a question.
         frames: Vec<Option<u64>>,
     }
@@ -178,6 +279,17 @@ mod tests {
         fn frames(&mut self) -> Option<u64> {
             self.frames.remove(0)
         }
+
+        fn follow(&mut self, game: Option<FollowedGame>) {
+            self.asked.borrow_mut().push(match game {
+                Some(game) => format!("follow {}", game.process),
+                None => "follow nothing".into(),
+            });
+        }
+
+        fn tick(&mut self) -> Vec<Event> {
+            self.tells.pop_front().into_iter().collect()
+        }
     }
 
     fn start(file: &str) -> Command {
@@ -189,9 +301,12 @@ mod tests {
 
     /// Serves `commands` with `engine` and returns what was said back.
     fn served(engine: FakeEngine, commands: &[Command]) -> Vec<Event> {
-        let input: String = commands.iter().map(protocol::encode).collect();
+        served_script(engine, Script::of(commands))
+    }
+
+    fn served_script(engine: FakeEngine, script: Script) -> Vec<Event> {
         let mut output = Vec::new();
-        serve(|| Ok(engine), input.as_bytes(), &mut output);
+        serve(|| Ok(engine), script, &mut output);
         String::from_utf8(output)
             .unwrap()
             .lines()
@@ -268,7 +383,7 @@ mod tests {
 
         serve(
             || Err::<FakeEngine, _>("obs.dll is missing".into()),
-            protocol::encode(&start("a.mp4")).as_bytes(),
+            Script::of(&[start("a.mp4")]),
             &mut output,
         );
 
@@ -348,8 +463,61 @@ mod tests {
         let mut output = Vec::new();
         let input = format!("hello\n{}", protocol::encode(&Command::Stop));
 
-        serve(|| Ok(FakeEngine::default()), input.as_bytes(), &mut output);
+        serve(
+            || Ok(FakeEngine::default()),
+            lines(Cursor::new(input)),
+            &mut output,
+        );
 
         assert_eq!(String::from_utf8(output).unwrap().lines().count(), 2);
+    }
+
+    #[test]
+    fn the_engine_is_told_which_game_to_capture() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+        let game = FollowedGame {
+            process: "deadlock.exe".into(),
+            sure: true,
+        };
+
+        let events = served(
+            engine,
+            &[
+                Command::Follow { game: Some(game) },
+                Command::Follow { game: None },
+            ],
+        );
+
+        assert_eq!(*asked.borrow(), ["follow deadlock.exe", "follow nothing"]);
+        // Not answered.
+        assert_eq!(events, [ready()]);
+    }
+
+    #[test]
+    fn what_the_engine_has_to_tell_is_said_between_commands() {
+        let capture = |reason: &str| Event::Capture {
+            capture: protocol::Capture::Screen,
+            reason: reason.into(),
+        };
+        let engine = FakeEngine {
+            tells: [
+                capture("the game is not in front"),
+                capture("no game is followed"),
+            ]
+            .into(),
+            ..FakeEngine::default()
+        };
+        let script = Script([Next::Quiet, Next::Quiet, Next::Quiet].into());
+
+        let events = served_script(engine, script);
+
+        assert_eq!(
+            events[1..],
+            [
+                capture("the game is not in front"),
+                capture("no game is followed")
+            ]
+        );
     }
 }

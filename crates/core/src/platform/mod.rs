@@ -33,6 +33,19 @@ pub fn front_app() -> Option<FrontApp> {
     imp::front_app()
 }
 
+/// The process id and the window class of the window in front. OBS names
+/// a window by its class, among other things.
+pub fn front_window_class() -> Option<(u32, String)> {
+    imp::front_window_class()
+}
+
+/// True if this process may open the process `pid` the way OBS's game
+/// capture has to before it can attach. False for a game run as
+/// administrator or guarded by anti-cheat, and for a process that is gone.
+pub fn process_can_be_opened(pid: u32) -> bool {
+    imp::process_can_be_opened(pid)
+}
+
 /// What the files of the exe at `path` say about it: its product name, the
 /// names beside it, and whether Windows lists it as a game. See
 /// `docs/apis/windows-games.md`.

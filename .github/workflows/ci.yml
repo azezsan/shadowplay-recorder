@@ -174,6 +174,10 @@ jobs:
         id: crash
         continue-on-error: true
         run: $RECORD -- --ignored --nocapture killed_while_recording
+      - name: A followed game that is not in front is recorded from the screen
+        id: follow
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture a_followed_game
       - name: Summary
         run: |
           {
@@ -182,4 +186,5 @@ jobs:
             echo "| OBS's engine comes up | ${{ steps.engine.outcome }} |"
             echo "| Three seconds become a normal MP4 | ${{ steps.record.outcome }} |"
             echo "| A recording cut short is readable | ${{ steps.crash.outcome }} |"
+            echo "| A followed game not in front gets the screen | ${{ steps.follow.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
