@@ -8,8 +8,8 @@ use std::io;
 use std::process::ExitCode;
 
 use recorder_core::recorder_process::STAND_IN;
-use recorder_process::{lines, serve};
 use recorder_process::stand_in::StandIn;
+use recorder_process::{lines, serve};
 
 struct ErrorStreamLog;
 

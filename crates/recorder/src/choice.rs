@@ -283,9 +283,15 @@ impl Watch {
 #[derive(Debug)]
 enum Attach {
     /// `tries` are used up and the next may begin at `next`.
-    Waiting { tries: u8, next: Duration },
+    Waiting {
+        tries: u8,
+        next: Duration,
+    },
     /// The game capture is shown until `until`, for OBS to attach.
-    Trying { tries: u8, until: Duration },
+    Trying {
+        tries: u8,
+        until: Duration,
+    },
     Attached(Attached),
     GivenUp(GaveUp),
 }
@@ -1252,7 +1258,12 @@ mod tests {
 
     #[test]
     fn a_wrapper_is_a_graphics_library_beside_the_game() {
-        let beside = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let beside = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
 
         assert!(has_wrapper(&beside(&["Game.exe", "DXGI.dll"])));
         assert!(has_wrapper(&beside(&["d3d11.dll"])));

@@ -339,7 +339,9 @@ impl Picture {
         let screen = screen(context, scene)?;
         // Added after the screen, so it is drawn over it.
         let game = game_capture(context, scene)
-            .inspect_err(|e| log::warn!("no game capture, so games are recorded from the screen: {e}"))
+            .inspect_err(|e| {
+                log::warn!("no game capture, so games are recorded from the screen: {e}")
+            })
             .ok();
         Ok(Self {
             chooser: Chooser::new(),
@@ -572,10 +574,8 @@ impl Looker {
         let mut info = std::mem::MaybeUninit::<sys::obs_video_info>::uninit();
         // SAFETY: OBS fills the struct when it returns true, and it is read
         // only then.
-        let info = unsafe {
-            sys::obs_get_video_info(info.as_mut_ptr())
-                .then(|| info.assume_init())
-        };
+        let info =
+            unsafe { sys::obs_get_video_info(info.as_mut_ptr()).then(|| info.assume_init()) };
         let size = info
             .filter(|info| {
                 [
@@ -612,7 +612,13 @@ impl Looker {
         unsafe { sys::obs_add_raw_video_callback(std::ptr::null(), Some(frame), slot) };
         let waited = Instant::now();
         let sample = loop {
-            if let Some(sample) = self.slot.sample.lock().ok().and_then(|mut held| held.take()) {
+            if let Some(sample) = self
+                .slot
+                .sample
+                .lock()
+                .ok()
+                .and_then(|mut held| held.take())
+            {
                 break Some(sample);
             }
             if waited.elapsed() >= FRAME_WITHIN {
@@ -646,9 +652,9 @@ impl Looker {
 /// is a frame of the size OBS's video was set up with.
 unsafe extern "C" fn frame(slot: *mut c_void, frame: *mut sys::video_data) {
     // SAFETY: see above; both are checked for null first.
-    let (Some(slot), Some(frame)) =
-        (unsafe { slot.cast::<Slot>().as_ref() }, unsafe { frame.as_ref() })
-    else {
+    let (Some(slot), Some(frame)) = (unsafe { slot.cast::<Slot>().as_ref() }, unsafe {
+        frame.as_ref()
+    }) else {
         return;
     };
     let (plane, stride) = (frame.data[0], frame.linesize[0] as usize);

@@ -446,7 +446,11 @@ mod tests {
             reason: reason.into(),
         };
         let engine = FakeEngine {
-            tells: [capture("the game is not in front"), capture("no game is followed")].into(),
+            tells: [
+                capture("the game is not in front"),
+                capture("no game is followed"),
+            ]
+            .into(),
             ..FakeEngine::default()
         };
         let script = Script([Next::Quiet, Next::Quiet, Next::Quiet].into());
@@ -455,7 +459,10 @@ mod tests {
 
         assert_eq!(
             events[1..],
-            [capture("the game is not in front"), capture("no game is followed")]
+            [
+                capture("the game is not in front"),
+                capture("no game is followed")
+            ]
         );
     }
 }
