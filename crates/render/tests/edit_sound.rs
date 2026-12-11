@@ -214,6 +214,35 @@ fn a_joined_video_is_heard_and_seen_after_the_edit() {
 }
 
 #[test]
+fn a_joined_video_at_its_own_speed_and_level_is_heard_so_in_the_export_as_in_the_preview() {
+    let (folder, mut edit) = recording();
+    let other = TestVideo {
+        seconds: 2,
+        tone: 1000,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let joined = folder.path().join("other.mp4");
+    std::fs::copy(other.path(), &joined).unwrap();
+    edit.join(&joined, Duration::from_secs(2));
+    assert!(edit.set_speed(&[1], 2.0));
+    assert!(edit.set_level(&[1], 0, level(50)));
+
+    let file = exported(&edit);
+
+    let facts = recorder_media::open(&file).unwrap().facts().clone();
+    assert!(facts.length.abs_diff(Duration::from_secs(5)) < Duration::from_millis(60));
+    let preview = previewed(&edit);
+    let tracks = tracks(&file);
+    both_hear(&tracks[0], &preview, 440., millis(300, 3900), TONE);
+    // At twice the speed its tone keeps its pitch, at half the level.
+    both_hear(&tracks[0], &preview, 1000., millis(4100, 4900), TONE / 2.);
+    // Its two seconds go by in one.
+    let colours = colours_at(&file, &[4250, 4750]);
+    assert_eq!(colours, [COLOURS[0], COLOURS[1]]);
+}
+
+#[test]
 fn a_cut_in_the_export_does_not_click() {
     let (_folder, mut edit) = recording();
     edit.split(1.25);
