@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use recorder_core::edit::Edit;
+use recorder_core::edit::export_options::Options;
 use recorder_render::Exported;
 
 /// Said when the machine has no graphics card to draw frames with.
@@ -28,15 +29,16 @@ pub struct Job {
 }
 
 impl Job {
-    /// Starts exporting `edit`.
-    pub fn start(edit: Edit) -> Self {
+    /// Starts exporting `edit` as `options` say.
+    pub fn start(edit: Edit, options: Options) -> Self {
         let state = Arc::new(State::default());
         let shared = state.clone();
         let work = move || {
             let result = match crate::renderer::shared() {
-                Some(renderer) => recorder_render::export(
+                Some(renderer) => recorder_render::export_with(
                     &renderer,
                     &edit,
+                    &options,
                     &mut |progress| {
                         let percent = (progress.clamp(0., 1.) * 100.) as u32;
                         shared.percent.store(percent, Ordering::Relaxed);
