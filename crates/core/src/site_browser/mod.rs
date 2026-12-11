@@ -10,6 +10,7 @@
 //! - `driver`: runs a step list, polling the page.
 //! - `page`: what the driver needs from a page.
 //! - `cdp`: that, done with DevTools protocol calls.
+//! - `sites`: the sites the app posts to, each with its step list.
 //!
 //! `docs/apis/webview2.md` records what is relied on from WebView2.
 
@@ -18,6 +19,9 @@ pub mod driver;
 pub mod page;
 pub mod signs;
 pub mod steps;
+
+// The sites themselves (#53).
+pub mod sites;
 
 #[cfg(test)]
 pub(crate) mod testing;
