@@ -18,6 +18,7 @@
 //!   offered again when the video is reopened.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
+//! - `blur` is the boxes that hide what is under them, each for a while.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -33,6 +34,11 @@ pub mod drafts;
 pub mod pace;
 // Zoom (#66).
 pub mod zoom;
+// Blur (#69).
+pub mod blur;
+
+// Export options (#63).
+pub mod export_options;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -56,6 +62,11 @@ pub struct Edit {
     /// The stretches of the source that are kept, in the source's order.
     /// Never empty.
     pub parts: Vec<Part>,
+
+    // ---- Blur (#69) ----
+    /// The boxes that hide what is under them. See `blur`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blurs: Vec<blur::Blur>,
 }
 
 /// One unbroken stretch of the source video.
@@ -125,6 +136,7 @@ impl Edit {
         Self {
             source: source.to_path_buf(),
             parts: vec![Part::new(0.0, length.as_secs_f64())],
+            blurs: Vec::new(),
         }
     }
 

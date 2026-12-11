@@ -55,6 +55,10 @@ pub fn plan(
     if edit.is_zoomed() {
         return Plan::Encode;
     }
+    // Blur (#69): a blurred frame is drawn too.
+    if edit.draws_blur() {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)
@@ -240,5 +244,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&first).unwrap(), "first");
         assert_eq!(fs::read_to_string(&second).unwrap(), "second");
         assert!(!temporary(&source).exists());
+    }
+
+    // ---- Blur (#69) ----
+
+    #[test]
+    fn an_edit_with_a_blur_to_draw_is_encoded() {
+        let mut edit = ten_seconds();
+        let name = crate::edit::Area::times(4.0);
+        edit.add_blur(1.0, name);
+
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
+
+        edit.delete_blur(0);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
     }
 }

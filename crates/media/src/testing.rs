@@ -72,6 +72,9 @@ pub enum TestPicture {
     /// seconds (FFmpeg's `testsrc`): no two pictures are alike, so a
     /// drawn frame tells which picture of the video it is.
     Moving,
+    /// A test pattern with a clock and a count of its pictures written in
+    /// its top left corner (FFmpeg's `testsrc2`): something to read.
+    Words,
 }
 
 impl TestVideo {
@@ -138,6 +141,9 @@ impl TestVideo {
             }
             TestPicture::Bars => {
                 filter += &format!("smptehdbars=s={size}:r={rate}:d={}", self.seconds);
+            }
+            TestPicture::Words => {
+                filter += &format!("testsrc2=s={size}:r={rate}:d={}", self.seconds);
             }
         }
         if self.hdr {

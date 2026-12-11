@@ -81,6 +81,11 @@ pub use sound_reader::SoundReader;
 // Speed, reverse and hold (#64): the pieces of a video, each at its pace.
 pub use paced::{Pace, PacedDecoder, Piece};
 pub use paced_sound::PacedSound;
+// Export options (#63).
+pub mod encoders;
+mod gif;
+pub use encoders::PictureCodec;
+pub use gif::GifEncoder;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
