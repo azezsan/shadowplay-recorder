@@ -180,9 +180,16 @@ fn whole_gb(bytes: u64) -> u32 {
 }
 
 impl Status {
-    /// The status before the engine's first step.
+    /// The status before the engine's first step, for a recorder that
+    /// records any game.
     pub fn idle() -> Self {
-        Self::new(game::ANY_GAME, Phase::Idle, None, false)
+        Self::waiting_for(game::ANY_GAME)
+    }
+
+    /// The status before the engine's first step, waiting for `game`:
+    /// today's app waits for Deadlock.
+    pub fn waiting_for(game: &str) -> Self {
+        Self::new(game, Phase::Idle, None, false)
     }
 
     /// `game` is the name of the game that is running or, while idle,
@@ -990,12 +997,30 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
     }
 
-    /// The running game's name or, while none runs, `game::ANY_GAME`.
+    /// The running game's name or, while none runs, what is waited for.
     fn game_name(&self) -> &str {
         match self.followed() {
             Some(game) if self.session.is_running() => &game.name,
-            _ => game::ANY_GAME,
+            _ => self.waited_for(),
         }
+    }
+
+    /// What is waited for while no game runs: `game::ANY_GAME` with a
+    /// recorder that records any game. A recorder that cannot record a
+    /// game without a detector (ShadowPlay, today's app) waits for the
+    /// first known game, as today's app always said.
+    fn waited_for(&self) -> &str {
+        match self.recorder().capabilities().play_sessions {
+            true => game::ANY_GAME,
+            false => self.known.first().map_or(game::ANY_GAME, |game| &game.identity.name),
+        }
+    }
+
+    /// Whether a game is recognised by its signs: only when the recorder
+    /// can record one without a detector. Today's app follows its known
+    /// games only.
+    fn recognises_games(&self) -> bool {
+        self.recorder().capabilities().play_sessions
     }
 
     /// The games followed since the last call that the settings do not
@@ -1049,7 +1074,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             .position(|game| game.identity.process.eq_ignore_ascii_case(&app.exe));
         match known {
             Some(game) => Some(Followed::Known(game)),
-            None => self.recognise(app).map(Followed::Recognised),
+            None if self.recognises_games() => self.recognise(app).map(Followed::Recognised),
+            None => None,
         }
     }
 
@@ -1105,10 +1131,11 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             let found = match game::running(self.known, |process| host.is_process_running(process))
             {
                 Some(game) => Some(Followed::Known(game)),
-                None => front
+                None if self.recognises_games() => front
                     .as_ref()
                     .and_then(|app| self.recognise(app))
                     .map(Followed::Recognised),
+                None => None,
             };
             match found {
                 Some(game) => self.follow(game),
@@ -1941,6 +1968,12 @@ mod tests {
     }
 
     #[test]
+    fn today_s_app_starts_out_waiting_for_deadlock() {
+        assert_eq!(Status::waiting_for("Deadlock").label, "Waiting for Deadlock");
+        assert_eq!(Status::idle().label, "Waiting for a game");
+    }
+
+    #[test]
     fn a_game_without_a_detector_runs_but_has_no_matches() {
         let mut f = Fixture::new(true);
         assert_eq!(f.run(1).label, "Waiting for a game");
@@ -2306,12 +2339,23 @@ mod tests {
     }
 
     #[test]
-    fn a_recorder_without_play_sessions_records_none() {
+    fn a_recorder_without_play_sessions_waits_for_deadlock_and_follows_no_other_game() {
+        // Today's app, with ShadowPlay: nothing a player sees changes.
         let mut f = Fixture::new(true);
         f.engine.recorder_mut().capabilities.play_sessions = false;
-        play(&f, 7, MOLE, None);
-        assert_eq!(f.run(9).label, "HollowMole is running");
+        assert_eq!(f.run(1).label, "Waiting for Deadlock");
+
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        let status = f.run(9);
+        assert_eq!(status.phase, Phase::Idle);
+        assert_eq!(status.label, "Waiting for Deadlock");
         assert_eq!(f.calls(), []);
+        assert!(f.engine.take_seen_games().is_empty());
+
+        // Deadlock is followed as always.
+        f.process.set("deadlock.exe");
+        f.running.set(true);
+        assert_eq!(f.run(3).label, "Deadlock is running");
     }
 
     #[test]
