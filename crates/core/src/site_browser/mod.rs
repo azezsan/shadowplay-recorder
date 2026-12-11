@@ -11,6 +11,8 @@
 //! - `page`: what the driver needs from a page.
 //! - `cdp`: that, done with DevTools protocol calls.
 //! - `sites`: the sites the app posts to, each with its step list.
+//! - `session`: whether a profile holds a site's sign-in, and emptying its
+//!   cache.
 //!
 //! `docs/apis/webview2.md` records what is relied on from WebView2.
 
@@ -20,7 +22,8 @@ pub mod page;
 pub mod signs;
 pub mod steps;
 
-// The sites themselves (#53).
+// The sites themselves, and a profile's sign-in and cache (#53).
+pub mod session;
 pub mod sites;
 
 #[cfg(test)]

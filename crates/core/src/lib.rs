@@ -52,3 +52,6 @@ pub mod update;
 
 // The editor's data (#60 and the editor tickets).
 pub mod edit;
+
+// Posting to sites (#53 and the tickets that add a site).
+pub mod posting;

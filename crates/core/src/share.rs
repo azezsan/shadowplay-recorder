@@ -50,7 +50,7 @@ const HEIGHTS: [u32; 5] = [2160, 1440, 1080, 720, 480];
 const THINNEST: f64 = 0.035;
 /// The most bits a second a 1920 by 1080 picture is given. Other sizes
 /// get it in proportion to their pixels.
-const QUALITY_CAP_1080P: f64 = 12_000_000.;
+pub(crate) const QUALITY_CAP_1080P: f64 = 12_000_000.;
 /// No copy has more frames a second than this.
 const MOST_FRAMES: f64 = 60.;
 /// The frame rate a copy drops to when its smallest picture is too thin.
@@ -100,7 +100,7 @@ impl CopySize {
 }
 
 /// The bytes a copy is planned to have under a limit.
-fn budget(limit: u64) -> f64 {
+pub(crate) fn budget(limit: u64) -> f64 {
     limit as f64 * BUDGET
 }
 
@@ -330,7 +330,7 @@ pub fn plan(source: &Source, cut: Cut, limit: Option<u64>) -> Plan {
 }
 
 /// A re-encode of `cut` into `budget` bytes.
-fn encode(source: &Source, cut: Cut, budget: f64) -> Plan {
+pub(crate) fn encode(source: &Source, cut: Cut, budget: f64) -> Plan {
     let seconds = cut.length().as_secs_f64().max(0.1);
     let a_second = budget * 8. / seconds;
     let sound = match source.sound {
