@@ -709,7 +709,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             let name = recognise::clean_name(&game.name);
             self.last_game.in_front(&name, now);
         }
-        self.in_a_game = self.replay_gate.is_open(self.in_front, now) || !replay.only_in_a_game;
+        // The look-back window (#89) stands in front of the game it is
+        // opened over, and that is still being in the game.
+        let in_front = self.in_front || self.is_looking_back();
+        self.in_a_game = self.replay_gate.is_open(in_front, now) || !replay.only_in_a_game;
         self.finish_clip();
         // A clip being written is not disturbed, and neither is what the
         // look-back window waits for (#89).
@@ -3852,5 +3855,22 @@ mod tests {
         f.engine.quit();
 
         assert_eq!(f.engine.take_look_back_news(), [News::Close]);
+    }
+
+    #[test]
+    fn instant_replay_goes_on_while_the_look_back_window_is_in_front_of_the_game() {
+        let mut f = replaying();
+        act(&mut f, Action::LookBack);
+
+        // The window is the app's own, so the game is no longer in front.
+        put_in_front(&f, 9, BROWSER, None);
+        f.run(30);
+
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+
+        // Closed, with the player gone elsewhere: it stops as it always did.
+        f.engine.look_back_closed();
+        f.run(20);
+        assert_eq!(f.engine.recorder().keeping(), None);
     }
 }
