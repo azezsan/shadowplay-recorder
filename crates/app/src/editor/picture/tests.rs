@@ -6,8 +6,8 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{ElementId, Point, TestAppContext, point, px};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, Point, TestAppContext, point};
 use recorder_core::edit::colours::Look;
 use recorder_core::edit::picture::{Shape, ShapeMark};
 use recorder_core::settings::Settings;
@@ -136,12 +136,21 @@ impl Shown {
     /// pixels thick here, so the pixels around the place are looked at
     /// too.
     fn line_at(&self, (x, y): (f32, f32), colour: [u8; 3]) -> bool {
-        let (x, y) = ((self.width as f32 * x) as i32, (self.height as f32 * y) as i32);
+        let (x, y) = (
+            (self.width as f32 * x) as i32,
+            (self.height as f32 * y) as i32,
+        );
         (-1..=1).any(|dx| {
             (-1..=1).any(|dy| {
-                let (x, y) = ((x + dx).clamp(0, self.width as i32 - 1), (y + dy).clamp(0, self.height as i32 - 1));
+                let (x, y) = (
+                    (x + dx).clamp(0, self.width as i32 - 1),
+                    (y + dy).clamp(0, self.height as i32 - 1),
+                );
                 let at = ((y as u32 * self.width + x as u32) * 4) as usize;
-                near([self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]], colour)
+                near(
+                    [self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]],
+                    colour,
+                )
             })
         })
     }
@@ -153,7 +162,11 @@ impl Shown {
         let down = (self.height as f32 * top) as u32..(self.height as f32 * bottom) as u32;
         let light = |x: u32, y: u32| {
             let at = ((y * self.width + x) * 4) as usize;
-            self.bgra[at..at + 3].iter().map(|c| f64::from(*c)).sum::<f64>() / 3.0
+            self.bgra[at..at + 3]
+                .iter()
+                .map(|c| f64::from(*c))
+                .sum::<f64>()
+                / 3.0
         };
         let (mut sum, mut steps) = (0.0, 0.0);
         for y in down {
@@ -228,7 +241,6 @@ fn names(f: &Fixture, folder: &str) -> Vec<String> {
     names
 }
 
-const RED: [u8; 3] = [200, 30, 30];
 const GREEN: [u8; 3] = [30, 200, 30];
 const BLUE: [u8; 3] = [30, 30, 200];
 const WHITE: [u8; 3] = [230, 230, 230];
@@ -269,7 +281,10 @@ fn each_shape_crops_the_picture_at_once(cx: &mut TestAppContext) {
 
     // While the crop is worked on the whole picture shows, with the crop
     // outlined.
-    assert_eq!((shown_picture(cx).width, shown_picture(cx).height), (320, 240));
+    assert_eq!(
+        (shown_picture(cx).width, shown_picture(cx).height),
+        (320, 240)
+    );
     assert!(is_shown(OUTLINE, cx));
 
     // Out of the tool, the picture is cropped.
@@ -444,7 +459,10 @@ fn colours_change_the_whole_picture_and_reset_takes_them_back(cx: &mut TestAppCo
 
     for place in [(0.1, 0.9), (0.9, 0.1)] {
         let [r, g, b] = shown_picture(cx).at(place);
-        assert!(r.abs_diff(g) <= 3 && g.abs_diff(b) <= 3, "grey at {place:?}");
+        assert!(
+            r.abs_diff(g) <= 3 && g.abs_diff(b) <= 3,
+            "grey at {place:?}"
+        );
     }
     assert!(!is_disabled(SAVE, cx));
 
@@ -598,12 +616,19 @@ fn save_writes_a_new_picture_beside_the_original(cx: &mut TestAppContext) {
             "Deadlock 2026-12-10 21-03-11.png"
         ]
     );
-    assert_eq!(fs::read(&picture).unwrap(), original, "the original is untouched");
+    assert_eq!(
+        fs::read(&picture).unwrap(),
+        original,
+        "the original is untouched"
+    );
 
     // The saved picture is the edit at full size: square, with the line.
-    let saved = image::open(f.folder().join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png"))
-        .unwrap()
-        .into_rgb8();
+    let saved = image::open(
+        f.folder()
+            .join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png"),
+    )
+    .unwrap()
+    .into_rgb8();
     assert_eq!(saved.dimensions(), (240, 240));
     let line = (90..=150).any(|y| near(saved.get_pixel(120, y).0, MARK));
     assert!(line, "the line is in the saved picture");
@@ -611,7 +636,9 @@ fn save_writes_a_new_picture_beside_the_original(cx: &mut TestAppContext) {
     assert!(near(saved.get_pixel(180, 200).0, WHITE));
 
     // It is listed as a screenshot the app made.
-    let file = f.folder().join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png");
+    let file = f
+        .folder()
+        .join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png");
     let kind = f.files.index(|index| index.made_as(&file));
     assert_eq!(kind, Some(recorder_core::library::Kind::Screenshot));
 }
@@ -632,7 +659,10 @@ fn a_second_save_never_replaces_the_first(cx: &mut TestAppContext) {
     press("ctrl-s", cx);
 
     assert_eq!(until_said(cx), "Saved as a (edited) (2).png");
-    assert_eq!(names(&f, "Deadlock"), ["a (edited) (2).png", "a (edited).png", "a.png"]);
+    assert_eq!(
+        names(&f, "Deadlock"),
+        ["a (edited) (2).png", "a (edited).png", "a.png"]
+    );
     let first = image::open(f.folder().join("Deadlock/a (edited).png")).unwrap();
     let second = image::open(f.folder().join("Deadlock/a (edited) (2).png")).unwrap();
     assert_eq!((first.width(), first.height()), (240, 240));

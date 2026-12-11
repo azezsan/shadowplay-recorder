@@ -215,8 +215,9 @@ impl PictureEditor {
                         ));
                         open.picture = Some(Arc::new(picture));
                         if this.canvas.is_none() {
-                            open.error =
-                                Some("Pictures can't be edited: no graphics card was found.".into());
+                            open.error = Some(
+                                "Pictures can't be edited: no graphics card was found.".into(),
+                            );
                         }
                     }
                     Err(e) => {
@@ -278,7 +279,11 @@ impl PictureEditor {
 
     /// Changes the edit through its history, and draws it again if it
     /// changed.
-    fn change(&mut self, change: impl FnOnce(&mut History<PictureEdit>) -> bool, cx: &mut Context<Self>) {
+    fn change(
+        &mut self,
+        change: impl FnOnce(&mut History<PictureEdit>) -> bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(open) = &mut self.open else {
             return;
         };
@@ -474,9 +479,7 @@ impl Render for PictureEditor {
                 Button::new(SAVE)
                     .primary()
                     .label(if open.saving { "Saving…" } else { "Save" })
-                    .disabled(
-                        !editable || open.saving || !open.history.edit().changes_anything(),
-                    )
+                    .disabled(!editable || open.saving || !open.history.edit().changes_anything())
                     .on_click(ask(PictureRequest::Save)),
             );
 

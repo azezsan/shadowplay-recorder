@@ -23,8 +23,8 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider as SliderBar, SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, Focusable, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Point, Role, px, rgb,
+    AnyElement, App, ClickEvent, ElementId, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Point, Role, px, rgb,
 };
 use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, LOOKS, Look, SLIDERS, Slider};
@@ -52,7 +52,11 @@ pub const OUTLINE: &str = "picture-editor-outline";
 // Crop.
 pub const WHOLE: &str = "picture-editor-whole";
 pub fn shape_id(shape: Shape) -> ElementId {
-    ("picture-editor-shape", Shape::ALL.iter().position(|s| *s == shape).unwrap_or(0)).into()
+    (
+        "picture-editor-shape",
+        Shape::ALL.iter().position(|s| *s == shape).unwrap_or(0),
+    )
+        .into()
 }
 
 // Text.
@@ -374,7 +378,10 @@ impl PictureEditor {
         let Some(place) = self.open.as_ref().and_then(|open| open.tools.chosen_text) else {
             return;
         };
-        self.change(|history| history.change(|edit| _ = edit.delete_text(place)), cx);
+        self.change(
+            |history| history.change(|edit| _ = edit.delete_text(place)),
+            cx,
+        );
         if let Some(open) = &mut self.open {
             open.tools.chosen_text = None;
         }
@@ -578,12 +585,18 @@ impl PictureEditor {
             }
             Some(Tool::Draw) => {
                 if let Some(line) = pen_line(&drag.path) {
-                    self.change(|history| history.change(|edit| _ = edit.add_mark(line, colour)), cx);
+                    self.change(
+                        |history| history.change(|edit| _ = edit.add_mark(line, colour)),
+                        cx,
+                    );
                 }
             }
             Some(Tool::Shapes) => {
                 if let Some(mark) = mark_shape.drawn(from, to) {
-                    self.change(|history| history.change(|edit| _ = edit.add_mark(mark, colour)), cx);
+                    self.change(
+                        |history| history.change(|edit| _ = edit.add_mark(mark, colour)),
+                        cx,
+                    );
                 }
             }
             Some(Tool::Blur) => {
@@ -810,26 +823,28 @@ impl PictureEditor {
         h_flex()
             .flex_wrap()
             .gap_1()
-            .children(Colour::OFFERED.into_iter().enumerate().map(move |(place, (name, colour))| {
-                let [r, g, b] = colour.0.map(u32::from);
-                let is_chosen = chosen == Some(colour);
-                div()
-                    .id(colour_id(place))
-                    .role(Role::Button)
-                    .aria_label(name)
-                    .aria_selected(is_chosen)
-                    .test_support()
-                    .size(px(24.))
-                    .rounded_md()
-                    .border_2()
-                    .border_color(if is_chosen { primary } else { border })
-                    .bg(rgb(r << 16 | g << 8 | b))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        pick(this, colour, cx);
-                        cx.notify();
-                    }))
-            }))
+            .children(Colour::OFFERED.into_iter().enumerate().map(
+                move |(place, (name, colour))| {
+                    let [r, g, b] = colour.0.map(u32::from);
+                    let is_chosen = chosen == Some(colour);
+                    div()
+                        .id(colour_id(place))
+                        .role(Role::Button)
+                        .aria_label(name)
+                        .aria_selected(is_chosen)
+                        .test_support()
+                        .size(px(24.))
+                        .rounded_md()
+                        .border_2()
+                        .border_color(if is_chosen { primary } else { border })
+                        .bg(rgb(r << 16 | g << 8 | b))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            pick(this, colour, cx);
+                            cx.notify();
+                        }))
+                },
+            ))
             .into_any_element()
     }
 
@@ -908,7 +923,11 @@ impl PictureEditor {
                 .rounded_md()
                 .border_1()
                 .border_color(if chosen { theme.primary } else { theme.border })
-                .bg(if chosen { theme.accent } else { theme.background })
+                .bg(if chosen {
+                    theme.accent
+                } else {
+                    theme.background
+                })
                 .cursor_pointer()
                 .child(Label::new(name).text_xs())
         };
@@ -997,8 +1016,16 @@ impl PictureEditor {
                         return;
                     };
                     // A look picked is at its full strength.
-                    let colours = open.history.edit().colours.with_look(look).with_strength(1.0);
-                    this.change(|history| history.change(|edit| _ = edit.set_colours(colours)), cx);
+                    let colours = open
+                        .history
+                        .edit()
+                        .colours
+                        .with_look(look)
+                        .with_strength(1.0);
+                    this.change(
+                        |history| history.change(|edit| _ = edit.set_colours(colours)),
+                        cx,
+                    );
                 }))
         };
         let looks = h_flex()
@@ -1006,25 +1033,45 @@ impl PictureEditor {
             .gap_1()
             .child(look(None))
             .children(LOOKS.map(|l| look(Some(l))));
-        let row = |name: &'static str, bar: &Entity<SliderState>, id: ElementId, value: f64, off| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().w(px(76.)).flex_none().child(Label::new(name).text_sm()))
-                .child(div().id(id).test_support().flex_1().min_w_0().child(
-                    SliderBar::new(bar).accessibility_label(name).disabled(off),
-                ))
-                .child(
-                    div().w(px(40.)).flex_none().flex().justify_end().child(
-                        Label::new(format!("{}", (value * 100.).round() as i32))
-                            .text_sm()
-                            .text_color(muted),
-                    ),
+        let row =
+            |name: &'static str, bar: &Entity<SliderState>, id: ElementId, value: f64, off| {
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(76.))
+                            .flex_none()
+                            .child(Label::new(name).text_sm()),
+                    )
+                    .child(
+                        div()
+                            .id(id)
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .child(SliderBar::new(bar).accessibility_label(name).disabled(off)),
+                    )
+                    .child(
+                        div().w(px(40.)).flex_none().flex().justify_end().child(
+                            Label::new(format!("{}", (value * 100.).round() as i32))
+                                .text_sm()
+                                .text_color(muted),
+                        ),
+                    )
+            };
+        let sliders = SLIDERS
+            .into_iter()
+            .zip(&self.controls.manual)
+            .map(|(slider, bar)| {
+                row(
+                    slider.name(),
+                    bar,
+                    slider_id(slider),
+                    colours.slider(slider),
+                    false,
                 )
-        };
-        let sliders = SLIDERS.into_iter().zip(&self.controls.manual).map(|(slider, bar)| {
-            row(slider.name(), bar, slider_id(slider), colours.slider(slider), false)
-        });
+            });
         v_flex()
             .gap_3()
             .child(
@@ -1035,7 +1082,9 @@ impl PictureEditor {
                     .disabled(colours == Colours::default())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.change(
-                            |history| history.change(|edit| _ = edit.set_colours(Colours::default())),
+                            |history| {
+                                history.change(|edit| _ = edit.set_colours(Colours::default()))
+                            },
                             cx,
                         );
                     })),
