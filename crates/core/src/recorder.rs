@@ -425,6 +425,14 @@ pub(crate) mod testing {
         keeping: Option<ReplayLengths>,
         saving: Option<PathBuf>,
         saved: Option<Result<PathBuf, String>>,
+        // On disk (#82).
+        /// The instant replay files a crash left, until asked.
+        pub leftovers: Vec<LeftoverReplay>,
+        /// The leftovers that were removed unread.
+        pub discarded: Vec<LeftoverReplay>,
+        /// Why a recovery fails; `None` lets it work.
+        pub recovery_failure: Option<String>,
+        recovered: Option<Result<PathBuf, String>>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -461,6 +469,10 @@ pub(crate) mod testing {
                 keeping: None,
                 saving: None,
                 saved: None,
+                leftovers: Vec::new(),
+                discarded: Vec::new(),
+                recovery_failure: None,
+                recovered: None,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -608,6 +620,29 @@ pub(crate) mod testing {
 
         fn saved_replay(&mut self) -> Option<Result<PathBuf, String>> {
             self.saved.take()
+        }
+
+        // On disk (#82).
+        fn leftover_replays(&mut self) -> Vec<LeftoverReplay> {
+            std::mem::take(&mut self.leftovers)
+        }
+
+        fn recover_replay(&mut self, _leftover: &LeftoverReplay, file: &Path) {
+            self.recovered = Some(match &self.recovery_failure {
+                Some(why) => Err(why.clone()),
+                None => {
+                    std::fs::write(file, &self.clip).expect("the clip's folder exists");
+                    Ok(file.to_path_buf())
+                }
+            });
+        }
+
+        fn discard_replay(&mut self, leftover: &LeftoverReplay) {
+            self.discarded.push(leftover.clone());
+        }
+
+        fn recovered_replay(&mut self) -> Option<Result<PathBuf, String>> {
+            self.recovered.take()
         }
 
         fn stop(&mut self) -> bool {

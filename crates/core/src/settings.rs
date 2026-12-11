@@ -1560,4 +1560,17 @@ mod tests {
             crate::controller::Combinations::none()
         );
     }
+
+    // Instant replay on disk (#82).
+    #[test]
+    fn instant_replay_is_kept_on_disk_unless_the_file_says_memory() {
+        use crate::replay_disk::KeptIn;
+
+        assert_eq!(Settings::default().instant_replay.kept_in, KeptIn::Disk);
+        // A settings file from before the choice.
+        let old: InstantReplay = serde_json::from_str("{\"on\":true,\"seconds\":120}").unwrap();
+        assert_eq!((old.seconds, old.kept_in), (120, KeptIn::Disk));
+        let chosen: InstantReplay = serde_json::from_str("{\"keptIn\":\"memory\"}").unwrap();
+        assert_eq!(chosen.kept_in, KeptIn::Memory);
+    }
 }

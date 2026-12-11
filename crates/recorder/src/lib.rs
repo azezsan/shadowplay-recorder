@@ -427,7 +427,9 @@ pub fn serve<E: Engine>(
     }
     // Instant replay on disk (#82): nobody said to stop keeping, so what
     // the ring holds is left for the app to recover.
-    engine.leave_ring();
+    if replay.in_a_ring() {
+        engine.leave_ring();
+    }
     // A clip being written is finished first.
     replay
         .drop(&mut engine, "the recorder process is ending")
@@ -1844,7 +1846,7 @@ mod tests {
         // Nothing is kept, so nothing is left behind.
         assert_eq!(
             *asked.borrow(),
-            ["keep 300 s in a ring of 2011 MB", "drop", "leave the ring"]
+            ["keep 300 s in a ring of 2011 MB", "drop"]
         );
     }
 
