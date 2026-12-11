@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use super::Area;
+
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
 /// How far they move it with Shift held.
@@ -36,6 +38,18 @@ pub enum Request {
     /// It never leaves the editor.
     StepBack,
 
+    // ---- Zoom (#66) ----
+    /// Open the zoom sheet, or close it when it is open.
+    ZoomSheet,
+    /// Zoom the chosen parts, or with none chosen the playing one, into
+    /// the middle of the picture, this many times.
+    ZoomBy(f64),
+    /// Start drawing the area to zoom into over the picture, or stop.
+    DrawZoom,
+    /// Zoom the same parts into the area that was drawn.
+    ZoomTo(Area),
+    /// Show all of the picture in the same parts again.
+    RemoveZoom,
     // ---- Text (#65) ----
     /// Add a text at the playhead.
     Text,

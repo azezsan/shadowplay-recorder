@@ -16,13 +16,12 @@
 //! - What is done in many small moves (typing, a drag) is one undo step:
 //!   the first move is a change, the rest amend it. See [`Gesture`].
 //!
-//! The preview draws the edit it is told of ([`Dressed`]), with the same
-//! call an export makes. A change that moves no footage leaves the
-//! preview open and has the picture on show drawn again.
+//! The preview draws texts as it draws everything an edit holds: through
+//! the renderer's `EditCanvas`, told of each change by `Open::show`
+//! (#66), which is also what an export draws with.
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -32,10 +31,8 @@ use gpui_kit::{
 use recorder_core::edit::text::{
     Colour, Edge, Font, LARGEST_SIZE, Motion, Place, SMALLEST_SIZE, Style, Text,
 };
-use recorder_media::Error;
 
 use super::*;
-use crate::player::Dressed;
 
 /// Element ids of what the editor shows for texts.
 pub const TEXT: &str = "editor-text";
@@ -81,9 +78,8 @@ pub fn motion_out_id(place: usize) -> ElementId {
 const ROWS: usize = 3;
 
 /// What the editor keeps for texts about the video that is open.
+#[derive(Default)]
 pub(super) struct Texting {
-    /// The edit the preview draws.
-    dressed: Dressed,
     /// The place of the chosen text.
     chosen: Option<usize>,
     /// What the last change was a move of, while more of it may come.
@@ -165,51 +161,23 @@ impl Controls {
     }
 }
 
-impl Texting {
-    pub(super) fn of(edit: &Edit) -> Self {
-        Self {
-            dressed: Arc::new(Mutex::new(edit.clone())),
-            chosen: None,
-            gesture: None,
-            drag: None,
-        }
-    }
-}
-
 impl Open {
-    /// Opens the preview of the edit as it is now.
-    pub(super) fn open_preview(&mut self, cx: &mut App) -> Result<Playback, Error> {
-        self.dress();
-        let dressed = self.texting.dressed.clone();
-        Playback::open_edit(&self.video, self.footage.clone(), dressed, cx)
-    }
-
-    /// Tells the preview of the edit as it is now. Returns whether what
-    /// is laid over the pictures changed.
-    fn dress(&mut self) -> bool {
-        let edit = self.history.edit();
-        let mut dressed = self
-            .texting
-            .dressed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let changed = dressed.texts != edit.texts;
-        *dressed = edit.clone();
-        changed
-    }
-
-    /// The edit changed. The preview is told, and where it stays open
-    /// (no footage moved) the picture on show is drawn again.
+    /// The edit changed: a text that is no longer there is not chosen,
+    /// and whatever was being done in small moves is over unless its
+    /// next move says otherwise.
     pub(super) fn texted(&mut self) {
         let texts = self.history.edit().texts.len();
         self.texting.chosen = self.texting.chosen.filter(|place| *place < texts);
         self.texting.gesture = None;
-        let stays_open = self.history.edit().footage() == self.footage;
-        if self.dress()
-            && stays_open
-            && let Some(playback) = &self.playback
-        {
-            playback.draw_again();
+    }
+
+    /// Chooses the text at `place`. One sheet is open beside the picture
+    /// at a time, so the zoom sheet closes.
+    fn choose_text(&mut self, place: Option<usize>) {
+        self.texting.chosen = place;
+        self.texting.gesture = None;
+        if place.is_some() && self.zoom.take().is_some() {
+            self.show();
         }
     }
 
@@ -256,7 +224,7 @@ impl EditorView {
                     cx,
                 );
                 if let Some(open) = &mut self.open {
-                    open.texting.chosen = added;
+                    open.choose_text(added);
                 }
                 // Ready to type.
                 self.texts.wants_words = added.is_some();
@@ -269,6 +237,11 @@ impl EditorView {
                 self.let_go_of_text();
             }
             (Request::StepBack, Some(_)) => self.let_go_of_text(),
+            // The zoom sheet takes the text panel's place.
+            (Request::ZoomSheet, Some(_)) => {
+                self.let_go_of_text();
+                return false;
+            }
             _ => return false,
         }
         true
@@ -354,8 +327,7 @@ impl EditorView {
             // The keyboard is the editor's until the words are clicked.
             self.wants_focus = true;
         }
-        open.texting.chosen = Some(place);
-        open.texting.gesture = None;
+        open.choose_text(Some(place));
         open.texting.drag = Some(Drag {
             place,
             grab,

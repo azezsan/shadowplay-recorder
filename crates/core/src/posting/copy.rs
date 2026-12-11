@@ -392,4 +392,49 @@ mod tests {
         assert_eq!(clean_up(folder.path(), now), 0);
         assert_eq!(clean_up(&folder.path().join("none"), now), 0);
     }
+
+    // TikTok (#54).
+
+    #[test]
+    fn choosing_tiktok_cuts_an_untouched_video_to_its_last_ten_minutes() {
+        use crate::site_browser::sites::tiktok;
+        let longest = tiktok::LIMITS.longest;
+        assert_eq!(
+            cut_for(Cut::whole(seconds(1500.)), false, seconds(1500.), longest),
+            cut(900., 1500.)
+        );
+        let short = Cut::whole(seconds(140.5));
+        assert_eq!(cut_for(short, false, seconds(140.5), longest), short);
+    }
+
+    #[test]
+    fn tiktok_takes_a_large_video_as_it_is_and_brings_a_larger_picture_down() {
+        use crate::site_browser::sites::tiktok;
+        // Five minutes at 80 Mb/s: far over what X takes, and TikTok
+        // enforces no size.
+        let large = recording(300., 3000 * MB);
+        assert_eq!(
+            plan(&large, true, Cut::whole(large.length), &tiktok::LIMITS).work,
+            Work::AsIs
+        );
+        // 4K is within TikTok's 2160 on the short side.
+        let four_k = Source {
+            width: 3840,
+            height: 2160,
+            ..recording(60., 400 * MB)
+        };
+        assert_eq!(
+            plan(&four_k, true, Cut::whole(four_k.length), &tiktok::LIMITS).work,
+            Work::AsIs
+        );
+        // 120 frames a second is brought down to 60.
+        let fast = Source {
+            frames_per_second: 120.,
+            ..recording(60., 400 * MB)
+        };
+        let encode = encoded(&plan(&fast, true, Cut::whole(fast.length), &tiktok::LIMITS));
+        assert_eq!((encode.width, encode.height), (1920, 1080));
+        assert_eq!(encode.frames_per_second, 60.);
+        assert_eq!(encode.video_bits, 12_000_000);
+    }
 }

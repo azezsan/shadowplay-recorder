@@ -6,11 +6,13 @@
 //!   scaled to fit, with black where the shapes differ, and brought down
 //!   to normal brightness if the picture kept its HDR signal. The player
 //!   passes each of its pictures through one.
+//! - An [`EditCanvas`] draws a picture of an edit as the edit shows it: a
+//!   zoomed part shows its area. The editor's preview passes each of its
+//!   player's pictures through one, with the edit shared as a
+//!   [`ShownEdit`] so that a change shows at once.
 //! - [`EditFrames`] draws the frame of an edit at a time, at a size: what
-//!   the editor's preview shows and what an export encodes. For now an
-//!   edit is parts of one video with texts over them, so its frame is
-//!   that video's picture with the texts on show laid over it
-//!   ([`Canvas::draw_edit`], which the preview calls too).
+//!   an export encodes. It decodes the edit's parts and draws each
+//!   picture with an [`EditCanvas`], as the preview does.
 //! - [`export`] writes an edit to a file beside its source: copied when
 //!   the edit only trims on key frames, and otherwise every frame drawn
 //!   by [`EditFrames`] and encoded.
@@ -23,6 +25,7 @@
 //! What the project relies on from wgpu is in `docs/apis/wgpu.md`.
 
 mod canvas;
+mod edit_canvas;
 mod edit_frames;
 mod export;
 mod renderer;
@@ -32,6 +35,7 @@ mod text;
 use std::fmt;
 
 pub use canvas::Canvas;
+pub use edit_canvas::{EditCanvas, ShownEdit};
 pub use edit_frames::EditFrames;
 pub use export::{Exported, export};
 pub use renderer::Renderer;

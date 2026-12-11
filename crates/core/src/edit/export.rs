@@ -4,7 +4,7 @@
 //! copying the source's own video and sound, which is instant and loses
 //! nothing, or must be drawn by the renderer and encoded. A later kind of
 //! edit that changes a picture or a sound makes its edit [`Plan::Encode`]
-//! here.
+//! here, as a zoom does.
 //!
 //! An export is written beside its source under a name that marks it as
 //! not whole ([`temporary`]) and given its real name only once it is
@@ -46,6 +46,10 @@ pub fn plan(
     source_length: f64,
     key_frame_before: impl Fn(f64) -> Option<f64>,
 ) -> Plan {
+    // Zoom (#66): a zoomed part's frames are drawn, so nothing is copied.
+    if edit.is_zoomed() {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)
@@ -168,6 +172,18 @@ mod tests {
         edit.delete(&[0]);
 
         assert_eq!(plan(&edit, 10.0, |_| None), Plan::Encode);
+    }
+
+    // Zoom (#66).
+    #[test]
+    fn a_zoomed_edit_is_encoded() {
+        let mut edit = ten_seconds();
+        edit.zoom(&[0], Some(crate::edit::Area::times(2.0)));
+
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
+
+        edit.zoom(&[0], None);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
     }
 
     #[test]

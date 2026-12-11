@@ -9,6 +9,9 @@
 //! - a captcha puts the window on screen and stops the step's clock until it
 //!   is gone, so whatever was uploaded is kept.
 //!
+//! A sign-in that Google refuses inside an app's own browser ends the post
+//! at once: no waiting gets past it.
+//!
 //! The driver blocks, so it runs on a thread of its own. [`Host`] is its
 //! clock, its cancel switch and its hold on the site window.
 
@@ -16,7 +19,7 @@ use std::time::Duration;
 
 use super::Site;
 use super::page::{Look, Page, PageError};
-use super::signs::{is_captcha, is_sign_in};
+use super::signs::{REFUSED_TEXT, is_captcha, is_googles_sign_in, is_refused, is_sign_in};
 use super::steps::{Action, POLL, Sign, Step, Wait};
 
 /// Why the site window is on screen.
@@ -60,6 +63,9 @@ pub enum Outcome {
     /// The site asked for a sign-in and the user did not sign in.
     NotSignedIn,
     Cancelled,
+    /// #56: the sign-in was refused inside the app's own browser, as
+    /// Google does. Only the user's own browser can post.
+    SignInRefused,
 }
 
 /// Runs `steps` in order and returns how the post ended.
@@ -93,6 +99,11 @@ pub fn run(site: &Site, steps: &[Step], page: &mut dyn Page, host: &mut dyn Host
                                 return Outcome::Cancelled;
                             }
                             SignIn::TimedOut => return Outcome::NotSignedIn,
+                            SignIn::Refused => {
+                                log::info!("{}: the sign-in was refused here", site.name);
+                                window.set(None, host);
+                                return Outcome::SignInRefused;
+                            }
                         }
                     }
                     if is_captcha(look) {
@@ -190,6 +201,10 @@ fn attempt(
             }
             None => Attempt::NotYet,
         },
+        Action::LeaveField => {
+            page.leave_field()?;
+            Attempt::Done(None)
+        }
         Action::WaitForSuccess(signs) => {
             for sign in signs {
                 match sign {
@@ -219,6 +234,8 @@ enum SignIn {
     Done,
     Cancelled,
     TimedOut,
+    /// Google will not sign in here, however long the user tries.
+    Refused,
 }
 
 /// Waits, with the window on screen, until the page is no longer a sign-in
@@ -229,8 +246,16 @@ fn wait_for_sign_in(page: &mut dyn Page, host: &mut dyn Host) -> SignIn {
         if host.cancelled() {
             return SignIn::Cancelled;
         }
-        if page.look().is_ok_and(|look| !is_sign_in(&look)) {
-            return SignIn::Done;
+        if let Ok(look) = page.look() {
+            // What the refusal says only counts on Google's own page.
+            if is_refused(&look)
+                || (is_googles_sign_in(&look) && page.has_text(REFUSED_TEXT).unwrap_or(false))
+            {
+                return SignIn::Refused;
+            }
+            if !is_sign_in(&look) {
+                return SignIn::Done;
+            }
         }
         if clock.spent(host) >= Wait::User.timeout() {
             return SignIn::TimedOut;
@@ -457,6 +482,11 @@ mod tests {
             self.world.note(format!("type {text}"));
             Ok(())
         }
+
+        fn leave_field(&mut self) -> Result<(), PageError> {
+            self.world.note("leave field".into());
+            Ok(())
+        }
     }
 
     fn site() -> Site {
@@ -521,6 +551,33 @@ mod tests {
                 "step post",
                 "click 10,20",
                 "step posted",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_is_left_after_it_is_typed_in_and_before_the_next_click() {
+        let world = World::default();
+        let mut page = upload_page(&world);
+        let steps = [
+            Step::type_text("caption", Target::css("#caption"), "gg"),
+            Step::leave_field("save the caption"),
+            Step::click("post", Target::css("#post")),
+        ];
+
+        let (outcome, _) = run_with(&steps, &mut page, &world);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
+        assert_eq!(
+            world.events(),
+            [
+                "step caption",
+                "click 10,20",
+                "type gg",
+                "step save the caption",
+                "leave field",
+                "step post",
+                "click 10,20",
             ]
         );
     }
@@ -748,5 +805,47 @@ mod tests {
 
         assert_eq!(outcome, Outcome::Posted { link: None });
         assert_eq!(world.count("attach clip.mp4 to input[type=file]"), 1);
+    }
+
+    // #56.
+    #[test]
+    fn a_sign_in_google_refuses_ends_the_post_at_once() {
+        let world = World::default();
+        let mut page = upload_page(&world);
+        page.address = "https://accounts.google.com/v3/signin/rejected?rrk=46".into();
+        let steps = [Step::wait_for("page", Target::css("#drop"))];
+
+        let (outcome, _) = run_with(&steps, &mut page, &world);
+
+        assert_eq!(outcome, Outcome::SignInRefused);
+        assert_eq!(world.now.get(), Duration::ZERO, "no waiting gets past it");
+        assert_eq!(world.events(), ["step page", "show SignIn", "off screen"]);
+    }
+
+    #[test]
+    fn googles_refusal_is_also_known_by_what_its_page_says() {
+        let world = World::default();
+        let mut page = upload_page(&world);
+        // The user gives their address, and then Google refuses.
+        page.address = "https://accounts.google.com/v3/signin/identifier".into();
+        page.text = Some((crate::site_browser::signs::REFUSED_TEXT, secs(40)));
+        let steps = [Step::wait_for("page", Target::css("#drop"))];
+
+        let (outcome, _) = run_with(&steps, &mut page, &world);
+
+        assert_eq!(outcome, Outcome::SignInRefused);
+        assert_eq!(world.now.get(), secs(40));
+    }
+
+    #[test]
+    fn those_words_on_a_sites_own_sign_in_page_are_not_googles_refusal() {
+        let world = World::default();
+        let mut page = upload_page(&world);
+        page.sign_in_until = Some(secs(90));
+        page.text = Some((crate::site_browser::signs::REFUSED_TEXT, Duration::ZERO));
+
+        let (outcome, _) = run_with(&upload_flow(), &mut page, &world);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
     }
 }

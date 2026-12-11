@@ -24,14 +24,13 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
-use recorder_core::edit::Edit;
 use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
-use recorder_render::{Renderer, Size};
+use recorder_render::{EditCanvas, Renderer, ShownEdit, Size};
 
 use super::sound;
 
@@ -75,10 +74,19 @@ impl Room {
 /// frame of its own shape, no larger than the room.
 fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
     let mut canvas = renderer.canvas();
+    finished_by(move |picture, size| canvas.draw(picture, size), room)
+}
+
+/// A player's pictures, each drawn by `draw` into a frame of its own
+/// shape, no larger than the room.
+fn finished_by(
+    mut draw: impl FnMut(&Picture, Size) -> Result<Picture, recorder_render::Error> + Send + 'static,
+    room: Room,
+) -> PictureFinish {
     let mut failed = false;
     Box::new(move |picture| {
         let size = Size::of(&picture).within(room.get());
-        match canvas.draw(&picture, size) {
+        match draw(&picture, size) {
             Ok(frame) => frame,
             Err(e) => {
                 if !failed {
@@ -114,6 +122,21 @@ fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player
     }
 }
 
+/// Look back (#89): as [`player_of`], for a recording that is still being
+/// written.
+fn follower_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::follow(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::follow(video, options, Box::new(|picture| picture)),
+    }
+}
+
 impl Playback {
     /// Opens `video` paused on its first picture. A `heard` video plays
     /// through the app's sound output in place of whatever played there,
@@ -133,7 +156,24 @@ impl Playback {
         Ok(playback)
     }
 
+    /// Look back (#89): opens a recording that is still being written, as
+    /// [`open`](Self::open) does. Its player's length grows as the
+    /// recorder writes, and playing waits at the end of what is written.
+    pub fn follow(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, MAX_PICTURE_WIDTH, true, cx)
+    }
+
     fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, widest, false, cx)
+    }
+
+    fn over(
+        video: &Path,
+        heard: bool,
+        widest: u32,
+        following: bool,
+        cx: &mut App,
+    ) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
             max_width: widest,
@@ -144,7 +184,10 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = player_of(video, options, &room)?;
+        let player = match following {
+            true => follower_of(video, options, &room)?,
+            false => player_of(video, options, &room)?,
+        };
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);
@@ -243,53 +286,19 @@ impl Playback {
 
 // The editor's preview (#61).
 impl Playback {
-    /// When the video first shows the picture on show: where a cut made
-    /// "here" belongs. `None` while the picture for where the video was
-    /// opened or moved to is still on its way.
-    pub fn shown_from(&self) -> Option<Duration> {
-        self.starts.filter(|_| !self.player.picture_due())
-    }
-}
-
-// The editor's preview of an edit that lays something over its pictures
-// (#65).
-
-/// The edit a preview draws, shared with the decoder thread that draws
-/// it. The editor writes the edit as it now is; pictures drawn from then
-/// on are drawn from it.
-pub type Dressed = Arc<Mutex<Edit>>;
-
-/// The renderer's place in a preview: each picture drawn as the frame of
-/// the edit that it is, no larger than the room.
-fn drawn_as(renderer: &Renderer, room: Room, dressed: Dressed) -> PictureFinish {
-    let mut canvas = renderer.canvas();
-    let mut undressed = drawn_by(renderer, room.clone());
-    Box::new(move |picture| {
-        let size = Size::of(&picture).within(room.get());
-        let frame = {
-            let edit = dressed.lock().unwrap_or_else(PoisonError::into_inner);
-            canvas.draw_edit(&edit, &picture, size)
-        };
-        // What cannot be drawn as the edit's frame is shown as the
-        // picture alone, which says why once.
-        frame.unwrap_or_else(|_| undressed(picture))
-    })
-}
-
-impl Playback {
     /// Opens `parts` of `video`, each a stretch of time in the file, to
     /// play one after another as one video: paused on the first picture
     /// and heard, as [`open`](Self::open) does a whole video. Every time
-    /// its player takes or gives is a time in that result. (This is #61's
-    /// `open_parts`, which drew the pictures alone.)
+    /// its player takes or gives is a time in that result.
     ///
-    /// It is the preview of the edit in `dressed`: every picture is drawn
-    /// with what the edit lays over it at that picture's time, by the
-    /// same call an export makes.
-    pub fn open_edit(
+    /// Each picture is drawn as `shown` has it when the picture is
+    /// decoded (#66): the edit the parts are of, which its owner may
+    /// change while this plays. A picture already drawn stays as it is
+    /// until the player is sent to its time again.
+    pub fn open_parts(
         video: &Path,
         parts: Vec<Range<Duration>>,
-        dressed: Dressed,
+        shown: &ShownEdit,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -302,7 +311,13 @@ impl Playback {
             ..PlayerOptions::default()
         };
         let finish = match &renderer {
-            Some(renderer) => drawn_as(renderer, room.clone(), dressed),
+            Some(renderer) => {
+                let mut canvas = EditCanvas::new(renderer, shown.clone());
+                finished_by(
+                    move |picture, size| canvas.draw(picture, size),
+                    room.clone(),
+                )
+            }
             None => Box::new(|picture| picture),
         };
         let player = Player::open_parts(video, options, parts, finish)?;
@@ -320,10 +335,11 @@ impl Playback {
         })
     }
 
-    /// Draws the picture on show again, after the edit in the preview's
-    /// [`Dressed`] changed what is laid over it.
-    pub fn draw_again(&self) {
-        self.player.seek(self.player.position());
+    /// When the video first shows the picture on show: where a cut made
+    /// "here" belongs. `None` while the picture for where the video was
+    /// opened or moved to is still on its way.
+    pub fn shown_from(&self) -> Option<Duration> {
+        self.starts.filter(|_| !self.player.picture_due())
     }
 }
 
@@ -481,11 +497,15 @@ mod tests {
         }
         .make();
         let renderer = crate::renderer::shared().expect("a renderer");
-        let mut edit = Edit::of(file.path(), Duration::from_secs(2));
+        let mut edit = recorder_core::edit::Edit::of(file.path(), Duration::from_secs(2));
         edit.add_text(0.0);
         edit.texts[0].words = "GG".to_string();
-        let dressed: Dressed = Arc::new(Mutex::new(edit.clone()));
-        let finish = drawn_as(&renderer, Room::unknown(), dressed.clone());
+        let shown = ShownEdit::new(edit.clone());
+        let mut canvas = EditCanvas::new(&renderer, shown.clone());
+        let finish = finished_by(
+            move |picture, size| canvas.draw(picture, size),
+            Room::unknown(),
+        );
         let player = Player::open_parts(
             file.path(),
             PlayerOptions::default(),
@@ -497,7 +517,8 @@ mod tests {
         assert_eq!(whitest_of_the_next_picture(&player), 255);
 
         // The words go: the picture on show is drawn again without them.
-        dressed.lock().unwrap().texts.clear();
+        edit.texts.clear();
+        shown.set(edit);
         player.seek(player.position());
 
         assert!(whitest_of_the_next_picture(&player) < 120);

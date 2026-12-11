@@ -26,6 +26,8 @@ const PIXEL_TOLERANCE: u8 = 24;
 /// ...and this share of the pixels may be: the ones on a sharp edge, which
 /// an encoder smears a little differently each build.
 const DIFFERENT_PIXELS: f64 = 0.02;
+/// The same share for a frame read back from an export.
+const ENCODED_DIFFERENT_PIXELS: f64 = 0.08;
 
 /// The one renderer the tests of a test program share, as the app shares
 /// one.
@@ -91,17 +93,26 @@ pub fn flat(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Picture {
 
 /// Asserts that `frame` looks like the stored picture `name`.
 pub fn looks_like(frame: &Picture, name: &str) {
-    compared(frame, name, true);
+    compare(frame, name, DIFFERENT_PIXELS, true);
+}
+
+/// Asserts that `frame`, read back from an export, looks like the stored
+/// picture `name`. The frame has been through an encoder once more than
+/// the stored picture, which smears more of its sharp edges; its mean
+/// difference is held to the same limit. It never stores a picture: the
+/// stored one is what was drawn, not what an encoder made of it.
+pub fn looks_like_once_encoded(frame: &Picture, name: &str) {
+    compare(frame, name, ENCODED_DIFFERENT_PIXELS, false);
 }
 
 /// Asserts that `frame` looks like the stored picture `name`, which
 /// another frame is the source of: `UPDATE_PICTURES` never stores this
 /// one. For a second way to the same picture (#65).
 pub fn looks_like_the_stored(frame: &Picture, name: &str) {
-    compared(frame, name, false);
+    compare(frame, name, DIFFERENT_PIXELS, false);
 }
 
-fn compared(frame: &Picture, name: &str, store: bool) {
+fn compare(frame: &Picture, name: &str, different_pixels: f64, may_store: bool) {
     assert!(frame.hdr.is_none(), "a frame is at normal brightness");
     let stored = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/pictures")
@@ -111,7 +122,7 @@ fn compared(frame: &Picture, name: &str, store: bool) {
         pixel.swap(0, 2);
     }
     let drawn = image::RgbaImage::from_raw(frame.width, frame.height, rgba).unwrap();
-    if store && std::env::var_os("UPDATE_PICTURES").is_some() {
+    if may_store && std::env::var_os("UPDATE_PICTURES").is_some() {
         drawn.save(&stored).unwrap();
         return;
     }
@@ -133,7 +144,7 @@ fn compared(frame: &Picture, name: &str, store: bool) {
     let pixels = u64::from(frame.width) * u64::from(frame.height);
     let mean = sum as f64 / (pixels * 4) as f64;
     let share = different as f64 / pixels as f64;
-    if mean > MEAN_TOLERANCE || share > DIFFERENT_PIXELS {
+    if mean > MEAN_TOLERANCE || share > different_pixels {
         // Kept for a look, beside the test programs.
         let seen = std::env::temp_dir().join(format!("recorder-render-{name}.png"));
         let _ = drawn.save(&seen);

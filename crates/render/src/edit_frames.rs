@@ -3,9 +3,9 @@
 //!
 //! This is the one place that turns what an edit holds into a frame. Its
 //! parts come from the media crate as one unbroken video
-//! (`recorder_media::PartsDecoder`), and each picture is drawn by a
-//! [`Canvas`]. An edit that holds more than parts (text, a zoom, a look)
-//! is drawn here.
+//! (`recorder_media::PartsDecoder`), and each picture is drawn by an
+//! [`EditCanvas`], which is where an edit that holds more than parts (a
+//! zoom, text, a look) is drawn, for the preview's player as well.
 
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use recorder_core::edit;
 use recorder_core::edit::Edit;
 use recorder_media::{DecodeOptions, Decoded, FrameRate, PartsDecoder, Picture};
 
-use crate::{Canvas, Error, Renderer, Size};
+use crate::{EditCanvas, Error, Renderer, ShownEdit, Size};
 
 /// How far ahead of the picture in hand a frame is reached by decoding on
 /// rather than by seeking. Decoding on is what an export and a playing
@@ -23,7 +23,7 @@ const DECODE_ON: Duration = Duration::from_secs(1);
 /// An edit opened for drawing. Ask it for the frame at any time, in any
 /// order; frames asked for in order are decoded in one pass.
 pub struct EditFrames {
-    canvas: Canvas,
+    canvas: EditCanvas,
     decoder: PartsDecoder,
     size: Size,
     length: Duration,
@@ -33,8 +33,6 @@ pub struct EditFrames {
     /// it. Both as decoded: not yet drawn.
     shown: Option<Picture>,
     after: Option<Picture>,
-    /// The edit, for what it lays over its pictures (#65).
-    edit: Edit,
 }
 
 impl EditFrames {
@@ -59,7 +57,7 @@ impl EditFrames {
         let parts = edit.parts.iter().map(edit::Part::range).collect();
         let decoder = PartsDecoder::open(&edit.source, options, parts)?;
         Ok(Self {
-            canvas: renderer.canvas(),
+            canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,
             size: Size::new(picture.width, picture.height),
             length: edit::time(edit.length()),
@@ -67,7 +65,6 @@ impl EditFrames {
             frame_time: picture.frame_rate.frame_time(),
             shown: None,
             after: None,
-            edit: edit.clone(),
         })
     }
 
@@ -101,7 +98,7 @@ impl EditFrames {
             .shown
             .as_ref()
             .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
-        let mut frame = self.canvas.draw_edit(&self.edit, picture, size)?;
+        let mut frame = self.canvas.draw(picture, size)?;
         frame.at = at;
         Ok(frame)
     }

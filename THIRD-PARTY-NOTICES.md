@@ -126,6 +126,11 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **Source**: <https://github.com/rust-random/getrandom> at 0.4.
 - **Licence**: MIT or Apache License 2.0.
 
+## aes-gcm
+
+- **What**: the cipher instant replay's ring file is encrypted with, AES-256-GCM.
+- **Source**: <https://github.com/RustCrypto/AEADs> at 0.10, with RustCrypto's `aes`, `ghash`, `polyval`, `ctr`, `cipher`, `aead`, `universal-hash`, `crypto-common`, `inout`, `subtle` and `zeroize` for its parts.
+- **Licence**: MIT or Apache License 2.0; BSD 3-Clause (`subtle`).
 ## cosmic-text
 
 - **What**: lays out the words of a text over the video and fills in its letters.

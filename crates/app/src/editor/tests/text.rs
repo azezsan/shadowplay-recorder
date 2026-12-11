@@ -267,3 +267,22 @@ fn an_export_has_the_text_in_its_pictures(cx: &mut TestAppContext) {
     assert!(white(&pictures[15]) > 100, "{} white", white(&pictures[15]));
     assert!(white(&pictures[45]) > 100);
 }
+
+#[gpui_kit::test]
+fn the_text_panel_and_the_zoom_sheet_take_each_other_s_place(cx: &mut TestAppContext) {
+    use crate::editor::zoom;
+
+    let mut f = Fixture::new();
+    with_a_text(&mut f, cx);
+    assert!(is_shown(PANEL, cx));
+
+    click(zoom::TILE, cx);
+
+    assert!(is_shown(zoom::SHEET, cx));
+    assert!(!is_shown(PANEL, cx));
+
+    click(chip_id(0), cx);
+
+    assert!(is_shown(PANEL, cx));
+    assert!(!is_shown(zoom::SHEET, cx));
+}

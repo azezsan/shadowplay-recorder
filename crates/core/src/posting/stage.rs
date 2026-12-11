@@ -16,6 +16,10 @@ pub enum NotPosted {
     /// The copy for the site could not be made. The reason is shown and
     /// never logged from here: it may name a file.
     NoCopy(String),
+    /// #56: the sign-in was refused inside the app, and the post was
+    /// handed to the user's own browser. What becomes of it there the app
+    /// cannot know.
+    SignInRefused,
 }
 
 /// How far a post to one site is.
@@ -51,6 +55,7 @@ impl Stage {
             Outcome::NeedsYou { step } => Self::HandedOver { step },
             Outcome::NotSignedIn => Self::NotPosted(NotPosted::NotSignedIn),
             Outcome::Cancelled => Self::Cancelled,
+            Outcome::SignInRefused => Self::NotPosted(NotPosted::SignInRefused),
         }
     }
 
@@ -80,6 +85,12 @@ impl Stage {
     /// says the site's window is wanted and is kept away because a game is
     /// running.
     pub fn text(&self, site: &str, held_back: bool) -> String {
+        self.text_with(site, "Press Post there.", held_back)
+    }
+
+    /// As [`text`](Self::text), for a site whose last step is not a press
+    /// of Post: `last_step` says what the user does in its window (#56).
+    pub fn text_with(&self, site: &str, last_step: &str, held_back: bool) -> String {
         let text = match self {
             Self::Preparing { percent } => {
                 return format!("Preparing the video for {site}: {percent}%");
@@ -96,12 +107,17 @@ impl Stage {
                         format!("Not posted to {site}: {site} never said the post was sent.")
                     }
                     NotPosted::NoCopy(why) => format!("Not posted to {site}: {why}"),
+                    NotPosted::SignInRefused => format!(
+                        "Google does not let you sign in to {site} inside this app. {site} is \
+                         open in your browser, and the video is on the clipboard and shown in \
+                         its folder."
+                    ),
                 };
             }
             Self::Wants(Shown::SignIn) => format!("{site} asks you to sign in."),
             Self::Wants(Shown::Captcha) => format!("{site} asks you to solve a captcha."),
             Self::Wants(Shown::Step) => {
-                format!("The video is in {site}'s window. Press Post there.")
+                format!("The video is in {site}'s window. {last_step}")
             }
             Self::Wants(Shown::HandOver) | Self::HandedOver { .. } => format!(
                 "{site} needs you to finish the post in its window. The video is ready to \
@@ -141,6 +157,9 @@ impl Stage {
                 format!("{site}: not posted, the copy could not be made")
             }
             Self::Cancelled => format!("{site}: cancelled"),
+            Self::NotPosted(NotPosted::SignInRefused) => {
+                format!("{site}: the sign-in was refused here, handed to the user's browser")
+            }
         })
     }
 }
@@ -291,5 +310,40 @@ mod tests {
             }
         );
         assert_eq!(Stage::after_hand_over(Outcome::Cancelled), Stage::Cancelled);
+    }
+
+    // #56.
+    #[test]
+    fn a_refused_sign_in_ends_the_post_in_the_users_own_browser() {
+        let stage = Stage::after(Outcome::SignInRefused);
+        assert_eq!(stage, Stage::NotPosted(NotPosted::SignInRefused));
+        assert!(stage.over());
+        assert_eq!(
+            stage.text("YouTube", false),
+            "Google does not let you sign in to YouTube inside this app. YouTube is open in \
+             your browser, and the video is on the clipboard and shown in its folder."
+        );
+        assert_eq!(
+            stage.log("youtube").unwrap(),
+            "youtube: the sign-in was refused here, handed to the user's browser"
+        );
+        assert_eq!(
+            Stage::after_hand_over(Outcome::SignInRefused),
+            Stage::NotPosted(NotPosted::SignInRefused)
+        );
+    }
+
+    #[test]
+    fn the_status_line_says_what_the_user_does_at_a_sites_last_step() {
+        assert_eq!(
+            Stage::Wants(Shown::Step).text_with("YouTube", "Press Publish there.", true),
+            "The video is in YouTube's window. Press Publish there. Its window stays away \
+             while a game is running."
+        );
+        // Every other stage says what it always says.
+        assert_eq!(
+            Stage::Cancelled.text_with("YouTube", "Press Publish there.", false),
+            Stage::Cancelled.text("YouTube", false)
+        );
     }
 }

@@ -64,8 +64,6 @@ use seek_preview::SeekPreview;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub use playback::Playback;
-// The edit an editor's preview draws (#65).
-pub use playback::Dressed;
 
 /// Element ids of what the player shows.
 pub const PLAYER: &str = "player";

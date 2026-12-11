@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use recorder_core::edit::Edit;
+use recorder_core::edit::Area;
 use recorder_core::edit::text::{Shown, Text};
 use recorder_media::{HdrSignal, Picture};
 
@@ -17,6 +17,8 @@ pub struct Canvas {
     renderer: Renderer,
     source: Option<Source>,
     frame: Option<Frame>,
+    /// The area of the picture that is shown, as the shader reads it.
+    shown: wgpu::Buffer,
     /// The fonts, from the first text on (#65).
     letters: Option<Letters>,
     /// The texts drawn into the last frame, kept for the next.
@@ -44,10 +46,17 @@ struct Frame {
 
 impl Canvas {
     pub(crate) fn new(renderer: Renderer) -> Self {
+        let shown = renderer.0.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shown area"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             renderer,
             source: None,
             frame: None,
+            shown,
             letters: None,
             laid: Vec::new(),
         }
@@ -58,29 +67,42 @@ impl Canvas {
     /// that kept its HDR signal comes out at normal brightness. The frame
     /// has the picture's times.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
-        self.draw_with(picture, size, &[])
+        self.draw_area(picture, Area::WHOLE, size)
     }
 
-    /// Draws `picture` as the frame of `edit` that it is: with whatever
-    /// the edit lays over it at the time the picture starts to show, a
-    /// time in the edit. This is the one way a frame of an edit is drawn,
-    /// for the preview and for an export.
-    pub fn draw_edit(
+    /// Draws `area` of `picture` into a frame of `size`, as
+    /// [`draw`](Self::draw) does all of it: the area takes the place in
+    /// the frame that the whole picture would, so a zoom never changes
+    /// where the black is. Between the picture's pixels it is read as a
+    /// blend of its neighbours.
+    pub fn draw_area(
         &mut self,
-        edit: &Edit,
         picture: &Picture,
+        area: Area,
         size: Size,
     ) -> Result<Picture, Error> {
-        let shown = edit.texts_at(picture.starts.as_secs_f64());
-        self.draw_with(picture, size, &shown)
+        self.draw_dressed(picture, area, size, &[])
     }
 
     /// Draws `picture` as [`draw`](Self::draw) does, with `texts` laid
-    /// over it, the last on top. A text is placed on the picture, not on
-    /// the black around it.
+    /// over it (#65).
     pub fn draw_with(
         &mut self,
         picture: &Picture,
+        size: Size,
+        texts: &[Shown],
+    ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, Area::WHOLE, size, texts)
+    }
+
+    /// Draws `area` of `picture` as [`draw_area`](Self::draw_area) does,
+    /// with `texts` laid over it, the last on top (#65). A text is placed
+    /// on the picture's place in the frame, not on the black around it,
+    /// and is not zoomed with the picture under it.
+    pub fn draw_dressed(
+        &mut self,
+        picture: &Picture,
+        area: Area,
         size: Size,
         texts: &[Shown],
     ) -> Result<Picture, Error> {
@@ -113,7 +135,7 @@ impl Canvas {
         let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
-            self.source = Some(Source::new(&self.renderer, from, picture.hdr));
+            self.source = Some(Source::new(&self.renderer, from, picture.hdr, &self.shown));
         }
         if !matches!(&self.frame, Some(f) if f.size == size) {
             self.frame = Some(Frame::new(&self.renderer, size));
@@ -133,6 +155,12 @@ impl Canvas {
             },
             extent(from),
         );
+
+        let shown: Vec<u8> = [area.left, area.top, area.width, area.height]
+            .iter()
+            .flat_map(|share| (*share as f32).to_ne_bytes())
+            .collect();
+        card.queue.write_buffer(&self.shown, 0, &shown);
 
         let (width, height) = from.fitted(size);
         let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
@@ -310,7 +338,7 @@ impl Laid {
                     resource: wgpu::BindingResource::Sampler(&card.sampler),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: 3,
                     resource: how.as_entire_binding(),
                 },
             ],
@@ -333,7 +361,7 @@ impl Laid {
 }
 
 impl Source {
-    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>) -> Self {
+    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>, shown: &wgpu::Buffer) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
@@ -364,6 +392,10 @@ impl Source {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&card.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: shown.as_entire_binding(),
                 },
             ],
         });

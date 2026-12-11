@@ -62,4 +62,8 @@ pub trait Page {
     /// Types `text` as keyboard input into whatever has focus, replacing
     /// what it holds.
     fn type_text(&mut self, text: &str) -> Result<(), PageError>;
+
+    /// Takes the keyboard from whatever has it, so that the page sees its
+    /// field left. Nothing happens when nothing has it.
+    fn leave_field(&mut self) -> Result<(), PageError>;
 }

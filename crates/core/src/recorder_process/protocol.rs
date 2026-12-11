@@ -82,6 +82,19 @@ pub enum Command {
     /// with `quick` what the shorter save keeps. Answered, once the file is
     /// whole, by [`Event::ReplaySaved`], or by [`Event::ReplaySaveFailed`].
     SaveReplay { file: PathBuf, quick: bool },
+
+    // Look back (#89).
+    /// Say whether the app's own sounds are being recorded just now, so
+    /// the look-back window knows whether it may play sound. Answered by
+    /// [`Event::AppSound`].
+    AppSound,
+
+    // Instant replay on disk (#82).
+    /// Seal everything instant replay took so far into its ring file, so
+    /// that the app can read a clip out of it. Only for instant replay
+    /// kept in a ring. Answered by [`Event::ReplaySealed`] or
+    /// [`Event::ReplayRingFailed`].
+    SealReplay,
 }
 
 /// What instant replay is to keep.
@@ -94,6 +107,23 @@ pub struct ReplayKeep {
     /// The picture to encode, unless a recording is running: then its
     /// encode is the one shared.
     pub video: VideoSettings,
+
+    // Instant replay on disk (#82).
+    /// The ring file to keep it in, in place of memory. `quick` is not
+    /// kept then: the shorter save is read from the same ring.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ring: Option<RingAsk>,
+}
+
+/// The ring file instant replay is to be kept in. The recorder process
+/// makes it, with a key of its own wrapped for the Windows account in the
+/// key file beside it (`recorder_core::replay_ring`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RingAsk {
+    /// A file that does not exist yet.
+    pub file: PathBuf,
+    /// The ring's whole size, in megabytes.
+    pub megabytes: u32,
 }
 
 /// How much of the past is kept for one kind of save.
@@ -238,6 +268,18 @@ pub enum Event {
     ReplaySaveFailed {
         reason: String,
     },
+    // Instant replay on disk (#82).
+    /// Everything instant replay took before the [`Command::SealReplay`]
+    /// is in its ring file.
+    ReplaySealed,
+    /// The ring file could not be made or written, or writing it fell too
+    /// far behind. Instant replay keeps nothing any more and its ring file
+    /// is gone; the app asks for it again in memory. Said in place of
+    /// [`Event::ReplayStarted`] or [`Event::ReplaySealed`], or at any
+    /// moment while a ring is kept.
+    ReplayRingFailed {
+        reason: String,
+    },
 
     // Screenshots (#83).
     /// The screenshot is in `file`, whole.
@@ -260,6 +302,13 @@ pub enum Event {
     /// recording runs, by an engine that keeps them.
     FrameCounts {
         counts: FrameCounts,
+    },
+
+    // Look back (#89).
+    /// Whether the app's own sounds are being recorded just now: they are
+    /// while all PC sound stands in for the apps' own captures.
+    AppSound {
+        recorded: bool,
     },
 }
 
@@ -555,6 +604,7 @@ mod tests {
                 },
                 quick: None,
                 video: VideoSettings::default(),
+                ring: None,
             }),
         };
 
@@ -568,6 +618,47 @@ mod tests {
         assert_eq!(
             encode(&Command::Replay { keep: None }),
             "{\"command\":\"replay\",\"keep\":null}\n"
+        );
+    }
+
+    // Instant replay on disk (#82).
+    #[test]
+    fn instant_replay_on_disk_is_asked_for_with_its_ring_file() {
+        let keep = Command::Replay {
+            keep: Some(ReplayKeep {
+                full: Kept {
+                    seconds: 300,
+                    megabytes: 823,
+                },
+                quick: None,
+                video: VideoSettings::default(),
+                ring: Some(RingAsk {
+                    file: "C:/Data/replay-1.ring".into(),
+                    megabytes: 2011,
+                }),
+            }),
+        };
+
+        let line = encode(&keep);
+
+        assert!(
+            line.ends_with(",\"ring\":{\"file\":\"C:/Data/replay-1.ring\",\"megabytes\":2011}}}\n"),
+            "{line}"
+        );
+        assert_eq!(decode::<Command>(&line), Some(keep));
+        assert_eq!(
+            encode(&Command::SealReplay),
+            "{\"command\":\"seal_replay\"}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"replay_ring_failed\",\"reason\":\"the disk is full\"}"),
+            Some(Event::ReplayRingFailed {
+                reason: "the disk is full".into()
+            })
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"replay_sealed\"}"),
+            Some(Event::ReplaySealed)
         );
     }
 
@@ -698,6 +789,20 @@ mod tests {
         assert_eq!(
             decode::<Event>(&encode(&started(true))),
             Some(started(true))
+        );
+    }
+
+    // Look back (#89).
+    #[test]
+    fn whether_the_app_s_sound_is_recorded_is_asked_and_answered() {
+        assert_eq!(encode(&Command::AppSound), "{\"command\":\"app_sound\"}\n");
+        assert_eq!(
+            encode(&Event::AppSound { recorded: true }),
+            "{\"event\":\"app_sound\",\"recorded\":true}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"app_sound\",\"recorded\":false}"),
+            Some(Event::AppSound { recorded: false })
         );
     }
 }

@@ -49,6 +49,10 @@ const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the engine is stepped while a screenshot is being taken.
 const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
+/// Look back (#89): how often the engine is stepped while what instant
+/// replay holds is fetched for the look-back window, which is open and
+/// waiting.
+const LOOK_BACK_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
 // The settings are far larger than the other requests, and a request is
@@ -65,6 +69,10 @@ pub enum EngineRequest {
 
     /// Do what a hotkey or the tray asked for.
     Act(Action),
+
+    // Look back (#89).
+    /// The player closed the look-back window in the window itself.
+    LookBackClosed,
 }
 
 /// Starts the engine thread. It sends a status only when it differs from
@@ -78,6 +86,8 @@ pub fn spawn(
     // fail; without one that is forgotten at exit.
     encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    // Look back (#89): where what instant replay holds is fetched to.
+    look_back_folder: Option<PathBuf>,
     library: LibraryFiles,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
@@ -90,6 +100,7 @@ pub fn spawn(
                 told_file.as_deref(),
                 encoder_memory,
                 marks_file,
+                look_back_folder,
                 &library,
                 &events,
                 &received,
@@ -99,11 +110,15 @@ pub fn spawn(
     requests
 }
 
+// One more than Clippy likes since the look-back folder (#89); each is a
+// file or folder of the app's that the thread alone uses.
+#[allow(clippy::too_many_arguments)]
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
     encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    look_back_folder: Option<PathBuf>,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
@@ -114,9 +129,18 @@ fn run(
     if let Some(file) = encoder_memory {
         recorder = recorder.with_memory(file);
     }
+    // Instant replay on disk (#82): its ring lives under the app's local
+    // data folder or beside it on another disk, never in the library.
+    let data_folder = dirs::data_local_dir().map(|folder| folder.join(crate::DATA_FOLDER));
+    if let Some(folder) = &data_folder {
+        crate::replay_disk::allow(&mut recorder, folder, library.cloud.clone());
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
+    if let Some(folder) = &data_folder {
+        engine.keep_replay_journal_in(crate::replay_disk::journal(folder));
+    }
     if let Some(file) = marks_file {
         engine.keep_marks_in(file);
     }
@@ -128,6 +152,12 @@ fn run(
     });
     // In a cloud folder the rule frees local copies or does nothing.
     engine.manage_cloud(library.cloud.clone());
+    // Look back (#89): what instant replay holds is fetched into the app's
+    // own folder, and the window does not open over exclusive full screen.
+    if let Some(folder) = look_back_folder {
+        engine.look_back_in(folder);
+    }
+    engine.look_back_over(recorder_core::platform::exclusive_full_screen);
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();
@@ -197,9 +227,12 @@ fn run(
         }
         // Instant replay (#81).
         note_clips(engine.take_clip_news(), library, events);
+        // Look back (#89).
+        tell_look_back(engine.take_look_back_news(), events);
         // Wait for the next step, or for a request, whichever is first.
         let wait = match engine.is_taking_screenshot() {
             true => SCREENSHOT_STEP,
+            false if engine.is_fetching_look_back() => LOOK_BACK_STEP,
             false => STEP_INTERVAL,
         };
         match requests.recv_timeout(wait) {
@@ -231,6 +264,7 @@ fn run(
                 note_saved(&mut engine, library, &settings);
                 // A clip the app waited for on its way out.
                 note_clips(engine.take_clip_news(), library, events);
+                tell_look_back(engine.take_look_back_news(), events);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -239,7 +273,11 @@ fn run(
             // The step that follows shows what it did.
             Ok(EngineRequest::Act(action)) => {
                 engine.act(action, started.elapsed(), SystemTime::now());
+                // Look back (#89): the window opens or closes at the
+                // press, not at the next step.
+                tell_look_back(engine.take_look_back_news(), events);
             }
+            Ok(EngineRequest::LookBackClosed) => engine.look_back_closed(),
             Err(RecvTimeoutError::Timeout) => {}
             // Nobody is left to ask for anything; keep stepping.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
@@ -277,10 +315,19 @@ fn free_up(settings: &Settings, library: &LibraryFiles, file: &Path) {
 /// library's index, and tells the window what became of each save.
 fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppEvent>) {
     for news in clips {
-        if let ClipNews::Saved { file } = &news {
+        // A recovered clip (#82) is the app's too.
+        if let ClipNews::Saved { file } | ClipNews::Recovered { file } = &news {
             library.index(|index| index.made(file, Kind::Clip));
         }
         let _ = events.send_blocking(AppEvent::Clip(news));
+    }
+}
+
+/// Look back (#89): hands what the engine said about the look-back window
+/// to the main thread, which owns the window.
+fn tell_look_back(news: Vec<recorder_core::look_back::News>, events: &Sender<AppEvent>) {
+    for news in news {
+        let _ = events.send_blocking(AppEvent::LookBack(news));
     }
 }
 
@@ -437,5 +484,30 @@ mod tests {
             })
             .collect();
         assert_eq!(told, [ClipNews::Saved { file }, refused]);
+    }
+
+    // Instant replay on disk (#82).
+    #[test]
+    fn a_recovered_clip_is_noted_as_a_clip_and_told() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Hollow Mole 2026-12-10 21-04-09.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let (events, told) = async_channel::unbounded();
+
+        note_clips(
+            vec![ClipNews::Recovered { file: file.clone() }],
+            &library,
+            &events,
+        );
+
+        assert_eq!(
+            library.index(|index| index.made_as(&file)),
+            Some(Kind::Clip)
+        );
+        assert!(matches!(
+            told.try_recv(),
+            Ok(AppEvent::Clip(ClipNews::Recovered { .. }))
+        ));
     }
 }

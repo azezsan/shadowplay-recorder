@@ -44,6 +44,7 @@ use recorder_core::posting::stage::{NotPosted, Stage};
 use recorder_core::posting::{Remembered, caption, copy};
 use recorder_core::share::{Plan, Source};
 use recorder_core::site_browser::driver::{Host, Shown, run};
+use recorder_core::site_browser::signs;
 use recorder_core::site_browser::sites::{self, Limits, Listed};
 use recorder_core::site_browser::steps::POLL;
 use recorder_site_window::Placement;
@@ -137,7 +138,7 @@ pub struct Posting {
     post: Option<Post>,
     signing_in: Vec<SignIn>,
     signing_out: Vec<SignOut>,
-    /// Why the last sign-out did not work.
+    /// Why the last sign-out or sign-in did not work.
     error: Option<String>,
     following: bool,
 }
@@ -194,8 +195,17 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 struct SignIn {
     listed: &'static Listed,
     stop: Arc<AtomicBool>,
-    /// `true` once signed in, `false` once the window was closed.
-    ended: Arc<Mutex<Option<bool>>>,
+    ended: Arc<Mutex<Option<SignedIn>>>,
+}
+
+/// How a sign-in window's watch ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignedIn {
+    Yes,
+    /// The window was closed first.
+    Closed,
+    /// #56: Google refused to sign in inside the app.
+    Refused,
 }
 
 impl Drop for SignIn {
@@ -243,7 +253,9 @@ impl Posting {
         let post = self.post.as_ref()?;
         let held_back = post.stage.needs_you() && !post.on_screen && crate::app::game_running(cx);
         Some(Line {
-            text: post.stage.text(post.listed.label, held_back),
+            text: post
+                .stage
+                .text_with(post.listed.label, sites::last_step(post.listed), held_back),
             stage: post.stage.clone(),
             held_back,
         })
@@ -369,7 +381,7 @@ impl Posting {
     /// Shows the file being posted in its folder, ready to drag in.
     pub fn show_file(&self, cx: &mut App) {
         if let Some(post) = &self.post {
-            cx.reveal_path(&post.file);
+            show_in_folder(&post.file, cx);
         }
     }
 
@@ -385,13 +397,9 @@ impl Posting {
     /// Hands the post to the user's own browser: the file goes on the
     /// clipboard, and the site opens there.
     pub fn in_my_browser(&self, cx: &mut App) {
-        let Some(post) = &self.post else {
-            return;
-        };
-        if let Err(e) = crate::share::copy::put_on_clipboard(&post.file, cx) {
-            log::warn!("the clipboard did not take the video: {e}");
+        if let Some(post) = &self.post {
+            in_my_browser(post, cx);
         }
-        cx.open_url(post.listed.by_hand);
     }
 
     /// `listed`'s sign-in, as the accounts page shows it.
@@ -418,7 +426,7 @@ impl Posting {
         !self.posting_to(listed)
     }
 
-    /// Why the last sign-out did not work.
+    /// Why the last sign-out or sign-in did not work.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -450,13 +458,18 @@ impl Posting {
         let nap = cx.default_global::<Pace>().nap.unwrap_or(POLL);
         let watching = move || {
             let address = listed.address();
+            let mut page = hold.page();
             while !stop.load(Ordering::Relaxed) {
                 if hold.closed() {
-                    *locked(&ended) = Some(false);
+                    *locked(&ended) = Some(SignedIn::Closed);
                     return;
                 }
                 if hold.has_cookie(&address, listed.session_cookie) == Ok(true) {
-                    *locked(&ended) = Some(true);
+                    *locked(&ended) = Some(SignedIn::Yes);
+                    return;
+                }
+                if refused(&mut *page) {
+                    *locked(&ended) = Some(SignedIn::Refused);
                     return;
                 }
                 std::thread::sleep(nap);
@@ -650,6 +663,12 @@ impl Posting {
                     self.save();
                 }
             }
+            // #56: the site's window is of no use. The user's own browser
+            // takes over, with the file at hand.
+            Stage::NotPosted(NotPosted::SignInRefused) => {
+                in_my_browser(post, cx);
+                show_in_folder(&post.file, cx);
+            }
             // The user may still be in the site's window: it is theirs
             // to close.
             Stage::NotPosted(NotPosted::NotConfirmed) => {
@@ -664,20 +683,34 @@ impl Posting {
     }
 
     fn look_at_sign_ins(&mut self, cx: &mut Context<Self>) {
-        let ended: Vec<(&'static Listed, bool)> = self
+        let ended: Vec<(&'static Listed, SignedIn)> = self
             .signing_in
             .iter()
             .filter_map(|at| locked(&at.ended).map(|signed_in| (at.listed, signed_in)))
             .collect();
         for (listed, signed_in) in ended {
             self.signing_in.retain(|at| at.listed.name != listed.name);
-            if signed_in {
-                log::info!("{}: signed in", listed.name);
-                // The window closes itself once signed in.
-                browser::in_use(cx).close(&listed.site(), cx);
-                self.keep(listed, Kept::Connected);
-            } else {
-                log::info!("{}: the sign-in window was closed", listed.name);
+            match signed_in {
+                SignedIn::Yes => {
+                    log::info!("{}: signed in", listed.name);
+                    // The window closes itself once signed in.
+                    browser::in_use(cx).close(&listed.site(), cx);
+                    self.keep(listed, Kept::Connected);
+                }
+                SignedIn::Closed => {
+                    log::info!("{}: the sign-in window was closed", listed.name);
+                }
+                // Nothing more can be done in that window.
+                SignedIn::Refused => {
+                    log::info!("{}: the sign-in was refused here", listed.name);
+                    browser::in_use(cx).close(&listed.site(), cx);
+                    self.error = Some(format!(
+                        "Google does not let you sign in to {site} inside this app. Post a \
+                         video to {site} all the same: it opens in your own browser, with the \
+                         video ready.",
+                        site = listed.label
+                    ));
+                }
             }
             cx.notify();
         }
@@ -748,6 +781,34 @@ impl Post {
             self.stage.clone()
         }
     }
+}
+
+/// Hands `post` to the user's own browser: the file goes on the
+/// clipboard, and the site opens there.
+fn in_my_browser(post: &Post, cx: &mut App) {
+    if let Err(e) = crate::share::copy::put_on_clipboard(&post.file, cx) {
+        log::warn!("the clipboard did not take the video: {e}");
+    }
+    cx.open_url(post.listed.by_hand);
+}
+
+/// Shows `file` in its folder.
+fn show_in_folder(file: &Path, cx: &mut App) {
+    // GPUI's test platform cannot do it and keeps no record of the call,
+    // so a test reads the file from here.
+    #[cfg(not(test))]
+    cx.reveal_path(file);
+    #[cfg(test)]
+    cx.set_global(tests::Revealed(file.to_path_buf()));
+}
+
+/// Whether `page` shows Google's refusal to sign in inside the app (#56).
+fn refused(page: &mut dyn recorder_core::site_browser::page::Page) -> bool {
+    let Ok(look) = page.look() else {
+        return false;
+    };
+    signs::is_refused(&look)
+        || (signs::is_googles_sign_in(&look) && page.has_text(signs::REFUSED_TEXT).unwrap_or(false))
 }
 
 /// Opens the site's window off screen and starts the driver on a thread
