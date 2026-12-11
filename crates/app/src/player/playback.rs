@@ -98,8 +98,23 @@ impl Playback {
     /// at the remembered volume; one that is not is silent and leaves the
     /// output alone.
     pub fn open(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::open_at_most(video, heard, MAX_PICTURE_WIDTH, cx)
+    }
+
+    /// Opens `video` as a card's hover preview (#43): silent, looping and
+    /// already playing, its pictures decoded no wider than `widest`
+    /// pixels, so that showing them costs the page little.
+    pub fn open_hover_preview(video: &Path, widest: u32, cx: &mut App) -> Result<Self, Error> {
+        let playback = Self::open_at_most(video, false, widest.max(1), cx)?;
+        playback.player.set_looping(true);
+        playback.player.play();
+        Ok(playback)
+    }
+
+    fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
+            max_width: widest,
             ..PlayerOptions::default()
         };
         if heard {
@@ -262,6 +277,37 @@ mod tests {
             colour[0] > 200 && colour[1] < 60 && colour[2] < 60,
             "{colour:?}"
         );
+    }
+
+    // #43
+    #[gpui_kit::test]
+    fn a_hover_preview_s_pictures_are_no_wider_than_asked(cx: &mut gpui_kit::TestAppContext) {
+        let file = TestVideo {
+            width: 1280,
+            height: 720,
+            seconds: 1,
+            sound_tracks: 1,
+            ..TestVideo::new(TestCodec::H264)
+        }
+        .make();
+
+        let playback = cx
+            .update(|cx| Playback::open_hover_preview(file.path(), 320, cx))
+            .unwrap();
+
+        let started = Instant::now();
+        let picture = loop {
+            if let Some(picture) = playback.player().take_picture() {
+                break picture;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(Size::of(&picture), Size::new(320, 180));
+        assert!(playback.player().is_looping());
+        assert!(playback.player().is_playing());
+        assert!(!playback.heard, "a hover preview is silent");
+        cx.update(|cx| playback.close(cx));
     }
 
     #[test]
