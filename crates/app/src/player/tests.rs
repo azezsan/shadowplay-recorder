@@ -130,12 +130,12 @@ fn the_top_bar_names_the_video_and_says_when_how_big_and_what_picture(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn edit_and_share_are_there_and_cannot_be_pressed_yet(cx: &mut TestAppContext) {
+fn edit_is_there_and_cannot_be_pressed_yet(cx: &mut TestAppContext) {
     let _file = playing_a_test_video(cx);
 
     assert_eq!(name(SHARE, cx), "Share");
     assert_eq!(name(EDIT, cx), "Edit");
-    assert!(is_disabled(SHARE, cx));
+    assert!(!is_disabled(SHARE, cx));
     assert!(is_disabled(EDIT, cx));
     assert!(!is_disabled(SHOW_IN_FOLDER, cx));
 }
@@ -481,7 +481,10 @@ fn a_video_plays_to_its_end_and_stops_there(cx: &mut TestAppContext) {
 
     until("reached the end", cx, |cx| shown(TIME, cx) == "0:02 / 0:02");
 
-    assert_eq!(name(PLAY, cx), "Play");
+    // The time reads the end a moment before the last picture has had its
+    // turn, which is when the player stops.
+    until("stopped", cx, |cx| name(PLAY, cx) == "Play");
+    assert_eq!(shown(TIME, cx), "0:02 / 0:02");
 }
 
 #[gpui_kit::test]

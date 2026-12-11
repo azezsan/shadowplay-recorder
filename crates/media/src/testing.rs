@@ -29,10 +29,20 @@ pub struct TestVideo {
     pub frame_rate: u32,
     pub seconds: u32,
     pub sound_tracks: u32,
-    /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020).
+    /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020; HLG if
+    /// [`hlg`](Self::hlg) is set too).
     pub hdr: bool,
     /// What the pictures show.
     pub shows: TestPicture,
+    // Sharing (#49).
+    /// Covers the picture in noise that changes with every frame, so that
+    /// the file is as big as a recording of a game and takes as long to
+    /// encode. The colours can no longer be told apart by one pixel.
+    pub noisy: bool,
+    /// With [`hdr`](Self::hdr): the HDR signal is HLG, where it is
+    /// otherwise PQ.
+    pub hlg: bool,
+    // The editor (#61).
     /// A key frame every this many pictures, and nowhere else. `None`
     /// leaves it to the encoder, which for these short videos means the
     /// first picture only.
@@ -64,6 +74,8 @@ impl TestVideo {
             sound_tracks: 1,
             hdr: false,
             shows: TestPicture::Colours,
+            noisy: false,
+            hlg: false,
             key_frame_every: None,
         }
     }
@@ -113,7 +125,17 @@ impl TestVideo {
         if self.hdr {
             // Tagged in the filter: the output options alone do not reach
             // the file.
-            filter += ",setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+            let signal = if self.hlg {
+                "arib-std-b67"
+            } else {
+                "smpte2084"
+            };
+            filter += &format!(
+                ",setparams=color_primaries=bt2020:color_trc={signal}:colorspace=bt2020nc"
+            );
+        }
+        if self.noisy {
+            filter += ",noise=alls=40:allf=t";
         }
         filter += "[picture]";
         for track in 0..self.sound_tracks {

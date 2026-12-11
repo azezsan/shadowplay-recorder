@@ -11,15 +11,19 @@
 //! - [`SoundOut`] is the system's sound output, fed by a player.
 //! - [`PartsDecoder`] decodes stretches of a file as one unbroken video,
 //!   and [`Player::open_parts`] plays them: an edit's preview.
-//! - An export is written by [`copy_parts`] (nothing decoded) or by an
-//!   [`Encoder`] (H.264 with AAC), with [`SoundReader`] to read every
+//! - An export is written by [`copy_parts`] (nothing decoded) or by a
+//!   [`FileEncoder`] (H.264 with AAC), with [`SoundReader`] to read every
 //!   sound track and [`KeyFrames`] to say where a copy may start.
 //! - `testing` (feature `test-support`) makes small videos for tests.
+//! - [`copy`] makes the copies of a video that are shared: a part cut out
+//!   as it is, or re-encoded to fit a size.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
 
-mod copy;
+// Sharing (#49).
+pub mod copy;
+mod copy_parts;
 mod decoder;
 mod encoder;
 mod facts;
@@ -52,8 +56,8 @@ pub use player::PictureFinish;
 // The editor's side (#61): the parts of a video as one.
 pub use parts::{Decoding, PartsDecoder};
 // And what an export is written with.
-pub use copy::{Finished, copy_parts};
-pub use encoder::{EncodeSettings, EncodedSound, Encoder};
+pub use copy_parts::{Finished, copy_parts};
+pub use encoder::{EncodeSettings, EncodedSound, FileEncoder};
 pub use key_frames::KeyFrames;
 pub use sound_reader::SoundReader;
 

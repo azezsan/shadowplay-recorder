@@ -23,7 +23,7 @@ use std::time::Duration;
 use recorder_core::edit::export::{self as rules, Plan};
 use recorder_core::edit::{self, Edit};
 use recorder_media::{
-    EncodeSettings, EncodedSound, Encoder, Finished, Media, SoundFormat, SoundReader, copy_parts,
+    EncodeSettings, EncodedSound, FileEncoder, Finished, Media, SoundFormat, SoundReader, copy_parts,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};
@@ -123,7 +123,7 @@ struct Encoding<'a> {
     /// `None` for a source without sound.
     sound: Option<SoundReader>,
     formats: Vec<SoundFormat>,
-    encoder: Encoder,
+    encoder: FileEncoder,
 }
 
 impl<'a> Encoding<'a> {
@@ -146,7 +146,7 @@ impl<'a> Encoding<'a> {
             sound,
             ..EncodeSettings::new(size.width, size.height, frames.frame_rate())
         };
-        let encoder = Encoder::create(file, &settings)?;
+        let encoder = FileEncoder::create(file, &settings)?;
         log::info!("exporting with the encoder {}", encoder.name());
         let frame_time = Some(settings.frame_rate.frame_time())
             .filter(|time| !time.is_zero())

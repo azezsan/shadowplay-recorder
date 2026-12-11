@@ -35,6 +35,9 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **`App::background_spawn`** runs a future on another thread and returns a task the main thread can await. Saving a report does its file work there.
 - **`App::open_with_system(path)`** opens a folder in the file manager.
 - **`App::prompt_for_paths(PathPromptOptions)`** shows the OS's own folder or file picker and answers on a channel: `None` when it was cancelled. It takes no starting folder and no file-type filter, so the settings page's pickers have neither.
+- **The clipboard takes text and pictures, not files.** `ClipboardEntry::ExternalPaths` is ignored when written, on Windows and macOS. Putting a file there is the core's own platform code (`docs/apis/clipboard.md`).
+- **A drag is followed with the window's mouse events.** `canvas` records where an element was drawn, and `Window::on_mouse_event` registered while it is painted hears moves and releases wherever the pointer goes. The share panel's trim strip works this way; an element's own `on_mouse_move` stops when the pointer leaves it.
+- **A plain button's selected look is not told to assistive technology,** so a test cannot read it either. A choice of one among several is wrapped in an element with a role and `aria_selected`.
 - **A page scrolls its own content.** The window gives a page the space beside the sidebar and no scrolling, so a page can keep a part of itself, such as a save button, in view.
 - **`Window::activate_window`** and `App::activate(true)` bring a window to the front.
 - **On Windows GPUI embeds an app manifest** into the binary (per-monitor DPI, common controls 6). Its build script needs a resource compiler to do so. macOS has none by default, so the app crate cannot be checked for the Windows target from macOS.

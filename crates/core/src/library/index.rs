@@ -166,6 +166,7 @@ impl Index {
                     modified: file.modified,
                     size: file.size,
                     match_id,
+                    presence: crate::cloud::Presence::Here,
                 }
             })
             .collect();

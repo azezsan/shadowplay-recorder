@@ -1,13 +1,15 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, and above both the player while a video is open.
+//! shown, above both the player while a video is open, and above that
+//! the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
 //! size.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, Pixels, Subscription, Window, div, px};
 use recorder_core::activity::Recent;
@@ -18,6 +20,7 @@ use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
 use crate::pages::hotkeys::{self, HotkeysPage};
+use crate::pages::instant_replay::{self, Confirmation, InstantReplayPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
@@ -25,6 +28,7 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
+use crate::share::{ShareEvent, ShareView};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -62,6 +66,12 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over everything while a video is being shared.
+    share: Entity<ShareView>,
+    _share_closed: Subscription,
+    /// What became of the last save of a clip, for a few seconds.
+    confirmation: Entity<instant_replay::Shown>,
+    _confirmation_changed: Subscription,
 }
 
 impl MainWindow {
@@ -87,6 +97,9 @@ impl MainWindow {
                 cx,
             )
         });
+        let share_settings = settings.clone();
+        let replay_settings = settings.clone();
+        let confirmation = Confirmation::of(cx);
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
@@ -126,6 +139,12 @@ impl MainWindow {
                 IconName::SlidersHorizontal,
                 cx.new(|cx| QualityPage::new(settings, window, cx)),
             ),
+            // Instant replay (#81).
+            Page::new(
+                instant_replay::PAGE,
+                IconName::Rewind,
+                cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
+            ),
         ];
         // A video asked for before the window opened is taken by the
         // player as it is made.
@@ -135,16 +154,33 @@ impl MainWindow {
         let asked_in_the_player = cx.subscribe(&player, {
             let library = library.clone();
             move |_, event: &PlayerEvent, cx| {
+                // Sharing is the share panel's.
+                if event.request == crate::player::ItemRequest::Share {
+                    return crate::share::open(event.path.clone(), cx);
+                }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
-        cx.new(|_| Self {
+        // The share panel, and the player under it getting the keyboard
+        // and the sound back when the panel closes.
+        let share = cx.new(|cx| ShareView::new(share_settings, cx));
+        let share_closed = cx.subscribe(&share, {
+            let player = player.clone();
+            move |_, event: &ShareEvent, cx| match event {
+                ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
+        cx.new(|cx| Self {
             pages,
             shown: 0,
             library,
             settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
+            share,
+            _share_closed: share_closed,
+            _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
+            confirmation,
         })
     }
 
@@ -172,6 +208,26 @@ impl Render for MainWindow {
                 .active(place == self.shown)
                 .on_click(move |_, _, cx| window.update(cx, |window, cx| window.show(place, cx)))
         });
+        let theme = cx.theme();
+        let confirmation = self.confirmation.read(cx).said.clone().map(|said| {
+            let colour = if said.saved {
+                theme.success
+            } else {
+                theme.warning
+            };
+            div()
+                .w_full()
+                .px_6()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    Label::new(said.text)
+                        .id(instant_replay::CONFIRMATION)
+                        .text_sm()
+                        .text_color(colour),
+                )
+        });
         let sidebar = Sidebar::new(PAGES)
             .collapsible(SidebarCollapsible::None)
             .w(SIDEBAR_WIDTH)
@@ -182,17 +238,25 @@ impl Render for MainWindow {
             .bg(cx.theme().background)
             .child(sidebar)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.pages[self.shown].view.clone()),
+                    .children(confirmation)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.pages[self.shown].view.clone()),
+                    ),
             );
         div()
             .relative()
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.share.clone())
     }
 }
 

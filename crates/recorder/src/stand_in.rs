@@ -9,11 +9,15 @@
 
 use std::path::Path;
 
-use recorder_core::recorder_process::protocol::{EngineKind, VideoSettings};
+use recorder_core::recorder_process::protocol::{EngineKind, ReplayKeep, VideoSettings};
 
 use crate::{Engine, Picture, Started};
 
-pub struct StandIn;
+#[derive(Default)]
+pub struct StandIn {
+    /// A clip was asked for and nobody was told yet that it is "whole".
+    clip_asked: bool,
+}
 
 impl Engine for StandIn {
     fn kind(&self) -> EngineKind {
@@ -24,10 +28,12 @@ impl Engine for StandIn {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    fn start(&mut self, _file: &Path, _video: &VideoSettings) -> Result<Started, String> {
+    fn start(&mut self, _file: &Path, video: &VideoSettings) -> Result<Started, String> {
         Ok(Started {
             encoder: "none".into(),
             hardware: false,
+            // The first way asked for is taken at its word.
+            hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
         })
     }
 
@@ -68,5 +74,24 @@ impl Engine for StandIn {
             height: height as u32,
             rgb,
         })
+    }
+
+    // Instant replay (#81): kept in name only, and a clip is "whole" at
+    // once with no file written.
+    fn keep_replay(&mut self, _keep: &ReplayKeep) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn replay_frames(&mut self) -> Option<u64> {
+        Some(0)
+    }
+
+    fn save_replay(&mut self, _file: &Path, _quick: bool) -> Result<(), String> {
+        self.clip_asked = true;
+        Ok(())
+    }
+
+    fn saved_replay(&mut self) -> Option<Result<(), String>> {
+        std::mem::take(&mut self.clip_asked).then_some(Ok(()))
     }
 }

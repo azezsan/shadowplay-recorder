@@ -3,6 +3,12 @@
 //! it first and the page shows why a key was refused
 //! (`recorder_core::hotkeys`). Escape leaves a box without changing its key.
 //!
+//! Each action also has a box for a controller combination. Clicking it and
+//! pressing the buttons together on a controller, then letting go, gives
+//! the action that combination. The hotkeys thread takes the buttons down
+//! and sends them as [`PressedButtons`]. A single button is taken with a
+//! warning (`recorder_core::controller`).
+//!
 //! While a box has focus the hotkeys are not heard, so pressing a key that
 //! is already a hotkey sets it and does not do its action. The page tells
 //! the hotkeys thread through [`HotkeyListener`].
@@ -18,6 +24,7 @@ use gpui_kit::{
     App, Context, Entity, FocusHandle, KeyDownEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, NavigationDirection, SharedString, Subscription, Window, div,
 };
+use recorder_core::controller::Combination;
 use recorder_core::hotkeys::{Action, Code, Control, Key};
 
 use crate::hotkeys::HotkeyListener;
@@ -52,12 +59,58 @@ pub fn refusal_id(action: Action) -> SharedString {
     format!("hotkey-{}-refusal", action.id()).into()
 }
 
+// Controller buttons (#87).
+/// Shown in a controller box while it waits for buttons.
+pub const WAITING_FOR_BUTTONS: &str = "Press the buttons…";
+
+/// The element id of an action's controller box, which is clicked to change
+/// its controller combination.
+pub fn buttons_box_id(action: Action) -> SharedString {
+    format!("controller-{}-box", action.id()).into()
+}
+
+/// The element id of the text in an action's controller box: its
+/// combination.
+pub fn buttons_id(action: Action) -> SharedString {
+    format!("controller-{}", action.id()).into()
+}
+
+/// The element id of the button that leaves an action without a controller
+/// combination.
+pub fn buttons_clear_id(action: Action) -> SharedString {
+    format!("controller-{}-clear", action.id()).into()
+}
+
+/// The element id of why an action's last combination was refused. Absent
+/// when it was not.
+pub fn buttons_refusal_id(action: Action) -> SharedString {
+    format!("controller-{}-refusal", action.id()).into()
+}
+
+/// The element id of what is said against an action's combination. Absent
+/// when nothing is.
+pub fn buttons_warning_id(action: Action) -> SharedString {
+    format!("controller-{}-warning", action.id()).into()
+}
+
+/// The combination last pressed on a controller while the hotkeys were not
+/// heard. Set when the hotkeys thread reports one; the page gives it to
+/// the action whose controller box waits.
+pub struct PressedButtons(pub Option<Combination>);
+
+impl gpui_kit::Global for PressedButtons {}
+
 pub struct HotkeysPage {
     store: Entity<SettingsStore>,
     /// One box an action, each with the focus that makes it wait for a key.
     boxes: Vec<(Action, FocusHandle)>,
     /// Why the last key pressed was not taken, and for which action.
     refused: Option<(Action, SharedString)>,
+    /// One controller box an action, as `boxes`.
+    button_boxes: Vec<(Action, FocusHandle)>,
+    /// Why the last combination pressed was not taken, and for which
+    /// action.
+    buttons_refused: Option<(Action, SharedString)>,
     /// Whatever hears the hotkeys.
     listener: Option<Sender<Control>>,
     _subscriptions: Vec<Subscription>,
@@ -77,9 +130,28 @@ impl HotkeysPage {
             }));
             subscriptions.push(cx.on_blur(focus, window, Self::focus_changed));
         }
+        let button_boxes: Vec<_> = Action::ALL
+            .into_iter()
+            .map(|action| (action, cx.focus_handle()))
+            .collect();
+        for (_, focus) in &button_boxes {
+            subscriptions.push(cx.on_focus(focus, window, |page, window, cx| {
+                page.buttons_refused = None;
+                page.focus_changed(window, cx);
+            }));
+            subscriptions.push(cx.on_blur(focus, window, Self::focus_changed));
+        }
+        subscriptions.push(
+            cx.observe_global_in::<PressedButtons>(window, |page, window, cx| {
+                let pressed = cx.try_global::<PressedButtons>().and_then(|p| p.0);
+                if let (Some(action), Some(pressed)) = (page.waiting_for_buttons(window), pressed) {
+                    page.give_buttons(action, Some(pressed), window, cx);
+                }
+            }),
+        );
         // A box must not keep the hotkeys off while the player is in a game.
         subscriptions.push(cx.observe_window_activation(window, |page, window, cx| {
-            if !window.is_window_active() && page.waiting(window).is_some() {
+            if !window.is_window_active() && page.any_waiting(window) {
                 window.blur(cx);
             }
         }));
@@ -87,6 +159,8 @@ impl HotkeysPage {
             store,
             boxes,
             refused: None,
+            button_boxes,
+            buttons_refused: None,
             listener: cx.try_global::<HotkeyListener>().map(|l| l.0.clone()),
             _subscriptions: subscriptions,
         }
@@ -107,10 +181,139 @@ impl HotkeysPage {
         waiting.map(|(action, _)| *action)
     }
 
+    /// The action whose controller box waits for buttons.
+    fn waiting_for_buttons(&self, window: &Window) -> Option<Action> {
+        let waiting = self
+            .button_boxes
+            .iter()
+            .find(|(_, focus)| focus.is_focused(window));
+        waiting.map(|(action, _)| *action)
+    }
+
+    fn any_waiting(&self, window: &Window) -> bool {
+        self.waiting(window).is_some() || self.waiting_for_buttons(window).is_some()
+    }
+
     /// The hotkeys are heard exactly while no box has focus.
     fn focus_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tell(Control::Suspend(self.waiting(window).is_some()));
+        self.tell(Control::Suspend(self.any_waiting(window)));
         cx.notify();
+    }
+
+    /// Gives `action` the controller combination, or none, if the core
+    /// takes it, and saves.
+    fn give_buttons(
+        &mut self,
+        action: Action,
+        combination: Option<Combination>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut combinations = self.store.read(cx).saved.controller_buttons.clone();
+        let saved = match combinations.set(action, combination) {
+            Ok(()) => self.store.update(cx, |store, cx| {
+                store.save_controller_buttons(combinations.clone(), cx)
+            }),
+            Err(refusal) => Err(SaveError::Failed(refusal.message())),
+        };
+        match saved {
+            Ok(()) => {
+                self.buttons_refused = None;
+                self.tell(Control::BindButtons(combinations));
+                if self.waiting_for_buttons(window).is_some() {
+                    window.blur(cx);
+                }
+            }
+            Err(SaveError::Failed(message)) => {
+                self.buttons_refused = Some((action, message.into()));
+            }
+            // The settings page's fields are not part of this save.
+            Err(SaveError::Refused(_)) => {}
+        }
+        cx.notify();
+    }
+
+    /// The line under an action's key: its controller box, and what is said
+    /// about its combination.
+    fn buttons_row(
+        &self,
+        action: Action,
+        focus: &FocusHandle,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let waiting = focus.is_focused(window);
+        let combination = self
+            .store
+            .read(cx)
+            .saved
+            .controller_buttons
+            .combination(action);
+        let shown: SharedString = match (waiting, combination) {
+            (true, _) => WAITING_FOR_BUTTONS.into(),
+            (false, Some(combination)) => combination.to_string().into(),
+            (false, None) => NO_KEY.into(),
+        };
+        let refusal = self.buttons_refused.clone().filter(|(of, _)| *of == action);
+        let warning = combination.and_then(|combination| combination.warning());
+        let theme = cx.theme();
+        let (muted, danger, warning_color) = (theme.muted_foreground, theme.danger, theme.warning);
+        let border = if waiting { theme.primary } else { theme.border };
+        let focus_on_click = focus.clone();
+        let buttons_box = div()
+            .id(buttons_box_id(action))
+            .test_support()
+            .track_focus(focus)
+            .min_w_40()
+            .px_3()
+            .py_1()
+            .border_1()
+            .border_color(border)
+            .rounded_md()
+            .cursor_pointer()
+            .on_click(move |_, window, cx| window.focus(&focus_on_click, cx))
+            // The box takes buttons, not keys. Escape leaves it.
+            .on_key_down(cx.listener(|_, event: &KeyDownEvent, window, cx| {
+                cx.stop_propagation();
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    window.blur(cx);
+                }
+            }))
+            .child(Label::new(shown).id(buttons_id(action)));
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Label::new("On a controller").text_sm().text_color(muted)),
+                    )
+                    .child(buttons_box)
+                    .child(
+                        Button::new(buttons_clear_id(action))
+                            .ghost()
+                            .label("Clear")
+                            .on_click(cx.listener(move |page, _, window, cx| {
+                                page.give_buttons(action, None, window, cx);
+                            })),
+                    ),
+            )
+            .children(refusal.map(|(_, message)| {
+                Label::new(message)
+                    .id(buttons_refusal_id(action))
+                    .text_sm()
+                    .text_color(danger)
+            }))
+            .children(warning.map(|message| {
+                Label::new(message)
+                    .id(buttons_warning_id(action))
+                    .text_sm()
+                    .text_color(warning_color)
+            }))
     }
 
     fn pressed(
@@ -269,9 +472,17 @@ impl Render for HotkeysPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let boxes = self.boxes.clone();
+        let button_boxes = self.button_boxes.clone();
         let rows: Vec<_> = boxes
             .iter()
-            .map(|(action, focus)| self.row(*action, focus, window, cx).into_any_element())
+            .zip(&button_boxes)
+            .map(|((action, focus), (_, buttons_focus))| {
+                v_flex()
+                    .gap_1()
+                    .child(self.row(*action, focus, window, cx))
+                    .child(self.buttons_row(*action, buttons_focus, window, cx))
+                    .into_any_element()
+            })
             .collect();
         v_flex()
             .id("hotkeys")
@@ -281,7 +492,8 @@ impl Render for HotkeysPage {
             .p_6()
             .child(
                 Label::new(
-                    "Click a key, then press the new one. The keys work while a game is in \
+                    "Click a key, then press the new one. For a controller, click its box, \
+                     press the buttons together and let go. Both work while a game is in \
                      front.",
                 )
                 .text_sm()
@@ -298,6 +510,7 @@ mod tests {
 
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{ClickOptions, TestWindowExt};
+    use recorder_core::controller::Combinations;
     use recorder_core::engine::Status;
     use recorder_core::hotkeys::Hotkeys;
     use recorder_core::report::ReportSource;
@@ -320,7 +533,7 @@ mod tests {
         engine: Receiver<EngineRequest>,
         /// What the hotkeys thread would be told.
         told: Receiver<Control>,
-        _events: async_channel::Sender<AppEvent>,
+        events: async_channel::Sender<AppEvent>,
         _dir: tempfile::TempDir,
     }
 
@@ -374,7 +587,7 @@ mod tests {
                 path,
                 engine,
                 told,
-                _events: events,
+                events,
                 _dir: dir,
             };
             fixture.open(PAGE, cx);
@@ -595,5 +808,173 @@ mod tests {
         // Its old key is free for another action.
         f.press(Action::Mark, "alt-f8", cx);
         assert_eq!(f.key_shown(Action::Mark, cx), "Alt+F8");
+    }
+
+    // Controller buttons (#87).
+    fn combination(text: &str) -> Combination {
+        text.parse().unwrap()
+    }
+
+    impl Fixture {
+        /// Presses and lets go of `buttons` on a controller, as the hotkeys
+        /// thread reports it while a box waits.
+        fn press_buttons(&self, buttons: &str, cx: &mut TestAppContext) {
+            self.events
+                .send_blocking(AppEvent::ControllerButtons(combination(buttons)))
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        /// The combination an action's controller box shows.
+        fn buttons_shown(&self, action: Action, cx: &mut TestAppContext) -> String {
+            self.shown(buttons_id(action), cx).unwrap()
+        }
+
+        /// The controller combinations in the settings file.
+        fn buttons_file(&self) -> Combinations {
+            Settings::load(&self.path).controller_buttons
+        }
+    }
+
+    #[gpui_kit::test]
+    fn every_action_has_a_box_for_controller_buttons_empty_at_first(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+
+        for action in Action::ALL {
+            assert_eq!(f.buttons_shown(action, cx), NO_KEY, "{}", action.name());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn buttons_pressed_while_a_controller_box_waits_become_the_action_s_and_are_saved(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx);
+
+        f.click(buttons_box_id(Action::Mark), cx);
+        assert_eq!(f.buttons_shown(Action::Mark, cx), WAITING_FOR_BUTTONS);
+        assert_eq!(
+            f.told(),
+            [Control::Suspend(true)],
+            "no action is done meanwhile"
+        );
+        f.press_buttons("LB+RB", cx);
+
+        assert_eq!(f.buttons_shown(Action::Mark, cx), "LB+RB");
+        assert_eq!(
+            f.buttons_file().combination(Action::Mark),
+            Some(combination("LB+RB"))
+        );
+        assert_eq!(f.file(), Hotkeys::default(), "the keys are as they were");
+        assert_eq!(f.key_shown(Action::Mark, cx), NO_KEY);
+        let applied = f.engine.try_iter().find_map(|request| match request {
+            EngineRequest::ApplySettings(settings) => Some(settings.controller_buttons),
+            _ => None,
+        });
+        assert_eq!(applied, Some(f.buttons_file()));
+        let told = f.told();
+        assert!(
+            told.contains(&Control::BindButtons(f.buttons_file())),
+            "the combination is heard from now on"
+        );
+        assert_eq!(told.last(), Some(&Control::Suspend(false)));
+        assert_eq!(f.shown(buttons_warning_id(Action::Mark), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_single_controller_button_is_taken_and_warned_against(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+
+        f.click(buttons_box_id(Action::Screenshot), cx);
+        f.press_buttons("Y", cx);
+
+        assert_eq!(f.buttons_shown(Action::Screenshot, cx), "Y");
+        assert_eq!(
+            f.shown(buttons_warning_id(Action::Screenshot), cx)
+                .as_deref(),
+            Some("Games use Y by itself. Add another button.")
+        );
+        assert_eq!(
+            f.buttons_file().combination(Action::Screenshot),
+            Some(combination("Y"))
+        );
+
+        // Following the advice takes the warning away.
+        f.click(buttons_box_id(Action::Screenshot), cx);
+        f.press_buttons("View+Y", cx);
+        assert_eq!(f.buttons_shown(Action::Screenshot, cx), "View+Y");
+        assert_eq!(f.shown(buttons_warning_id(Action::Screenshot), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn controller_buttons_another_action_has_are_refused_naming_it(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+        f.click(buttons_box_id(Action::SaveClip), cx);
+        f.press_buttons("LB+RB", cx);
+
+        f.click(buttons_box_id(Action::Mark), cx);
+        f.press_buttons("LB+RB", cx);
+
+        assert_eq!(
+            f.shown(buttons_refusal_id(Action::Mark), cx).as_deref(),
+            Some("Already used for \"Save clip\".")
+        );
+        assert_eq!(f.buttons_file().combination(Action::Mark), None);
+        // The box still waits: other buttons can be pressed at once.
+        f.press_buttons("LB+RB+A", cx);
+        assert_eq!(f.buttons_shown(Action::Mark, cx), "LB+RB+A");
+        assert_eq!(f.shown(buttons_refusal_id(Action::Mark), cx), None);
+        assert_eq!(f.buttons_shown(Action::SaveClip, cx), "LB+RB");
+    }
+
+    #[gpui_kit::test]
+    fn controller_buttons_change_nothing_unless_a_controller_box_waits(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+
+        // No box waits.
+        f.press_buttons("LB+RB", cx);
+        // A hotkey box waits: it takes keys, not buttons.
+        f.click(box_id(Action::Mark), cx);
+        f.press_buttons("View+Menu", cx);
+
+        assert_eq!(f.buttons_file(), Combinations::none());
+        assert_eq!(f.key_shown(Action::Mark, cx), WAITING);
+    }
+
+    #[gpui_kit::test]
+    fn escape_leaves_a_controller_box_as_it_was_and_a_key_is_not_taken_for_it(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(cx);
+        f.click(buttons_box_id(Action::Record), cx);
+        f.told();
+
+        f.in_window(cx, |window, cx| window.press("ctrl-f9", cx));
+        assert_eq!(f.buttons_shown(Action::Record, cx), WAITING_FOR_BUTTONS);
+        f.in_window(cx, |window, cx| window.press("escape", cx));
+
+        assert_eq!(f.buttons_shown(Action::Record, cx), NO_KEY);
+        assert_eq!(f.key_shown(Action::Record, cx), "Alt+F7");
+        assert_eq!(f.told(), [Control::Suspend(false)]);
+        // Buttons pressed after that are nobody's.
+        f.press_buttons("LB+RB", cx);
+        assert_eq!(f.buttons_file(), Combinations::none());
+    }
+
+    #[gpui_kit::test]
+    fn clear_leaves_an_action_without_controller_buttons(cx: &mut TestAppContext) {
+        let f = Fixture::new(cx);
+        f.click(buttons_box_id(Action::SaveClip), cx);
+        f.press_buttons("LB+RB", cx);
+
+        f.click(buttons_clear_id(Action::SaveClip), cx);
+
+        assert_eq!(f.buttons_shown(Action::SaveClip, cx), NO_KEY);
+        assert_eq!(f.buttons_file(), Combinations::none());
+        assert_eq!(f.key_shown(Action::SaveClip, cx), "Alt+F8", "its key stays");
+        assert!(
+            f.told()
+                .contains(&Control::BindButtons(Combinations::none()))
+        );
     }
 }

@@ -12,6 +12,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div, px};
@@ -37,6 +38,11 @@ pub const SAVE: &str = "save-quality";
 pub const SAVE_MESSAGE: &str = "save-quality-message";
 
 pub const SAVED: &str = "Saved. Used from the next recording.";
+
+// HDR recordings (#88).
+pub const HDR: &str = "hdr";
+/// Shown while HDR is on with a codec that cannot hold it.
+pub const HDR_WARNING: &str = "hdr-warning";
 
 pub fn level_id(level: Level) -> &'static str {
     match level {
@@ -88,6 +94,7 @@ pub struct QualityPage {
     frames_per_second: u32,
     custom_quality: Entity<InputState>,
     custom_top_mbps: Entity<InputState>,
+    hdr: bool,
     /// The core's refusals from the last save.
     refusals: Vec<Refusal>,
     /// What the last save came to, and whether that is an error.
@@ -114,6 +121,7 @@ impl QualityPage {
             frames_per_second: draft.frames_per_second,
             custom_quality,
             custom_top_mbps,
+            hdr: draft.hdr,
             refusals: Vec::new(),
             message: None,
             _subscriptions,
@@ -130,6 +138,7 @@ impl QualityPage {
             frames_per_second: self.frames_per_second,
             custom_quality: typed(&self.custom_quality),
             custom_top_mbps: typed(&self.custom_top_mbps),
+            hdr: self.hdr,
         }
     }
 
@@ -358,6 +367,35 @@ impl Render for QualityPage {
                     }),
             );
 
+        // HDR recordings (#88).
+        let hdr = v_flex()
+            .gap_2()
+            .child(title("HDR"))
+            .child(
+                Switch::new(HDR)
+                    .label("Keep the game's brightness on an HDR screen")
+                    .checked(self.hdr)
+                    .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                        this.hdr = *checked;
+                        this.edited(cx);
+                    })),
+            )
+            .child(hint(
+                "Recordings are HDR10 while the screen is in Windows HDR, in HEVC or AV1. \
+                 Otherwise they are made as usual, and the Status page says so.",
+                cx,
+            ))
+            .children((self.hdr && !self.codec.holds_hdr()).then(|| {
+                Label::new(format!(
+                    "{} cannot hold HDR, so recordings are made without it. Choose HEVC or AV1 \
+                     to keep the game's brightness.",
+                    self.codec.name()
+                ))
+                .id(HDR_WARNING)
+                .text_sm()
+                .text_color(cx.theme().warning)
+            }));
+
         let summary = self
             .summary(screen, cx)
             .map(|summary| Label::new(summary).id(SUMMARY).text_sm());
@@ -402,6 +440,7 @@ impl Render for QualityPage {
                             .child(codec)
                             .child(resolution)
                             .child(frame_rate)
+                            .child(hdr)
                             .children(summary)
                             .child(hint(
                                 "A change is used from the next recording. One in progress \
@@ -741,5 +780,66 @@ mod tests {
         }
         f.click(frame_rate_id(240), cx);
         assert_eq!(f.shown(FRAME_RATE_WARNING, cx), None);
+    }
+
+    // HDR recordings (#88).
+
+    #[gpui_kit::test]
+    fn hdr_is_a_switch_that_is_off_until_chosen(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        assert!(!f.checked(HDR, cx));
+
+        f.click(codec_id(Codec::Hevc), cx);
+        f.click(HDR, cx);
+        assert!(f.checked(HDR, cx));
+        // Nothing is written until Save.
+        assert!(!f.file().hdr);
+        f.click(SAVE, cx);
+
+        let chosen = Quality {
+            codec: Codec::Hevc,
+            hdr: true,
+            ..Quality::default()
+        };
+        assert_eq!(f.file(), chosen);
+        assert_eq!(f.applied(), [chosen]);
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_hdr_choice_shows_as_on(cx: &mut TestAppContext) {
+        let saved = Settings {
+            quality: Quality {
+                codec: Codec::Av1,
+                hdr: true,
+                ..Quality::default()
+            },
+            ..Settings::default()
+        };
+        let f = Fixture::new(saved, QHD_165, cx);
+
+        assert!(f.checked(HDR, cx));
+        assert_eq!(f.shown(HDR_WARNING, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn hdr_with_h264_says_recordings_are_normal(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), QHD_165, cx);
+        // H.264 without HDR: nothing to say.
+        assert_eq!(f.shown(HDR_WARNING, cx), None);
+
+        f.click(HDR, cx);
+        assert_eq!(
+            f.shown(HDR_WARNING, cx).as_deref(),
+            Some(
+                "H.264 cannot hold HDR, so recordings are made without it. Choose HEVC or AV1 \
+                 to keep the game's brightness."
+            )
+        );
+        // It is a warning, not a refusal.
+        f.click(SAVE, cx);
+        assert!(f.file().hdr);
+
+        f.click(codec_id(Codec::Hevc), cx);
+        assert_eq!(f.shown(HDR_WARNING, cx), None);
     }
 }

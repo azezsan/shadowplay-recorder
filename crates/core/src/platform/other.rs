@@ -181,3 +181,71 @@ pub fn unregister_hotkey(_id: i32) {}
 pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
+
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    Vec::new()
+}
+
+pub fn cloud_presence(_file: &Path) -> crate::cloud::Presence {
+    crate::cloud::Presence::Here
+}
+
+pub fn free_up_cloud_file(_file: &Path) -> io::Result<()> {
+    Err(no_cloud_files())
+}
+
+pub fn keep_cloud_file_here(_file: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn no_cloud_files() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "freeing a cloud file's local copy is only available on Windows",
+    )
+}
+
+// Sharing (#49).
+
+pub fn copy_file_to_clipboard(file: &std::path::Path) -> std::io::Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(std::io::Error::other(
+            "files can be put on the clipboard only on Windows and macOS",
+        ));
+    }
+    // What agents run the app on. The file's path is an argument, never
+    // part of the script.
+    let done = std::process::Command::new("osascript")
+        .args(["-e", "on run argv"])
+        .args(["-e", "set the clipboard to (POSIX file (item 1 of argv))"])
+        .args(["-e", "end run"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if done.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&done.stderr).trim().to_string(),
+        ))
+    }
+}
+
+// HDR recordings (#88).
+
+pub fn main_screen_hdr() -> Option<super::HdrScreen> {
+    None
+}
+
+pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
+    None
+}
+
+// Instant replay (#81).
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    None
+}

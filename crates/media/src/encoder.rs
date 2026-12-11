@@ -1,12 +1,16 @@
 //! Encoding: frames and sound in, an MP4 file out, as H.264 with AAC.
 //!
-//! An [`Encoder`] is handed the frames of a video in order, as the BGRA
+//! A [`FileEncoder`] is handed the frames of a video in order, as the BGRA
 //! bytes the renderer draws, and each sound track's samples in order. It
-//! writes one picture stream and one AAC stream per sound track.
+//! writes one picture stream and one AAC stream per sound track. It is
+//! what an export is encoded with; a shared copy, which is made to a
+//! bitrate from one sound track and without the renderer, has its own
+//! encoding in `copy`.
 //!
 //! The picture is encoded on a graphics card when one of its encoders
-//! opens, tried in the recorder's order (NVIDIA, AMD, Intel), and by the
-//! processor (x264) otherwise. Which one opened is [`Encoder::name`].
+//! opens, tried in the order a shared copy tries them (`copy::ENCODERS`:
+//! NVIDIA, AMD, Windows's own), and by the processor (x264) otherwise.
+//! Which one opened is [`FileEncoder::name`].
 //!
 //! What is written should be interleaved in time: hand over sound and
 //! frames for the same moment near each other, not all of one and then
@@ -21,40 +25,42 @@ use ffmpeg::software::scaling;
 use ffmpeg::{ChannelLayout, Dictionary, Rational, codec, ffi, frame};
 use ffmpeg_next as ffmpeg;
 
+use crate::copy::ENCODERS;
 use crate::{Error, FrameRate, SoundFormat, SoundTrack};
 
-/// The encoders tried for the picture, in order: the name FFmpeg knows
-/// each by, the pixels it is handed, and its settings. The first that
-/// opens is used. Every one aims at a quality, not a bitrate, about that
-/// of x264's CRF 18: an export should not look worse than its source.
-const PICTURE_ENCODERS: [(&str, Pixel, &[(&str, &str)]); 4] = [
-    (
-        "h264_nvenc",
-        Pixel::NV12,
-        &[("preset", "p5"), ("rc", "vbr"), ("cq", "19"), ("b", "0")],
-    ),
-    (
-        "h264_amf",
-        Pixel::NV12,
-        &[
-            ("rc", "cqp"),
-            ("qp_i", "18"),
-            ("qp_p", "20"),
-            ("qp_b", "22"),
-            ("quality", "quality"),
-        ],
-    ),
-    (
-        "h264_qsv",
-        Pixel::NV12,
-        &[("global_quality", "20"), ("preset", "medium")],
-    ),
-    (
-        "libx264",
-        Pixel::YUV420P,
-        &[("preset", "veryfast"), ("crf", "18")],
-    ),
-];
+/// How each of the H.264 encoders (`copy::ENCODERS`, tried in that order)
+/// is set up for an export: the pixels it is handed and its settings.
+/// Every one aims at a quality, not a bitrate, about that of x264's CRF
+/// 18: an export should not look worse than its source.
+fn set_up(ffmpeg_name: &str) -> (Pixel, &'static [(&'static str, &'static str)]) {
+    match ffmpeg_name {
+        "h264_nvenc" => (
+            Pixel::NV12,
+            &[("preset", "p5"), ("rc", "vbr"), ("cq", "19"), ("b", "0")],
+        ),
+        "h264_amf" => (
+            Pixel::NV12,
+            &[
+                ("rc", "cqp"),
+                ("qp_i", "18"),
+                ("qp_p", "20"),
+                ("qp_b", "22"),
+                ("quality", "quality"),
+            ],
+        ),
+        // Windows's own, on whichever graphics card has one: Intel's too.
+        "h264_mf" => (
+            Pixel::NV12,
+            &[
+                ("hw_encoding", "1"),
+                ("rate_control", "quality"),
+                ("quality", "80"),
+            ],
+        ),
+        "libx264" => (Pixel::YUV420P, &[("preset", "veryfast"), ("crf", "18")]),
+        _ => (Pixel::YUV420P, &[]),
+    }
+}
 /// A key frame at least this often, in seconds, so the export seeks well
 /// and can itself be trimmed without re-encoding.
 const KEY_FRAME_EVERY: f64 = 2.0;
@@ -71,7 +77,7 @@ const UNKNOWN_RATE: FrameRate = FrameRate {
     denominator: 1,
 };
 
-/// What an [`Encoder`] writes. Start from [`EncodeSettings::new`].
+/// What a [`FileEncoder`] writes. Start from [`EncodeSettings::new`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncodeSettings {
     /// The size of the frames handed over, in pixels. An odd side loses
@@ -124,7 +130,7 @@ impl EncodeSettings {
 }
 
 /// A file being written.
-pub struct Encoder {
+pub struct FileEncoder {
     output: ffmpeg::format::context::Output,
     picture: PictureOut,
     sound: Vec<SoundOut>,
@@ -133,7 +139,7 @@ pub struct Encoder {
 
 // SAFETY: an encoder owns every FFmpeg object it points at and shares
 // none, so it may move to another thread. It is not `Sync`.
-unsafe impl Send for Encoder {}
+unsafe impl Send for FileEncoder {}
 
 struct PictureOut {
     stream: usize,
@@ -160,7 +166,7 @@ struct SoundOut {
     time_base: Rational,
 }
 
-impl Encoder {
+impl FileEncoder {
     /// Starts writing an MP4 at `file`, replacing what is there.
     pub fn create(file: &Path, settings: &EncodeSettings) -> Result<Self, Error> {
         crate::start_ffmpeg();
@@ -361,7 +367,8 @@ impl PictureOut {
             .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
 
         let mut last = ffmpeg::Error::EncoderNotFound;
-        for (name, pixel, options) in PICTURE_ENCODERS {
+        for name in ENCODERS.map(|encoder| encoder.ffmpeg_name) {
+            let (pixel, options) = set_up(name);
             let Some(codec) = codec::encoder::find_by_name(name) else {
                 continue;
             };

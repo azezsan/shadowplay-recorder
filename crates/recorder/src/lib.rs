@@ -19,6 +19,11 @@
 //!   which sound row and track, and what stands in for one that fails.
 //! - `screenshot` writes a still of the picture as a PNG.
 //!
+//! Instant replay is kept by the engine too. [`serve`] sees to it that one
+//! is kept at a time, that one clip is written at a time, that a clip being
+//! written is waited for before what it is written from is dropped, and
+//! that a rebuild drops instant replay first.
+//!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
 //! stopped first, so its file is finished.
@@ -42,7 +47,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use recorder_core::recorder_process::protocol::{
-    self, Command, EngineKind, Event, FollowedGame, VideoSettings,
+    self, Command, EngineKind, Event, FollowedGame, FrameCounts, ReplayKeep, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
 
@@ -51,6 +56,9 @@ pub use crate::screenshot::Picture;
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
 pub const TICK: Duration = Duration::from_millis(250);
+/// How long a clip being written is waited for before what it is written
+/// from is dropped, or the process ends.
+const CLIP_WAIT: Duration = Duration::from_secs(120);
 
 /// What records. One recording at a time; [`serve`] sees to that.
 pub trait Engine {
@@ -125,6 +133,43 @@ pub trait Engine {
     fn hears_the_app(&self) -> bool {
         false
     }
+
+    // Recording lighter (#85).
+    /// The engine's frame counters: pictures drawn late and pictures the
+    /// encoder did not take. `None` for an engine that keeps none.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        None
+    }
+
+    // Instant replay (#81).
+    /// Keeps the last minutes of encoded video and sound in memory from now
+    /// on, with the encode of the recording in progress if there is one.
+    /// Returns once it keeps. Only called while none is kept.
+    fn keep_replay(&mut self, _keep: &ReplayKeep) -> Result<(), String> {
+        Err("this engine keeps no instant replay".into())
+    }
+    /// Stops keeping and drops what was kept. Only called while no clip is
+    /// being written.
+    fn drop_replay(&mut self) {}
+    /// How many encoded pictures instant replay took so far. `None` when
+    /// the engine cannot tell.
+    fn replay_frames(&mut self) -> Option<u64> {
+        None
+    }
+    /// Why instant replay ended by itself, if it did since this was last
+    /// asked.
+    fn replay_ended(&mut self) -> Option<String> {
+        None
+    }
+    /// Begins writing what instant replay holds into `file`, all of it or
+    /// with `quick` what the shorter save keeps, and returns at once.
+    fn save_replay(&mut self, _file: &Path, _quick: bool) -> Result<(), String> {
+        Err("this engine keeps no instant replay".into())
+    }
+    /// How the clip being written went, once it is over.
+    fn saved_replay(&mut self) -> Option<Result<(), String>> {
+        None
+    }
 }
 
 /// Where commands come from, a line each.
@@ -174,6 +219,8 @@ pub struct Started {
     /// The engine's name for the video encoder in use.
     pub encoder: String,
     pub hardware: bool,
+    /// The recording is HDR10 (#88).
+    pub hdr: bool,
 }
 
 /// Runs the recorder process's side of the conversation: starts the engine,
@@ -204,6 +251,7 @@ pub fn serve<E: Engine>(
     });
 
     let mut recording: Option<PathBuf> = None;
+    let mut replay = Replay::default();
     let mut ticked = Instant::now();
     loop {
         let line = match commands.next(TICK.saturating_sub(ticked.elapsed())) {
@@ -214,6 +262,7 @@ pub fn serve<E: Engine>(
         if line.is_none() || ticked.elapsed() >= TICK {
             ticked = Instant::now();
             engine.tick().into_iter().for_each(&mut say);
+            replay.look(&mut engine).into_iter().for_each(&mut say);
         }
         let Some(line) = line else {
             continue;
@@ -238,6 +287,7 @@ pub fn serve<E: Engine>(
                             file,
                             encoder: started.encoder,
                             hardware: started.hardware,
+                            hdr: started.hdr,
                         }
                     }
                     Err(reason) => Event::StartFailed { reason },
@@ -253,12 +303,27 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Follow { game } => engine.follow(game),
-            Command::Progress => say(Event::Progress {
-                frames: match recording {
-                    Some(_) => engine.frames(),
-                    None => Some(0),
-                },
-            }),
+            Command::Progress => {
+                say(Event::Progress {
+                    frames: match recording {
+                        Some(_) => engine.frames(),
+                        None => Some(0),
+                    },
+                });
+                // Recording lighter (#85): the counters say nothing of a
+                // game while nothing is recorded.
+                if recording.is_some()
+                    && let Some(counts) = engine.frame_counts()
+                {
+                    say(Event::FrameCounts { counts });
+                }
+                // Instant replay (#81).
+                if replay.keeping.is_some() {
+                    say(Event::ReplayProgress {
+                        frames: engine.replay_frames(),
+                    });
+                }
+            }
             Command::Shutdown => break,
             // Recovery (#84).
             Command::Rebuild => {
@@ -268,6 +333,11 @@ pub fn serve<E: Engine>(
                         Err(reason) => Event::StopFailed { reason },
                     });
                 }
+                // The capture cannot be built again around what is kept.
+                replay
+                    .drop(&mut engine, "the capture is built again")
+                    .into_iter()
+                    .for_each(&mut say);
                 say(match engine.rebuild() {
                     Ok(()) => Event::Rebuilt,
                     Err(reason) => Event::RebuildFailed { reason },
@@ -300,6 +370,27 @@ pub fn serve<E: Engine>(
                     Err(reason) => Event::ScreenshotFailed { file, reason },
                 });
             }
+            // Instant replay (#81).
+            Command::Replay { keep: None } => {
+                let mut said = replay.drop(&mut engine, "stopped");
+                if !matches!(said.last(), Some(Event::ReplayEnded { .. })) {
+                    said.push(Event::ReplayEnded {
+                        reason: "stopped".into(),
+                    });
+                }
+                said.into_iter().for_each(&mut say);
+            }
+            Command::Replay { keep: Some(keep) } => {
+                replay
+                    .keep(&mut engine, keep)
+                    .into_iter()
+                    .for_each(&mut say);
+            }
+            Command::SaveReplay { file, quick } => {
+                if let Err(reason) = replay.save(&mut engine, file, quick) {
+                    say(Event::ReplaySaveFailed { reason });
+                }
+            }
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -311,6 +402,114 @@ pub fn serve<E: Engine>(
         && let Err(reason) = engine.stop()
     {
         log::warn!("could not finish the recording on the way out: {reason}");
+    }
+    // A clip being written is finished first.
+    replay
+        .drop(&mut engine, "the recorder process is ending")
+        .into_iter()
+        .for_each(&mut say);
+}
+
+// Instant replay (#81).
+/// What the process keeps for instant replay, and the clip it is writing.
+#[derive(Default)]
+struct Replay {
+    keeping: Option<ReplayKeep>,
+    /// The clip being written.
+    saving: Option<PathBuf>,
+}
+
+impl Replay {
+    /// Keeps `keep` from now on. One already kept the same way goes on;
+    /// one kept another way is dropped first.
+    fn keep<E: Engine>(&mut self, engine: &mut E, keep: ReplayKeep) -> Vec<Event> {
+        if self.keeping.as_ref() == Some(&keep) {
+            return vec![Event::ReplayStarted];
+        }
+        // Dropped without a word: what follows says how it went on.
+        let mut said = self.drop(engine, "started afresh");
+        said.retain(|event| !matches!(event, Event::ReplayEnded { .. }));
+        said.push(match engine.keep_replay(&keep) {
+            Ok(()) => {
+                self.keeping = Some(keep);
+                Event::ReplayStarted
+            }
+            Err(reason) => Event::ReplayEnded { reason },
+        });
+        said
+    }
+
+    /// Stops keeping, once a clip being written is whole. Says how that
+    /// clip went, and that instant replay ended if one was kept.
+    fn drop<E: Engine>(&mut self, engine: &mut E, reason: &str) -> Vec<Event> {
+        let waited = Instant::now();
+        let mut said = Vec::new();
+        while self.saving.is_some() {
+            said.extend(self.look_at_the_clip(engine));
+            if waited.elapsed() >= CLIP_WAIT {
+                self.saving = None;
+                said.push(Event::ReplaySaveFailed {
+                    reason: format!("the clip was not written within {} s", CLIP_WAIT.as_secs()),
+                });
+            } else if self.saving.is_some() {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        if self.keeping.take().is_some() {
+            engine.drop_replay();
+            said.push(Event::ReplayEnded {
+                reason: reason.into(),
+            });
+        }
+        said
+    }
+
+    fn save<E: Engine>(
+        &mut self,
+        engine: &mut E,
+        file: PathBuf,
+        quick: bool,
+    ) -> Result<(), String> {
+        let Some(keep) = &self.keeping else {
+            return Err("instant replay is not running".into());
+        };
+        if self.saving.is_some() {
+            return Err("still saving the previous clip".into());
+        }
+        if quick && keep.quick.is_none() {
+            return Err("the shorter save is not kept".into());
+        }
+        if file.exists() {
+            return Err(format!("{} exists already", file.display()));
+        }
+        engine.save_replay(&file, quick)?;
+        self.saving = Some(file);
+        Ok(())
+    }
+
+    /// What there is to tell at a tick: a clip that is whole or failed, and
+    /// instant replay that ended by itself.
+    fn look<E: Engine>(&mut self, engine: &mut E) -> Vec<Event> {
+        let mut said: Vec<Event> = self.look_at_the_clip(engine).into_iter().collect();
+        if self.keeping.is_some()
+            && self.saving.is_none()
+            && let Some(reason) = engine.replay_ended()
+        {
+            self.keeping = None;
+            engine.drop_replay();
+            said.push(Event::ReplayEnded { reason });
+        }
+        said
+    }
+
+    fn look_at_the_clip<E: Engine>(&mut self, engine: &mut E) -> Option<Event> {
+        self.saving.as_ref()?;
+        let saved = engine.saved_replay()?;
+        let file = self.saving.take()?;
+        Some(match saved {
+            Ok(()) => Event::ReplaySaved { file },
+            Err(reason) => Event::ReplaySaveFailed { reason },
+        })
     }
 }
 
@@ -361,6 +560,16 @@ mod tests {
         picture: Option<Picture>,
         /// The app's own sounds are being recorded.
         hears_the_app: bool,
+        /// Its frame counters, if it keeps any.
+        counts: Option<FrameCounts>,
+        replay_fails: bool,
+        /// How many times it is asked about a clip before it is whole.
+        clip_takes: u32,
+        clip_fails: bool,
+        /// A clip is being written.
+        writing: bool,
+        /// Why instant replay ended by itself, until asked.
+        replay_ended: Option<String>,
     }
 
     impl Engine for FakeEngine {
@@ -383,6 +592,7 @@ mod tests {
             Ok(Started {
                 encoder: "obs_nvenc_h264_tex".into(),
                 hardware: true,
+                hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
             })
         }
 
@@ -412,6 +622,10 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn frame_counts(&mut self) -> Option<FrameCounts> {
+            self.counts
         }
 
         fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
@@ -451,6 +665,86 @@ mod tests {
 
         fn hears_the_app(&self) -> bool {
             self.hears_the_app
+        }
+
+        fn keep_replay(&mut self, keep: &ReplayKeep) -> Result<(), String> {
+            self.asked.borrow_mut().push(format!(
+                "keep {} s in {} MB",
+                keep.full.seconds, keep.full.megabytes
+            ));
+            match self.replay_fails {
+                true => Err("no encoder would start".into()),
+                false => Ok(()),
+            }
+        }
+
+        fn drop_replay(&mut self) {
+            self.asked.borrow_mut().push("drop".into());
+        }
+
+        fn replay_frames(&mut self) -> Option<u64> {
+            Some(90)
+        }
+
+        fn replay_ended(&mut self) -> Option<String> {
+            self.replay_ended.take()
+        }
+
+        fn save_replay(&mut self, file: &Path, quick: bool) -> Result<(), String> {
+            let which = if quick { "the shorter clip" } else { "a clip" };
+            self.asked
+                .borrow_mut()
+                .push(format!("save {which} to {}", file.display()));
+            self.writing = true;
+            Ok(())
+        }
+
+        fn saved_replay(&mut self) -> Option<Result<(), String>> {
+            if !self.writing {
+                return None;
+            }
+            if self.clip_takes > 0 {
+                self.clip_takes -= 1;
+                return None;
+            }
+            self.writing = false;
+            Some(match self.clip_fails {
+                true => Err("the muxer would not start".into()),
+                false => Ok(()),
+            })
+        }
+    }
+
+    fn keep(seconds: u32, quick: Option<u32>) -> Command {
+        let kept = |seconds| protocol::Kept {
+            seconds,
+            megabytes: 800,
+        };
+        Command::Replay {
+            keep: Some(ReplayKeep {
+                full: kept(seconds),
+                quick: quick.map(kept),
+                video: VideoSettings::default(),
+            }),
+        }
+    }
+
+    fn save(file: &str, quick: bool) -> Command {
+        Command::SaveReplay {
+            file: file.into(),
+            quick,
+        }
+    }
+
+    fn ended(reason: &str) -> Event {
+        Event::ReplayEnded {
+            reason: reason.into(),
+        }
+    }
+
+    fn save_failed(reason: &str) -> Event {
+        Event::ReplaySaveFailed {
+            reason: reason.into(),
         }
     }
 
@@ -499,6 +793,7 @@ mod tests {
                     file: "a.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
                 Event::Stopped {
                     file: "a.mp4".into()
@@ -557,6 +852,7 @@ mod tests {
                     file: "b.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
             ]
         );
@@ -693,7 +989,10 @@ mod tests {
             engine,
             &[Command::Start {
                 file: "a.mp4".into(),
-                video: VideoSettings { attempts: ways },
+                video: VideoSettings {
+                    attempts: ways,
+                    lighter: false,
+                },
             }],
         );
 
@@ -1006,5 +1305,394 @@ mod tests {
         let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
 
         assert_eq!(events[1..], [Event::Screenshot { file, silent: true }]);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn frame_counts_follow_progress_only_while_recording() {
+        let counts = FrameCounts {
+            rendered: 600,
+            lagged: 90,
+            encoded: 600,
+            skipped: 4,
+        };
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            counts: Some(counts),
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[ask.clone(), start("a.mp4"), ask.clone(), Command::Stop, ask],
+        );
+
+        let after_ready: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Progress { .. } | Event::FrameCounts { .. }))
+            .collect();
+        assert_eq!(
+            after_ready,
+            [
+                &Event::Progress { frames: Some(0) },
+                &Event::Progress { frames: Some(61) },
+                &Event::FrameCounts { counts },
+                &Event::Progress { frames: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_keeps_no_counters_sends_none() {
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4"), Command::Progress]);
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::FrameCounts { .. }))
+        );
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn a_start_s_answer_says_whether_the_recording_is_hdr() {
+        let hdr = Command::Start {
+            file: "a.mp4".into(),
+            video: VideoSettings {
+                attempts: vec![protocol::Attempt {
+                    encoder: "obs_nvenc_hevc_tex".into(),
+                    height: 1440,
+                    frames_per_second: 60,
+                    quality: 30,
+                    top_kbps: 28_750,
+                    b_frames: 2,
+                    hdr: true,
+                }],
+                ..VideoSettings::default()
+            },
+        };
+
+        let events = served(FakeEngine::default(), &[hdr]);
+
+        assert!(
+            matches!(events[1], Event::Started { hdr: true, .. }),
+            "{events:?}"
+        );
+    }
+
+    // Instant replay (#81).
+
+    #[test]
+    fn instant_replay_is_kept_and_dropped_and_each_is_answered() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[keep(300, None), Command::Replay { keep: None }]);
+
+        assert_eq!(events[1..], [Event::ReplayStarted, ended("stopped")]);
+        assert_eq!(*asked.borrow(), ["keep 300 s in 800 MB", "drop"]);
+    }
+
+    #[test]
+    fn instant_replay_asked_for_again_the_same_way_goes_on() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[keep(300, None), keep(300, None), Command::Shutdown],
+        );
+
+        assert_eq!(events[1..3], [Event::ReplayStarted, Event::ReplayStarted]);
+        assert_eq!(asked.borrow()[..1], ["keep 300 s in 800 MB"]);
+        assert_eq!(asked.borrow().len(), 2);
+    }
+
+    #[test]
+    fn another_length_starts_instant_replay_afresh() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[keep(300, None), keep(600, None), Command::Shutdown],
+        );
+
+        assert_eq!(events[1..3], [Event::ReplayStarted, Event::ReplayStarted]);
+        assert_eq!(
+            asked.borrow()[..3],
+            ["keep 300 s in 800 MB", "drop", "keep 600 s in 800 MB"]
+        );
+    }
+
+    #[test]
+    fn instant_replay_that_does_not_start_says_why_and_saves_nothing() {
+        let engine = FakeEngine {
+            replay_fails: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[keep(300, None), save("clip.mp4", false)]);
+
+        assert_eq!(
+            events[1..],
+            [
+                ended("no encoder would start"),
+                save_failed("instant replay is not running"),
+            ]
+        );
+    }
+
+    #[test]
+    fn stopping_instant_replay_that_is_not_kept_is_still_answered() {
+        let events = served(FakeEngine::default(), &[Command::Replay { keep: None }]);
+
+        assert_eq!(events[1..], [ended("stopped")]);
+    }
+
+    #[test]
+    fn a_clip_is_answered_once_it_is_whole() {
+        let engine = FakeEngine {
+            clip_takes: 2,
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+        let mut script = Script::of(&[keep(300, None), save("clip.mp4", false)]);
+        script.0.extend([Next::Quiet, Next::Quiet, Next::Quiet]);
+        script
+            .0
+            .push_back(Next::Line(protocol::encode(&Command::Shutdown)));
+
+        let events = served_script(engine, script);
+
+        assert_eq!(
+            events[1..3],
+            [
+                Event::ReplayStarted,
+                Event::ReplaySaved {
+                    file: "clip.mp4".into()
+                },
+            ]
+        );
+        assert_eq!(asked.borrow()[1], "save a clip to clip.mp4");
+    }
+
+    #[test]
+    fn a_clip_that_fails_says_why() {
+        let engine = FakeEngine {
+            clip_fails: true,
+            ..FakeEngine::default()
+        };
+        let mut script = Script::of(&[keep(300, None), save("clip.mp4", false)]);
+        script.0.push_back(Next::Quiet);
+
+        let events = served_script(engine, script);
+
+        assert_eq!(events[2], save_failed("the muxer would not start"));
+    }
+
+    #[test]
+    fn one_clip_is_written_at_a_time() {
+        let engine = FakeEngine {
+            clip_takes: 1,
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[
+                keep(300, None),
+                save("a.mp4", false),
+                save("b.mp4", false),
+                Command::Shutdown,
+            ],
+        );
+
+        assert_eq!(events[2], save_failed("still saving the previous clip"));
+        let saves = asked
+            .borrow()
+            .iter()
+            .filter(|a| a.starts_with("save"))
+            .count();
+        assert_eq!(saves, 1);
+    }
+
+    #[test]
+    fn the_shorter_clip_needs_the_shorter_save_to_be_kept() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[
+                keep(300, None),
+                save("a.mp4", true),
+                keep(300, Some(30)),
+                save("b.mp4", true),
+                Command::Shutdown,
+            ],
+        );
+
+        assert_eq!(events[2], save_failed("the shorter save is not kept"));
+        assert!(
+            asked
+                .borrow()
+                .contains(&"save the shorter clip to b.mp4".to_string())
+        );
+    }
+
+    #[test]
+    fn a_clip_being_written_is_whole_before_instant_replay_is_dropped() {
+        let engine = FakeEngine {
+            clip_takes: 3,
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[
+                keep(300, None),
+                save("clip.mp4", false),
+                Command::Replay { keep: None },
+            ],
+        );
+
+        assert_eq!(
+            events[2..],
+            [
+                Event::ReplaySaved {
+                    file: "clip.mp4".into()
+                },
+                ended("stopped"),
+            ]
+        );
+        assert_eq!(asked.borrow().last().unwrap(), "drop");
+    }
+
+    #[test]
+    fn a_clip_being_written_is_whole_before_the_process_ends() {
+        let engine = FakeEngine {
+            clip_takes: 3,
+            ..FakeEngine::default()
+        };
+
+        // The input ends: the app is gone.
+        let events = served(engine, &[keep(300, None), save("clip.mp4", false)]);
+
+        assert_eq!(
+            events[2],
+            Event::ReplaySaved {
+                file: "clip.mp4".into()
+            }
+        );
+    }
+
+    #[test]
+    fn progress_tells_of_instant_replay_s_pictures_while_one_is_kept() {
+        let ask = Command::Progress;
+
+        let events = served(
+            FakeEngine::default(),
+            &[
+                ask.clone(),
+                keep(300, None),
+                ask.clone(),
+                Command::Replay { keep: None },
+                ask,
+            ],
+        );
+
+        assert_eq!(
+            events[1..],
+            [
+                Event::Progress { frames: Some(0) },
+                Event::ReplayStarted,
+                Event::Progress { frames: Some(0) },
+                Event::ReplayProgress { frames: Some(90) },
+                ended("stopped"),
+                Event::Progress { frames: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_recording_starts_and_stops_beside_instant_replay() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[
+                keep(300, None),
+                start("a.mp4"),
+                Command::Stop,
+                save("clip.mp4", false),
+                Command::Shutdown,
+            ],
+        );
+
+        assert!(matches!(events[2], Event::Started { .. }));
+        assert!(matches!(events[3], Event::Stopped { .. }));
+        assert_eq!(
+            asked.borrow()[..4],
+            [
+                "keep 300 s in 800 MB",
+                "start a.mp4 in 0 ways",
+                "stop",
+                "save a clip to clip.mp4"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rebuild_drops_instant_replay_first() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[keep(300, None), start("a.mp4"), Command::Rebuild]);
+
+        assert_eq!(
+            events[3..],
+            [
+                Event::Stopped {
+                    file: "a.mp4".into()
+                },
+                ended("the capture is built again"),
+                Event::Rebuilt,
+            ]
+        );
+        assert_eq!(asked.borrow()[2..], ["stop", "drop", "rebuild"]);
+    }
+
+    #[test]
+    fn instant_replay_that_ends_by_itself_is_told() {
+        let engine = FakeEngine {
+            replay_ended: Some("the encoder gave up".into()),
+            ..FakeEngine::default()
+        };
+        let mut script = Script::of(&[keep(300, None)]);
+        script.0.push_back(Next::Quiet);
+        script
+            .0
+            .push_back(Next::Line(protocol::encode(&save("clip.mp4", false))));
+
+        let events = served_script(engine, script);
+
+        assert_eq!(
+            events[2..],
+            [
+                ended("the encoder gave up"),
+                save_failed("instant replay is not running"),
+            ]
+        );
     }
 }

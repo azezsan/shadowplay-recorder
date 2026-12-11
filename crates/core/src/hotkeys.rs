@@ -25,6 +25,9 @@
 //! real one in `platform` and a fake in tests. [`run`] is the loop a thread
 //! of the app runs for as long as the app does.
 //!
+//! An action can also have a combination of controller buttons; those rules
+//! are in `controller`, and [`run`] hears both.
+//!
 //! To add an action: add it to [`Action`], `Action::ALL`, `name`, `id` and
 //! `default_key`. It then has a row on the Hotkeys page and is heard; what
 //! it does is up to whoever receives it (`Engine::act`).
@@ -36,6 +39,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::controller::{self, Combination, Combinations, Pads};
 
 /// How often the keys are looked at.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -688,28 +693,49 @@ pub enum Control {
     Bind(Hotkeys),
     /// Stop hearing while a hotkey box has focus, or hear again.
     Suspend(bool),
+
+    // Controller buttons (#87).
+    /// Take these controller combinations into use.
+    BindButtons(Combinations),
 }
 
-/// Hears the hotkeys until every sender of `control` is gone, handing each
-/// press to `heard`. Blocks; the app runs it on a thread of its own, which
-/// is also the thread `keyboard` is made on.
-pub fn run<K: Keyboard>(
+/// Hears the hotkeys and the controller combinations until every sender of
+/// `control` is gone, handing each press of an action to `heard`. While
+/// hearing is suspended, a combination pressed on a controller goes to
+/// `pressed`, for the box that waits for one. Blocks; the app runs it on a
+/// thread of its own, which is also the thread `keyboard` and `pads` are
+/// made on.
+pub fn run<K: Keyboard, P: Pads>(
     keyboard: impl FnOnce() -> K,
-    hotkeys: &Hotkeys,
+    pads: impl FnOnce() -> P,
+    (hotkeys, combinations): (&Hotkeys, &Combinations),
     control: &Receiver<Control>,
     mut heard: impl FnMut(Action),
+    mut pressed: impl FnMut(Combination),
 ) {
     let mut listener = Listener::new(keyboard(), hotkeys);
+    let mut controllers = controller::Listener::new(pads(), combinations);
     let started = Instant::now();
     loop {
         match control.recv_timeout(POLL_INTERVAL) {
             Ok(Control::Bind(hotkeys)) => listener.bind(&hotkeys),
-            Ok(Control::Suspend(suspended)) => listener.suspend(suspended),
+            Ok(Control::Suspend(suspended)) => {
+                listener.suspend(suspended);
+                controllers.suspend(suspended);
+            }
+            Ok(Control::BindButtons(combinations)) => controllers.bind(&combinations),
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
         for action in listener.listen(started.elapsed()) {
             heard(action);
+        }
+        let on_controllers = controllers.listen();
+        for action in on_controllers.actions {
+            heard(action);
+        }
+        if let Some(combination) = on_controllers.pressed {
+            pressed(combination);
         }
     }
 }

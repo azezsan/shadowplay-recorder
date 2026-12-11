@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
 use recorder_media::{
-    Codec, DecodeOptions, Decoded, EncodeSettings, EncodedSound, Encoder, Finished, FrameRate,
+    Codec, DecodeOptions, Decoded, EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate,
     Picture, SoundFormat, copy_parts,
 };
 
@@ -172,7 +172,7 @@ fn frames_and_sound_are_encoded_as_h264_with_aac() {
         ],
         ..EncodeSettings::new(320, 240, FrameRate::new(30, 1))
     };
-    let mut encoder = Encoder::create(&written.0, &settings).unwrap();
+    let mut encoder = FileEncoder::create(&written.0, &settings).unwrap();
     let flat = |[r, g, b]: [u8; 3]| [b, g, r, 255].repeat(320 * 240);
     let tone = |frames: usize, channels: usize, rate: f32| -> Vec<f32> {
         (0..frames * channels)
@@ -228,7 +228,7 @@ fn frames_and_sound_are_encoded_as_h264_with_aac() {
 fn a_frame_of_the_wrong_size_is_refused() {
     let written = Written::new("wrong-size");
     let settings = EncodeSettings::new(320, 240, FrameRate::new(30, 1));
-    let mut encoder = Encoder::create(&written.0, &settings).unwrap();
+    let mut encoder = FileEncoder::create(&written.0, &settings).unwrap();
 
     assert!(encoder.write_frame(&[0; 16]).is_err());
     assert!(encoder.write_sound(0, &[0.0; 16]).is_err());
