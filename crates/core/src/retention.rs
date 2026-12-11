@@ -21,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::library::{self, Item, Kind};
+use crate::library::{self, Index, Item, Kind};
 use crate::recorder::has_extension;
 
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "mkv", "avi", "mov", "wmv"];
@@ -234,6 +234,25 @@ pub fn keep_reserve(
     ReserveOutcome::Kept
 }
 
+/// Marks the match recordings today's app left in `folder`, the one folder
+/// it recorded in, as recordings the app made, and returns how many there
+/// were. They are the videos named only with a match id, directly in the
+/// folder. Without this no rule of the library would ever delete them,
+/// where today's rule deleted every video in that folder.
+///
+/// Call it once, when that folder becomes a game's folder of the library
+/// (`Settings::take_library_root`).
+pub fn adopt_todays_recordings(folder: &Path, index: &mut Index) -> usize {
+    let recordings: Vec<_> = videos_in(folder)
+        .into_iter()
+        .filter(|video| is_match_recording(&video.path))
+        .collect();
+    for recording in &recordings {
+        index.made(&recording.path, Kind::Recording);
+    }
+    recordings.len()
+}
+
 /// How much the library holds, for the settings page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Usage {
@@ -357,7 +376,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::library::Index;
 
     const MIB: u64 = 1024 * 1024;
 
@@ -568,6 +586,33 @@ mod tests {
 
         assert!(outside.exists());
         assert!(oldest.symlink_metadata().is_ok(), "the link is left alone");
+    }
+
+    #[test]
+    fn the_match_recordings_of_todays_app_are_adopted_and_nothing_else_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = video_in(root, "Deadlock", "81038409.mp4", 2, 5);
+        let new = video_in(root, "Deadlock", "81038410.mp4", 2, 4);
+        let stays = [
+            video_in(root, "Deadlock", "the pentakill.mp4", 2, 9),
+            video_in(root, "Deadlock", "DefaultShadowPlay.mp4", 2, 9),
+            video_in(root, "Deadlock/old", "81038000.mp4", 2, 9),
+            video(root, "2023.mp4", 2, 9),
+        ];
+        let mut index = Index::in_memory();
+
+        assert_eq!(adopt_todays_recordings(&root.join("Deadlock"), &mut index), 2);
+        let items = listed(root, &mut index);
+        enforce_size_cap(root, Scope::Library(&items), 2 * MIB, None);
+
+        assert!(!old.exists());
+        assert!(new.exists());
+        assert!(stays.iter().all(|file| file.exists()));
+        assert_eq!(
+            adopt_todays_recordings(&root.join("missing"), &mut index),
+            0
+        );
     }
 
     #[test]
