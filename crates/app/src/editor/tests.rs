@@ -500,3 +500,6 @@ fn a_file_that_is_no_video_says_so_and_can_be_left(cx: &mut TestAppContext) {
 
     assert!(!is_shown(EDITOR, cx));
 }
+
+// Drafts (#62).
+mod drafts;
