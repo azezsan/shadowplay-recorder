@@ -8,7 +8,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, Pixels, Subscription, Window, div, px};
 use recorder_core::activity::Recent;
@@ -27,6 +27,10 @@ use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 use crate::share::{ShareEvent, ShareView};
+
+// Posting (#53).
+use crate::pages::accounts::{self, AccountsPage};
+use crate::posting::line::{self, PostLine};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -67,6 +71,10 @@ pub struct MainWindow {
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
+
+    // Posting (#53).
+    /// The status line under the pages, while there is a post.
+    post_line: Entity<PostLine>,
 }
 
 impl MainWindow {
@@ -132,6 +140,12 @@ impl MainWindow {
                 IconName::SlidersHorizontal,
                 cx.new(|cx| QualityPage::new(settings, window, cx)),
             ),
+            // The sites' accounts (#53).
+            Page::new(
+                accounts::PAGE,
+                IconName::CircleUser,
+                cx.new(AccountsPage::new),
+            ),
         ];
         // A video asked for before the window opened is taken by the
         // player as it is made.
@@ -157,7 +171,7 @@ impl MainWindow {
                 ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
-        cx.new(|_| Self {
+        cx.new(|cx| Self {
             pages,
             shown: 0,
             library,
@@ -166,6 +180,7 @@ impl MainWindow {
             _asked_in_the_player: asked_in_the_player,
             share,
             _share_closed: share_closed,
+            post_line: cx.new(|cx| PostLine::new(line::MAIN, cx)),
         })
     }
 
@@ -209,6 +224,11 @@ impl Render for MainWindow {
                     .h_full()
                     .child(self.pages[self.shown].view.clone()),
             );
+        // The pages, and under them the line that follows a post (#53).
+        let pages = v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().w_full().child(pages))
+            .child(self.post_line.clone());
         div()
             .relative()
             .size_full()

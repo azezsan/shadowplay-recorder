@@ -13,3 +13,6 @@ pub mod sound;
 pub mod status;
 pub mod test_recording;
 pub mod update;
+
+// Posting (#53).
+pub mod accounts;

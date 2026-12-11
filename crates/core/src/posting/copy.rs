@@ -57,6 +57,10 @@ pub fn held_to(cut: Cut, longest: Duration, moved: Moved) -> Cut {
 /// How the copy for a site is made. `plays_everywhere` says the video is
 /// already H.264 with AAC sound or none, at normal brightness; only such
 /// a video is posted as it is or cut out without re-encoding.
+///
+/// A part is cut out without re-encoding only when it starts where the
+/// video does. A cut-out starts on the key picture at or before its
+/// start, so any other part could come out longer than the site takes.
 pub fn plan(source: &Source, plays_everywhere: bool, cut: Cut, limits: &Limits) -> Plan {
     let cut = cut.last(limits.longest);
     let short_side = source.width.min(source.height);
@@ -64,8 +68,13 @@ pub fn plan(source: &Source, plays_everywhere: bool, cut: Cut, limits: &Limits) 
     let fits_picture = short_side <= limits.short_side
         && source.frames_per_second <= limits.frames_per_second + 0.5;
     let planned = share::plan(source, cut, Some(limits.largest));
+    let starts_on_a_key_picture = planned.work == Work::AsIs || cut.start.is_zero();
     let mut plan = match planned.work {
-        Work::AsIs | Work::CutOut if plays_everywhere && fits_picture => return planned,
+        Work::AsIs | Work::CutOut
+            if plays_everywhere && fits_picture && starts_on_a_key_picture =>
+        {
+            return planned;
+        }
         Work::AsIs | Work::CutOut => share::encode(source, cut, share::budget(limits.largest)),
         Work::Encode(_) => planned,
     };
@@ -202,10 +211,19 @@ mod tests {
         let source = recording(60., 80 * MB);
         let whole = Cut::whole(source.length);
         assert_eq!(plan(&source, true, whole, &x::LIMITS).work, Work::AsIs);
-        // A part of it is cut out, not re-encoded.
-        let part = plan(&source, true, cut(10., 30.), &x::LIMITS);
+        // Its start is cut out, not re-encoded.
+        let part = plan(&source, true, cut(0., 30.), &x::LIMITS);
         assert_eq!(part.work, Work::CutOut);
+        assert_eq!(part.cut, cut(0., 30.));
+    }
+
+    #[test]
+    fn a_part_from_the_middle_is_re_encoded_so_that_it_is_no_longer_than_asked() {
+        // Cut out as it is, it would start on the key picture before 10 s.
+        let source = recording(60., 80 * MB);
+        let part = plan(&source, true, cut(10., 30.), &x::LIMITS);
         assert_eq!(part.cut, cut(10., 30.));
+        assert_eq!(encoded(&part).video_bits, 12_000_000);
     }
 
     #[test]
@@ -293,7 +311,7 @@ mod tests {
         let source = recording(600., 900 * MB);
         let plan = plan(&source, true, Cut::whole(source.length), &x::LIMITS);
         assert_eq!(plan.cut, cut(460., 600.));
-        assert_eq!(plan.work, Work::CutOut);
+        assert_eq!(encoded(&plan).video_bits, 12_000_000);
     }
 
     #[test]

@@ -11,13 +11,17 @@
 //!   estimate beside the strip, and the note when only the end fits.
 //! - `copy` makes the copy on a thread of its own and puts it on the
 //!   clipboard.
-//! - The one place a video can go today is Copy. The tiles for sites, the
-//!   temporary link and the phone come with their own tickets, and are
-//!   not drawn until then.
+//! - Copy is the first tile. The tiles for the temporary link and the
+//!   phone come with their own tickets, and are not drawn until then.
+//! - `site` draws a tile for each site a video can be posted to, with the
+//!   caption box and the main button. The post itself is `crate::posting`'s.
 
-mod copy;
+pub(crate) mod copy;
 #[cfg(test)]
 mod tests;
+
+// The sites' tiles (#53).
+pub(crate) mod site;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -206,6 +210,10 @@ pub struct ShareView {
     strip: Bounds<Pixels>,
     drag: Option<Drag>,
     _subscriptions: [Subscription; 2],
+
+    // Posting to a site (#53).
+    site: site::Choice,
+    _posting_changed: Subscription,
 }
 
 /// What of the strip is being dragged.
@@ -266,6 +274,11 @@ impl ShareView {
             strip: Bounds::default(),
             drag: None,
             _subscriptions: subscriptions,
+            site: site::Choice::default(),
+            _posting_changed: {
+                let posting = crate::posting::posting(cx);
+                cx.observe(&posting, |_, _, cx| cx.notify())
+            },
         };
         view.take_asked(&asked, cx);
         view
@@ -315,6 +328,7 @@ impl ShareView {
         });
         self.drag = None;
         self.wants_focus = true;
+        self.site.opened();
         cx.notify();
     }
 
@@ -400,6 +414,7 @@ impl ShareView {
             playback.player().pause();
             playback.player().seek(show);
         }
+        self.site.cut_moved();
         cx.notify();
     }
 
@@ -624,11 +639,17 @@ impl ShareView {
                 (cut, cut.start)
             }
         };
+        // A chosen site takes only so long a part (#53).
+        let cut = self.held_to_the_site(cut, drag, cx);
         self.set_cut(cut, show, cx);
     }
 
-    fn key_pressed(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // In the caption box a space is a space (#53).
+        if keystroke.key == "space" && self.site.is_typing(window, cx) {
+            return;
+        }
         let modifiers = keystroke.modifiers;
         if modifiers.alt || modifiers.platform || modifiers.function || modifiers.control {
             return;
@@ -809,6 +830,9 @@ impl Render for ShareView {
         }
         let planned = self.plan(cx);
         let chosen = remembered(cx).size;
+        // The sites' tiles, and the line that follows a post (#53).
+        let site_tiles = self.site_tiles(window, cx);
+        let post_line = self.post_line(cx);
         let open = self.open.as_ref().expect("checked above");
         let muted = cx.theme().muted_foreground;
 
@@ -981,7 +1005,9 @@ impl Render for ShareView {
             .flex_shrink_0()
             .gap_2()
             .child(Label::new("Where to?").id(WHERE_TO).font_semibold())
-            .child(copy_tile);
+            .child(copy_tile)
+            // The sites' tiles (#53).
+            .child(site_tiles);
 
         let left = v_flex()
             .flex_1()
@@ -1032,7 +1058,9 @@ impl Render for ShareView {
                             .pb_4()
                             .child(left)
                             .child(where_to),
-                    ),
+                    )
+                    // The line that follows a post (#53).
+                    .children(post_line),
             )
             .into_any_element()
     }

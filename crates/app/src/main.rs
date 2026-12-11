@@ -48,6 +48,9 @@ mod window;
 // The renderer (#60).
 mod renderer;
 
+// Posting to sites and their accounts (#53).
+mod posting;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -219,6 +222,9 @@ fn main() -> ExitCode {
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
                 share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
+                // Posting (#53): what it remembers and the copies it makes.
+                // Before the window, which holds on to it.
+                posting::init(&folder.join(DATA_FOLDER), cx);
             }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
