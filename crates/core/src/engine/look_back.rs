@@ -122,7 +122,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             return;
         }
         let recording = self.recording_looked_at();
-        let replay = self.settings.instant_replay.on && self.recorder().capabilities().instant_replay;
+        let replay =
+            self.settings.instant_replay.on && self.recorder().capabilities().instant_replay;
         let shown = match (look_back::source(recording.is_some(), replay), recording) {
             (Source::Recording, Some(file)) => {
                 log::info!("looking back at the recording in progress");

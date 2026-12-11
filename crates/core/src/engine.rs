@@ -3662,7 +3662,10 @@ mod tests {
 
         act(&mut f, Action::LookBack);
 
-        assert!(matches!(shown(&mut f), Shown::Recording { heard: false, .. }));
+        assert!(matches!(
+            shown(&mut f),
+            Shown::Recording { heard: false, .. }
+        ));
     }
 
     #[test]
@@ -3722,7 +3725,10 @@ mod tests {
         f.engine.recorder_mut().finish_save();
         f.run(2);
 
-        assert_eq!(f.engine.take_look_back_news(), [News::Show(Shown::Fetching)]);
+        assert_eq!(
+            f.engine.take_look_back_news(),
+            [News::Show(Shown::Fetching)]
+        );
         assert_eq!(fs::read_dir(&fetched).unwrap().count(), 0);
         // The save key works again.
         f.engine.recorder_mut().slow_save = false;

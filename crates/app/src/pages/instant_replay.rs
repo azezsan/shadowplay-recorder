@@ -97,6 +97,20 @@ impl Confirmation {
             text: news.confirmation().into(),
             saved: matches!(news, ClipNews::Saved { .. }),
         };
+        Self::put(said, cx);
+    }
+
+    /// Look back (#89): shows a sentence about something that could not
+    /// be done, in the same line and for as long.
+    pub fn say(text: String, cx: &mut App) {
+        let said = Said {
+            text: text.into(),
+            saved: false,
+        };
+        Self::put(said, cx);
+    }
+
+    fn put(said: Said, cx: &mut App) {
         let shown = Self::of(cx);
         let turn = shown.update(cx, |shown, cx| {
             shown.said = Some(said);

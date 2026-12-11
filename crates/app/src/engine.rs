@@ -49,6 +49,10 @@ const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the engine is stepped while a screenshot is being taken.
 const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
+/// Look back (#89): how often the engine is stepped while what instant
+/// replay holds is fetched for the look-back window, which is open and
+/// waiting.
+const LOOK_BACK_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
 // The settings are far larger than the other requests, and a request is
@@ -65,6 +69,10 @@ pub enum EngineRequest {
 
     /// Do what a hotkey or the tray asked for.
     Act(Action),
+
+    // Look back (#89).
+    /// The player closed the look-back window in the window itself.
+    LookBackClosed,
 }
 
 /// Starts the engine thread. It sends a status only when it differs from
@@ -78,6 +86,8 @@ pub fn spawn(
     // fail; without one that is forgotten at exit.
     encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    // Look back (#89): where what instant replay holds is fetched to.
+    look_back_folder: Option<PathBuf>,
     library: LibraryFiles,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
@@ -90,6 +100,7 @@ pub fn spawn(
                 told_file.as_deref(),
                 encoder_memory,
                 marks_file,
+                look_back_folder,
                 &library,
                 &events,
                 &received,
@@ -104,6 +115,7 @@ fn run(
     told_file: Option<&Path>,
     encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    look_back_folder: Option<PathBuf>,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
@@ -128,6 +140,12 @@ fn run(
     });
     // In a cloud folder the rule frees local copies or does nothing.
     engine.manage_cloud(library.cloud.clone());
+    // Look back (#89): what instant replay holds is fetched into the app's
+    // own folder, and the window does not open over exclusive full screen.
+    if let Some(folder) = look_back_folder {
+        engine.look_back_in(folder);
+    }
+    engine.look_back_over(recorder_core::platform::exclusive_full_screen);
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();
@@ -197,9 +215,12 @@ fn run(
         }
         // Instant replay (#81).
         note_clips(engine.take_clip_news(), library, events);
+        // Look back (#89).
+        tell_look_back(engine.take_look_back_news(), events);
         // Wait for the next step, or for a request, whichever is first.
         let wait = match engine.is_taking_screenshot() {
             true => SCREENSHOT_STEP,
+            false if engine.is_fetching_look_back() => LOOK_BACK_STEP,
             false => STEP_INTERVAL,
         };
         match requests.recv_timeout(wait) {
@@ -231,6 +252,7 @@ fn run(
                 note_saved(&mut engine, library, &settings);
                 // A clip the app waited for on its way out.
                 note_clips(engine.take_clip_news(), library, events);
+                tell_look_back(engine.take_look_back_news(), events);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -239,7 +261,11 @@ fn run(
             // The step that follows shows what it did.
             Ok(EngineRequest::Act(action)) => {
                 engine.act(action, started.elapsed(), SystemTime::now());
+                // Look back (#89): the window opens or closes at the
+                // press, not at the next step.
+                tell_look_back(engine.take_look_back_news(), events);
             }
+            Ok(EngineRequest::LookBackClosed) => engine.look_back_closed(),
             Err(RecvTimeoutError::Timeout) => {}
             // Nobody is left to ask for anything; keep stepping.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
@@ -281,6 +307,14 @@ fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppE
             library.index(|index| index.made(file, Kind::Clip));
         }
         let _ = events.send_blocking(AppEvent::Clip(news));
+    }
+}
+
+/// Look back (#89): hands what the engine said about the look-back window
+/// to the main thread, which owns the window.
+fn tell_look_back(news: Vec<recorder_core::look_back::News>, events: &Sender<AppEvent>) {
+    for news in news {
+        let _ = events.send_blocking(AppEvent::LookBack(news));
     }
 }
 

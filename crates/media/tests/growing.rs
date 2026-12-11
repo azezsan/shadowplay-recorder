@@ -82,7 +82,10 @@ fn a_recording_is_read_while_it_is_written_piece_by_piece() {
 
     let mut seen = pictures(&mut decoder);
     assert!(!seen.is_empty(), "the first piece can be watched at once");
-    assert!(seen.iter().all(|picture| picture.starts < decoder.written()));
+    assert!(
+        seen.iter()
+            .all(|picture| picture.starts < decoder.written())
+    );
     assert!(!decoder.grown().unwrap(), "nothing more is written");
 
     for piece in 2..=4 {

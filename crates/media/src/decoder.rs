@@ -208,10 +208,12 @@ impl Decoder {
     /// How much of a followed recording is written, as of now. For a
     /// whole video, nothing.
     pub fn written(&mut self) -> Duration {
-        self.following.as_mut().map_or(Duration::ZERO, |(pieces, _)| {
-            pieces.look();
-            pieces.length()
-        })
+        self.following
+            .as_mut()
+            .map_or(Duration::ZERO, |(pieces, _)| {
+                pieces.look();
+                pieces.length()
+            })
     }
 
     /// Whether more of a followed recording was written since its end was

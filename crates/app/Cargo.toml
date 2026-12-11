@@ -28,6 +28,9 @@ recorder-render = { path = "../render" }
 # The readout's processor and memory use of this process.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 recorder-site-window = { path = "../site-window" }
+# Look back (#89): the look-back window's own handle, for the core to keep
+# it out of captures. The version GPUI hands out.
+raw-window-handle = "0.6"
 # The version Tauri locks. A newer one needs a newer GTK on Linux, and since
 # only one GTK may be linked, Cargo would raise Tauri to match. Raise this
 # when the Tauri app is gone.

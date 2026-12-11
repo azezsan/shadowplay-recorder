@@ -105,9 +105,8 @@ impl Pieces {
         };
         let mut start = vec![0; first_piece as usize];
         read_at(&file, 0, &mut start).map_err(failed)?;
-        let clock = clock_track(&start).ok_or_else(|| {
-            Error::new("could not follow the video", "its start names no track")
-        })?;
+        let clock = clock_track(&start)
+            .ok_or_else(|| Error::new("could not follow the video", "its start names no track"))?;
         let mut pieces = Self {
             file,
             start: Arc::new(start),
@@ -202,9 +201,10 @@ impl Pieces {
         let tail = Tail {
             // The same open file, so a recording that is renamed when it
             // is saved stays readable. Every read says where it reads.
-            file: self.file.try_clone().map_err(|e| {
-                Error::new("could not open the recording in progress", e)
-            })?,
+            file: self
+                .file
+                .try_clone()
+                .map_err(|e| Error::new("could not open the recording in progress", e))?,
             start: self.start.clone(),
             from,
             to: self.end,
@@ -434,7 +434,8 @@ fn times_of(moof: &[u8], track: &Track) -> Option<(u64, u64)> {
         }
         let flags = be32(tfhd) & 0x00ff_ffff;
         // What comes before the default duration, when it is there.
-        let before = 8 + if flags & 0x1 != 0 { 8 } else { 0 } + if flags & 0x2 != 0 { 4 } else { 0 };
+        let before =
+            8 + if flags & 0x1 != 0 { 8 } else { 0 } + if flags & 0x2 != 0 { 4 } else { 0 };
         let default_duration = match flags & 0x8 != 0 {
             true => be32(tfhd.get(before..)?),
             false => track.default_duration,
@@ -452,7 +453,8 @@ fn times_of(moof: &[u8], track: &Track) -> Option<(u64, u64)> {
                 length += count * u64::from(default_duration);
                 continue;
             }
-            let first = 8 + if flags & 0x1 != 0 { 4 } else { 0 } + if flags & 0x4 != 0 { 4 } else { 0 };
+            let first =
+                8 + if flags & 0x1 != 0 { 4 } else { 0 } + if flags & 0x4 != 0 { 4 } else { 0 };
             let each = [0x100, 0x200, 0x400, 0x800]
                 .iter()
                 .filter(|flag| flags & **flag != 0)

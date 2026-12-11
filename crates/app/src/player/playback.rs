@@ -98,6 +98,17 @@ impl Playback {
     /// at the remembered volume; one that is not is silent and leaves the
     /// output alone.
     pub fn open(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, false, cx)
+    }
+
+    /// Look back (#89): opens a recording that is still being written, as
+    /// [`open`](Self::open) does. Its player's length grows as the
+    /// recorder writes, and playing waits at the end of what is written.
+    pub fn follow(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, true, cx)
+    }
+
+    fn over(video: &Path, heard: bool, following: bool, cx: &mut App) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
             ..PlayerOptions::default()
@@ -107,15 +118,18 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = match crate::renderer::shared() {
-            Some(renderer) => {
-                let options = PlayerOptions {
-                    keep_hdr: true,
-                    ..options
-                };
-                Player::open_through(video, options, drawn_by(&renderer, room.clone()))?
-            }
-            None => Player::open(video, options)?,
+        let renderer = crate::renderer::shared();
+        let options = PlayerOptions {
+            keep_hdr: renderer.is_some(),
+            ..options
+        };
+        let finish: PictureFinish = match &renderer {
+            Some(renderer) => drawn_by(renderer, room.clone()),
+            None => Box::new(|picture| picture),
+        };
+        let player = match following {
+            true => Player::follow(video, options, finish)?,
+            false => Player::open_through(video, options, finish)?,
         };
         if heard {
             let loudness = sound::loudness(cx);

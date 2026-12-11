@@ -48,6 +48,9 @@ mod window;
 // The renderer (#60).
 mod renderer;
 
+// Look back (#89).
+mod look_back;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -93,6 +96,9 @@ const SETTINGS_FILE: &str = "settings.json";
 /// What the recorder remembers about video encoders that fail, in the
 /// app's local data folder: it is about this PC's graphics card.
 const ENCODER_MEMORY_FILE: &str = "encoders.json";
+/// Look back (#89): the folder in the local data folder that holds what
+/// instant replay held while the look-back window shows it.
+const LOOK_BACK_FOLDER: &str = "look-back";
 
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
@@ -174,8 +180,21 @@ fn main() -> ExitCode {
                 told_file,
                 encoder_memory,
                 marks_file,
+                dirs::data_local_dir()
+                    .map(|folder| folder.join(DATA_FOLDER).join(LOOK_BACK_FOLDER)),
                 library.clone(),
                 events.clone(),
+            );
+            // Look back (#89): a close made in the window is the engine's
+            // to know.
+            look_back::install(
+                {
+                    let engine = engine.clone();
+                    move || {
+                        let _ = engine.send(EngineRequest::LookBackClosed);
+                    }
+                },
+                cx,
             );
             hotkeys::start(
                 settings.hotkeys.clone(),

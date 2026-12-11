@@ -43,6 +43,9 @@ pub const RECORDING_ENDED: &str = "The recording has ended. It is in the library
 /// What the window says while what instant replay holds is fetched.
 pub const FETCHING: &str = "Fetching what instant replay holds…";
 
+/// What the window says while a recording has no first piece to read yet.
+pub const WAITING: &str = "Waiting for the recording's first second…";
+
 /// Where what the window shows comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -99,6 +102,15 @@ pub fn opens_at(written: Duration) -> Duration {
     written.saturating_sub(BEHIND_LIVE)
 }
 
+/// How far before its end what instant replay held starts playing.
+pub const REPLAY_OPENS_BEFORE_END: Duration = Duration::from_secs(15);
+
+/// Where what instant replay held, `length` long, starts playing: near its
+/// end, where the moment that was just played is.
+pub fn replay_opens_at(length: Duration) -> Duration {
+    length.saturating_sub(REPLAY_OPENS_BEFORE_END)
+}
+
 /// Whether playback at `position` is live: as close to the end of what is
 /// written as the window gets.
 pub fn is_live(position: Duration, written: Duration) -> bool {
@@ -129,9 +141,7 @@ pub fn key_request(key: &str, control: bool) -> Option<Request> {
         ToEnd => Some(Request::Live),
         request @ (PlayOrPause | Back(_) | Forward(_) | PictureBack | PictureForward
         | ToTenth(_) | Louder | Quieter | MuteOrUnmute) => Some(Request::Play(request)),
-        FullScreenOrWindow | Previous | Next | Edit | Share | Recycle | KeepOrNot | Readout => {
-            None
-        }
+        FullScreenOrWindow | Previous | Next | Edit | Share | Recycle | KeepOrNot | Readout => None,
     }
 }
 
@@ -161,9 +171,27 @@ mod tests {
     }
 
     #[test]
+    fn what_instant_replay_held_opens_fifteen_seconds_before_its_end() {
+        let cases = [(0, 0), (10, 0), (15, 0), (30, 15), (300, 285)];
+        for (length, opens) in cases {
+            assert_eq!(
+                replay_opens_at(Duration::from_secs(length)),
+                Duration::from_secs(opens),
+                "{length} s held"
+            );
+        }
+    }
+
+    #[test]
     fn playback_near_the_end_of_what_is_written_is_live() {
         let written = Duration::from_secs(100);
-        let cases = [(98, true), (96, true), (95, false), (10, false), (100, true)];
+        let cases = [
+            (98, true),
+            (96, true),
+            (95, false),
+            (10, false),
+            (100, true),
+        ];
         for (position, live) in cases {
             assert_eq!(
                 is_live(Duration::from_secs(position), written),

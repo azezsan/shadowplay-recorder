@@ -244,7 +244,11 @@ impl Player {
     /// the recorder writes, and playback that reaches the end of what is
     /// written waits there for more instead of ending. The file is only
     /// read. Fails for a video that is not written in pieces.
-    pub fn follow(path: &Path, options: PlayerOptions, finish: PictureFinish) -> Result<Self, Error> {
+    pub fn follow(
+        path: &Path,
+        options: PlayerOptions,
+        finish: PictureFinish,
+    ) -> Result<Self, Error> {
         let mut decoder = Decoder::follow(
             path,
             DecodeOptions {
@@ -678,10 +682,7 @@ impl Shared {
         {
             state.clock = Clock::still(length);
         }
-        if state.playing
-            && drained
-            && state.sound.is_empty()
-            && state.clock.position(now) >= length
+        if state.playing && drained && state.sound.is_empty() && state.clock.position(now) >= length
         {
             if state.looping {
                 // Starts over and plays on.
@@ -792,7 +793,8 @@ impl Shared {
                             .wait_timeout(state, LOOK_EVERY)
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
                         drop(waited);
-                        self.length.store(micros(decoder.written()), Ordering::Relaxed);
+                        self.length
+                            .store(micros(decoder.written()), Ordering::Relaxed);
                         state = self.lock();
                         continue;
                     }
@@ -856,7 +858,8 @@ impl Shared {
                         drop(state);
                         match decoder.grown() {
                             Ok(grown) => {
-                                self.length.store(micros(decoder.written()), Ordering::Relaxed);
+                                self.length
+                                    .store(micros(decoder.written()), Ordering::Relaxed);
                                 if !grown {
                                     let state = self.lock();
                                     if !state.stop && state.seek.is_none() {
