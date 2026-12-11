@@ -23,10 +23,11 @@ use serde::Serialize;
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
+use crate::library::Item;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
 use crate::recorder::{Recorder, RecorderCheck};
-use crate::retention::{GIB, ReserveOutcome, Scope};
+use crate::retention::{GIB, LowDisk, ReserveOutcome, Scope};
 use crate::session::{GameWindow, Phase, Saved, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
@@ -42,6 +43,10 @@ const CLEANUP_DELAY: Duration = Duration::from_secs(30);
 const SWITCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// How often fill the disk checks the free-space reserve.
 const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Lists the library under the recordings folder it is given, as the
+/// library's index knows it. `None` when the folder cannot be read.
+pub type ListLibrary = Box<dyn FnMut(&Path) -> Option<Vec<Item>>>;
 
 /// What the engine needs to ask the operating system.
 pub trait Host {
@@ -189,6 +194,15 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
     }
 }
 
+/// What the retention rule works on: the library's items when there are
+/// some, else the one folder.
+fn scope(listed: &Option<Vec<Item>>) -> Scope<'_> {
+    match listed {
+        Some(items) => Scope::Library(items),
+        None => Scope::Folder,
+    }
+}
+
 /// The game being followed.
 enum Followed {
     /// The position in the known list.
@@ -236,6 +250,12 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     marks_file: Option<PathBuf>,
     /// The recordings saved since `take_saved_recordings` was last called.
     saved: Vec<Saved>,
+    /// Lists the library the retention rule works on, see
+    /// [`Engine::manage_library`]; `None` for today's app.
+    library: Option<ListLibrary>,
+    warned_library_unreadable: bool,
+    next_disk_watch: Duration,
+    low_disk: LowDisk,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -270,9 +290,23 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             warned_disk_unreadable: false,
             marks_file: None,
             saved: Vec::new(),
+            library: None,
+            warned_library_unreadable: false,
+            next_disk_watch: Duration::ZERO,
+            low_disk: LowDisk::default(),
         };
         engine.apply_settings(Settings::default());
         engine
+    }
+
+    /// Makes the recordings folder a library the engine manages: the
+    /// retention rule then deletes and counts only what `list` says the
+    /// app made and the user has not kept (`retention::deletable`), in
+    /// every game's folder, and the user is warned when the folder's disk
+    /// is nearly full. Without it the rule works on the one folder
+    /// ShadowPlay saves in, as in today's app.
+    pub fn manage_library(&mut self, list: impl FnMut(&Path) -> Option<Vec<Item>> + 'static) {
+        self.library = Some(Box::new(list));
     }
 
     pub fn session_mut(&mut self) -> &mut Session<R, W> {
@@ -677,6 +711,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             self.next_reserve_check = now;
         }
         self.keep_reserve(now);
+        self.watch_disk(now);
         self.session.tick(now);
         self.keep_marks();
         // A match may have just ended.
@@ -684,23 +719,64 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
         if self.cleanup_at.is_some_and(|at| now >= at) {
             self.cleanup_at = None;
-            if let Some(folder) = &self.folder
+            if let Some(folder) = self.folder.clone()
                 && self.settings.retention_rule == RetentionRule::SizeCap
+                && let Some(listed) = self.list_library(Path::new(&folder))
             {
                 let cap = retention::gib_to_bytes(self.settings.max_size_gb);
-                retention::enforce_size_cap(Path::new(folder), self.retention_scope(), cap);
+                retention::enforce_size_cap(
+                    Path::new(&folder),
+                    scope(&listed),
+                    cap,
+                    self.session.recording_since(),
+                );
             }
         }
         self.status()
     }
 
-    /// The videos the retention rule works on: across the games' folders
-    /// for a recorder that files recordings there, else the one folder.
-    fn retention_scope(&self) -> Scope {
-        if self.recorder().capabilities().game_folders {
-            Scope::GameFolders
-        } else {
-            Scope::Folder
+    /// The library's items for the retention rule to work on: `Some(None)`
+    /// for today's app, whose rule works on the one folder instead, and
+    /// `None` when the library cannot be listed now, so that nothing is
+    /// deleted.
+    fn list_library(&mut self, folder: &Path) -> Option<Option<Vec<Item>>> {
+        let Some(list) = self.library.as_mut() else {
+            // A recorder that files recordings by game shares its folder
+            // with the user's own videos: without the library to say which
+            // are the app's, no rule runs.
+            return (!self.recorder().capabilities().game_folders).then_some(None);
+        };
+        let listed = list(folder);
+        if listed.is_none() && !self.warned_library_unreadable {
+            log::warn!(
+                "the recordings folder could not be read; no recordings are deleted until it can be"
+            );
+        }
+        self.warned_library_unreadable = listed.is_none();
+        listed.map(Some)
+    }
+
+    /// Warns when the disk of a library's recordings folder is nearly
+    /// full, whatever the retention rule: a recording that does not fit is
+    /// lost.
+    fn watch_disk(&mut self, now: Duration) {
+        if self.library.is_none() || now < self.next_disk_watch {
+            return;
+        }
+        self.next_disk_watch = now + RESERVE_CHECK_INTERVAL;
+        let Some(folder) = self.folder.as_deref() else {
+            return;
+        };
+        let Some(space) = self.host.disk_space(Path::new(folder)) else {
+            return;
+        };
+        if self.low_disk.due(space.free, now) {
+            log::warn!(
+                "{} is nearly full: {} free. A recording that does not fit is lost, so free \
+                 some space or lower the retention rule's limit",
+                disk_name(folder),
+                crate::library::size_text(space.free)
+            );
         }
     }
 
@@ -745,7 +821,11 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
 
         let manual = self.settings.manual_reserve_bytes(space.total);
-        let scope = self.retention_scope();
+        let Some(listed) = self.list_library(folder_path) else {
+            self.storage = None;
+            return;
+        };
+        let scope = scope(&listed);
         let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path, scope));
         let outcome = retention::keep_reserve(
             folder_path,
@@ -823,9 +903,11 @@ mod tests {
     use super::*;
     use crate::detector::deadlock;
     use crate::game::{DEADLOCK, GameIdentity};
+    use crate::library::{self, Index, Kind};
     use crate::recorder::testing::{Call, FakeRecorder};
     use crate::recording_name;
     use crate::settings::GameChoice;
+    use crate::test_log;
     use crate::update;
 
     /// A disk of `total` bytes holding `other` bytes besides the recordings
@@ -958,6 +1040,8 @@ mod tests {
         log: PathBuf,
         recordings: PathBuf,
         now: Duration,
+        /// The library's index, for a fixture with game folders.
+        index: Rc<RefCell<Index>>,
         _dir: tempfile::TempDir,
     }
 
@@ -1011,6 +1095,7 @@ mod tests {
                 log,
                 recordings,
                 now: Duration::ZERO,
+                index: Rc::new(RefCell::new(Index::in_memory())),
                 _dir: dir,
             }
         }
@@ -1020,7 +1105,23 @@ mod tests {
         fn with_game_folders() -> Self {
             let mut f = Self::new(true);
             f.engine.recorder_mut().capabilities.game_folders = true;
+            let index = f.index.clone();
+            f.engine
+                .manage_library(move |root| library::items(root, &mut index.borrow_mut()).ok());
             f
+        }
+
+        /// Writes a recording the app made, as the library's index knows
+        /// it, in a game's folder.
+        fn recording_of(&self, game: &str, name: &str, gib: u64, age_hours: u64) -> PathBuf {
+            let path = self.video_of(game, name, gib, age_hours);
+            self.index.borrow_mut().made(&path, Kind::Recording);
+            path
+        }
+
+        /// Marks a library item as kept, as the library page does.
+        fn keep(&self, file: &Path) {
+            self.index.borrow_mut().keep(file, true).unwrap();
         }
 
         /// Writes a video of `gib` GB in a game's folder, last modified
@@ -1171,34 +1272,81 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_size_cap_runs_over_every_games_folder_after_the_game_closes() {
-        let mut f = Fixture::with_game_folders();
-        f.run(1);
-        // The cap is 1 GB. The user's own video is no recording.
-        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
-        let new = f.video_of("Deadlock", "81038409.mp4", 1, 2);
-        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
-        let wedding = f.video("wedding.mp4", 1, 9);
-
+    /// Runs a game and closes it, then waits for the size cap to run.
+    fn play_and_close(f: &mut Fixture) {
         f.running.set(true);
         f.run(3);
         f.running.set(false);
         f.run(6 + CLEANUP_DELAY.as_secs());
+    }
+
+    #[test]
+    fn the_size_cap_runs_over_every_games_folder_after_the_game_closes() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        // The cap is 1 GB. The user's own videos are not the app's, even
+        // one named as today's app names a recording.
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
+        let theirs = f.video_of("Deadlock", "81038409.mp4", 1, 9);
+        let wedding = f.video("wedding.mp4", 1, 9);
+
+        play_and_close(&mut f);
 
         assert!(
             !old.exists(),
             "the oldest recording, in another game's folder"
         );
         assert!(new.exists());
-        assert!(own.exists() && wedding.exists());
+        assert!(own.exists() && theirs.exists() && wedding.exists());
+    }
+
+    #[test]
+    fn a_kept_item_is_neither_deleted_nor_counted_by_the_size_cap() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        // The cap is 1 GB.
+        let kept = f.recording_of("Deadlock", "Deadlock 2026-12-07 20-00-00.mp4", 5, 9);
+        let other = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        f.keep(&kept);
+
+        play_and_close(&mut f);
+
+        assert!(kept.exists());
+        assert!(other.exists(), "1 GB counts, which is not over the cap");
+    }
+
+    #[test]
+    fn each_deletion_by_a_rule_is_for_good_and_written_to_the_activity() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 4);
+        let mid = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 3);
+        f.recording_of("Deadlock", "Deadlock 2026-12-10 20-00-00.mp4", 1, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+
+        assert!(!old.exists() && !mid.exists());
+        let deleted: Vec<_> = test_log::lines(log::Level::Info)
+            .into_iter()
+            .filter(|line| line.contains("deleted"))
+            .collect();
+        assert_eq!(
+            deleted,
+            [
+                r#"size cap: deleted "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#,
+                r#"size cap: deleted "Deadlock 2026-12-09 20-00-00.mp4" (1.00 GB)"#,
+            ]
+        );
     }
 
     #[test]
     fn fill_the_disk_works_across_every_games_folder() {
         let mut f = Fixture::with_game_folders();
-        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
-        let new = f.video_of("Deadlock", "81038409.mp4", 2, 2);
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
         let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
         // 100 GB disk: 7 GB of videos and 90 of other things leave 3 free.
         f.fill_the_disk(2.0, 90);
@@ -1213,6 +1361,103 @@ mod tests {
         assert!(new.exists());
         assert!(own.exists());
         assert_eq!(storage.free_gb, 7);
+    }
+
+    #[test]
+    fn fill_the_disk_never_deletes_a_kept_item_or_another_programs_file() {
+        let mut f = Fixture::with_game_folders();
+        let kept = f.recording_of("Deadlock", "Deadlock 2026-12-07 20-00-00.mp4", 4, 9);
+        f.keep(&kept);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 4, 9);
+        let recording = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        // 9 GB of videos and 90 of other things leave 1 GB free of the 5
+        // asked for. Only 1 GB may be deleted, which is not enough.
+        f.fill_the_disk(5.0, 90);
+
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(storage.short);
+        assert!(kept.exists() && own.exists() && recording.exists());
+    }
+
+    #[test]
+    fn no_rule_deletes_while_the_library_cannot_be_listed() {
+        let mut f = Fixture::with_game_folders();
+        let recording = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 4, 2);
+        f.engine.manage_library(|_| None);
+        f.fill_the_disk(50.0, 90);
+        test_log::start();
+
+        assert_eq!(f.run(1).storage, None);
+        f.change_settings(|s| {
+            s.retention_rule = RetentionRule::SizeCap;
+            s.max_size_gb = 1.0;
+        });
+        play_and_close(&mut f);
+
+        assert!(recording.exists());
+        let warnings: Vec<_> = test_log::lines(log::Level::Warn)
+            .into_iter()
+            .filter(|line| line.contains("could not be read"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
+    }
+
+    #[test]
+    fn a_recorder_with_game_folders_and_no_library_runs_no_rule() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.game_folders = true;
+        f.run(1);
+        let video = f.video("wedding.mp4", 5, 9);
+
+        play_and_close(&mut f);
+        f.fill_the_disk(50.0, 90);
+        f.run(1);
+
+        assert!(video.exists());
+    }
+
+    /// The warnings about a nearly full disk logged since the capture
+    /// started.
+    fn low_disk_warnings() -> Vec<String> {
+        test_log::lines(log::Level::Warn)
+            .into_iter()
+            .filter(|line| line.contains("nearly full"))
+            .collect()
+    }
+
+    #[test]
+    fn a_nearly_full_disk_is_warned_about_at_most_every_six_hours() {
+        const SIX_HOURS: u64 = 6 * 60 * 60;
+        let mut f = Fixture::with_game_folders();
+        test_log::start();
+        // 100 GB disk with 80 GB taken: nothing to say.
+        f.set_other_gb(80);
+        f.run(120);
+        assert_eq!(low_disk_warnings(), [] as [&str; 0]);
+
+        // 9 GB free, under either retention rule.
+        f.set_other_gb(91);
+        f.run(60);
+        let warnings = low_disk_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("9.0 GB free"), "{warnings:?}");
+
+        f.run(SIX_HOURS - 120);
+        assert_eq!(low_disk_warnings().len(), 1, "not again inside six hours");
+        f.run(180);
+        assert_eq!(low_disk_warnings().len(), 2);
+    }
+
+    #[test]
+    fn todays_app_is_not_warned_about_a_nearly_full_disk() {
+        let mut f = Fixture::new(true);
+        test_log::start();
+        f.set_other_gb(99);
+
+        f.run(120);
+
+        assert_eq!(low_disk_warnings(), [] as [&str; 0]);
     }
 
     #[test]

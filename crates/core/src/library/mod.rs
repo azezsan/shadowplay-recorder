@@ -176,6 +176,12 @@ fn kind_by_name(file: &File) -> Kind {
     }
 }
 
+/// The library under `root` as it is now: one [`scan`] brought in step
+/// with `index`. Fails when the folder cannot be read, as [`scan`] does.
+pub fn items(root: &Path, index: &mut Index) -> std::io::Result<Vec<Item>> {
+    Ok(index.list(root, scan(root)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

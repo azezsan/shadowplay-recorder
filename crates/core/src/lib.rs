@@ -42,5 +42,7 @@ pub mod start_with_windows;
 pub mod steam;
 pub mod tail;
 pub mod test_recording;
+#[cfg(test)]
+mod test_log;
 pub mod tray;
 pub mod update;
