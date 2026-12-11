@@ -12,7 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, MouseButton, MouseDownEvent, Subscription, Window, div,
 };
-use recorder_core::posting::stage::Stage;
+use recorder_core::posting::stage::{NotPosted, Stage};
 
 use super::{Posting, posting};
 use crate::share::drag::{Press, follow_mouse};
@@ -118,12 +118,19 @@ impl Render for PostLine {
         let stage = &line.stage;
         let colour = match stage {
             Stage::Posted { .. } => cx.theme().success,
+            // #56: the post went on in the user's own browser.
+            Stage::NotPosted(NotPosted::SignInRefused) => cx.theme().warning,
             Stage::NotPosted(_) => cx.theme().danger,
             _ if stage.needs_you() => cx.theme().warning,
             _ => cx.theme().foreground,
         };
         let has_link = matches!(stage, Stage::Posted { link: Some(_) });
-        let handed_over = matches!(stage, Stage::HandedOver { .. });
+        // The file is at hand after a hand-over, and when the user's own
+        // browser took the post over (#56).
+        let handed_over = matches!(
+            stage,
+            Stage::HandedOver { .. } | Stage::NotPosted(NotPosted::SignInRefused)
+        );
         h_flex()
             .w_full()
             .flex_shrink_0()

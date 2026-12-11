@@ -63,6 +63,10 @@ pub enum AppEvent {
     // Instant replay (#81).
     /// A clip was saved, or a save was refused or failed.
     Clip(recorder_core::engine::ClipNews),
+
+    // Look back (#89).
+    /// The engine said what the look-back window is to do.
+    LookBack(recorder_core::look_back::News),
 }
 
 struct Shell {
@@ -207,6 +211,8 @@ fn handle(event: AppEvent, cx: &mut App) {
         }
         // Instant replay (#81).
         AppEvent::Clip(news) => crate::pages::instant_replay::Confirmation::show(&news, cx),
+        // Look back (#89).
+        AppEvent::LookBack(news) => crate::look_back::handle(news, cx),
     }
 }
 

@@ -51,6 +51,10 @@ pub struct TestVideo {
     /// leaves it to the encoder, which for these short videos means the
     /// first picture only.
     pub key_frame_every: Option<u32>,
+    // Look back (#89).
+    /// Written the way a recording in progress is: in pieces, one per
+    /// second, each whole by itself, with no index at the end to wait for.
+    pub in_pieces: bool,
 }
 
 /// What a test video's pictures show.
@@ -82,6 +86,7 @@ impl TestVideo {
             hlg: false,
             sound_track_titles: Vec::new(),
             key_frame_every: None,
+            in_pieces: false,
         }
     }
 
@@ -181,6 +186,10 @@ impl TestVideo {
         for (track, title) in self.sound_track_titles.iter().enumerate() {
             command.args([format!("-metadata:s:a:{track}"), format!("title={title}")]);
         }
+        if self.in_pieces {
+            command.args(["-g", &self.frame_rate.to_string()]);
+            command.args(["-movflags", "+frag_keyframe+empty_moov+default_base_moof"]);
+        }
         command.args(["-c:a", "aac"]).arg(&path);
 
         let output = command
@@ -226,4 +235,106 @@ fn ffmpeg_program() -> PathBuf {
         })
         .filter(|program| program.exists())
         .unwrap_or_else(|| "ffmpeg".into())
+}
+
+// Look back (#89).
+/// A recording in progress: a copy of a test video made
+/// [`in_pieces`](TestVideo::in_pieces) that a test writes one piece at a
+/// time, as a recorder does. Deleted when dropped.
+#[derive(Debug)]
+pub struct BeingWritten {
+    path: PathBuf,
+    whole: Vec<u8>,
+    /// Where the part before the first piece ends, then where each piece
+    /// ends.
+    ends: Vec<usize>,
+    written: usize,
+}
+
+impl BeingWritten {
+    /// Starts the copy with what a recorder writes before its first
+    /// piece, and no piece.
+    ///
+    /// # Panics
+    /// If `video` is not in pieces.
+    pub fn of(video: &TestFile) -> Self {
+        let whole = std::fs::read(video.path()).expect("the test video can be read");
+        let mut ends = Vec::new();
+        let mut at = 0;
+        while at + 8 <= whole.len() {
+            let size = u32::from_be_bytes(whole[at..at + 4].try_into().expect("four bytes"));
+            let kind = &whole[at + 4..at + 8];
+            match kind {
+                b"moof" => {
+                    if ends.is_empty() {
+                        ends.push(at);
+                    }
+                }
+                // A piece is its `moof` and the `mdat` after it.
+                b"mdat" if !ends.is_empty() => ends.push(at + size as usize),
+                _ if !ends.is_empty() => break,
+                _ => {}
+            }
+            at += size as usize;
+        }
+        assert!(ends.len() > 1, "the test video is not in pieces");
+        let path = video.path().with_extension("written.mp4");
+        std::fs::write(&path, &whole[..ends[0]]).expect("the temp folder can be written");
+        Self {
+            path,
+            written: ends[0],
+            whole,
+            ends,
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// How many pieces the whole video has.
+    pub fn pieces(&self) -> usize {
+        self.ends.len() - 1
+    }
+
+    /// Writes on until `pieces` pieces are whole.
+    pub fn write_up_to(&mut self, pieces: usize) {
+        self.write_to(self.ends[pieces.min(self.pieces())]);
+    }
+
+    /// Writes the first half of the next piece, as a reader finds a file
+    /// while the recorder is in the middle of a write.
+    pub fn write_half_a_piece(&mut self) {
+        let next = self.ends.iter().find(|end| **end > self.written);
+        if let Some(next) = next {
+            self.write_to(self.written + (next - self.written) / 2);
+        }
+    }
+
+    /// What has been written so far, as it is on disk.
+    pub fn on_disk(&self) -> Vec<u8> {
+        std::fs::read(&self.path).expect("the copy can be read")
+    }
+
+    /// The same bytes of the video the copy was made from.
+    pub fn as_made(&self) -> &[u8] {
+        &self.whole[..self.written]
+    }
+
+    fn write_to(&mut self, end: usize) {
+        use std::io::Write;
+        let mut file = std::fs::File::options()
+            .append(true)
+            .open(&self.path)
+            .expect("the copy can be opened");
+        file.write_all(&self.whole[self.written..end])
+            .expect("the copy can be written");
+        self.written = end;
+    }
+}
+
+impl Drop for BeingWritten {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }

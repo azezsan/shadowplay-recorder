@@ -147,7 +147,7 @@ pub fn text(stage: &Stage, copied: bool, held_back: bool) -> String {
         Stage::Cancelled => return "The link was cancelled.".to_string(),
         Stage::NotPosted(why) => {
             return match why {
-                NotPosted::NotSignedIn => {
+                NotPosted::NotSignedIn | NotPosted::SignInRefused => {
                     format!("No link was made: {SITE} asked for a sign-in.")
                 }
                 NotPosted::NotConfirmed => {

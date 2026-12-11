@@ -59,11 +59,15 @@ pub enum Action {
     QuickClip,
     /// Mark the moment in the recording in progress.
     Mark,
+
+    // Look back (#89).
+    /// Open the look-back window over the game, or close it.
+    LookBack,
 }
 
 impl Action {
     /// Every action, in the order the Hotkeys page lists them.
-    pub const ALL: [Action; 7] = [
+    pub const ALL: [Action; 8] = [
         Action::SaveClip,
         Action::PauseInstantReplay,
         Action::Record,
@@ -71,6 +75,8 @@ impl Action {
         Action::Screenshot,
         Action::QuickClip,
         Action::Mark,
+        // Look back (#89).
+        Action::LookBack,
     ];
 
     /// The action in words, for the Hotkeys page, the tray and the activity.
@@ -83,6 +89,7 @@ impl Action {
             Action::Screenshot => "Take a screenshot",
             Action::QuickClip => "Quick clip",
             Action::Mark => "Mark the moment",
+            Action::LookBack => "Look back",
         }
     }
 
@@ -97,6 +104,7 @@ impl Action {
             Action::Screenshot => "screenshot",
             Action::QuickClip => "quickClip",
             Action::Mark => "mark",
+            Action::LookBack => "lookBack",
         }
     }
 
@@ -117,6 +125,7 @@ impl Action {
             }),
             Action::Screenshot => Some(alt(Code::F(12))),
             Action::QuickClip | Action::Mark => None,
+            Action::LookBack => Some(alt(Code::F(9))),
         }
     }
 }
@@ -773,6 +782,8 @@ mod tests {
                 ("Take a screenshot", "Alt+F12".to_string()),
                 ("Quick clip", "none".to_string()),
                 ("Mark the moment", "none".to_string()),
+                // Look back (#89): the reference has no such key.
+                ("Look back", "Alt+F9".to_string()),
             ]
         );
     }
@@ -913,6 +924,7 @@ mod tests {
                 "screenshot": null,
                 "quickClip": null,
                 "mark": "Mouse back",
+                "lookBack": "Alt+F9",
             })
         );
         assert_eq!(serde_json::from_value::<Hotkeys>(stored).unwrap(), hotkeys);
@@ -1160,7 +1172,7 @@ mod tests {
     #[test]
     fn nothing_is_heard_while_listening_is_suspended() {
         let mut f = Fixture::new(&Hotkeys::default());
-        assert_eq!(f.registered().len(), 5);
+        assert_eq!(f.registered().len(), 6);
 
         f.listener.suspend(true);
 
@@ -1179,7 +1191,7 @@ mod tests {
         f.release();
         f.pass(100);
 
-        assert_eq!(f.registered().len(), 5);
+        assert_eq!(f.registered().len(), 6);
         assert_eq!(f.press("Alt+F7", Way::Both), [Action::Record]);
     }
 

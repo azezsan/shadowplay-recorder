@@ -37,6 +37,43 @@ pub fn is_captcha(look: &Look) -> bool {
     look.captcha_height >= CAPTCHA_MIN_HEIGHT
 }
 
+// #56: Google's refusal to sign in inside an app's own browser.
+
+/// A word in the path of the page Google shows instead of its sign-in when
+/// it will not sign in here (`/v3/signin/rejected`, and
+/// `deniedsigninrejected` before it).
+const REFUSED_PATH_WORD: &str = "rejected";
+
+/// What that page says, under "Couldn't sign you in".
+pub const REFUSED_TEXT: &str = "This browser or app may not be secure";
+
+/// True if the page is on Google's accounts host, where its refusal shows.
+pub fn is_googles_sign_in(look: &Look) -> bool {
+    host_and_path(&look.address).is_some_and(|(host, _)| host == GOOGLE_ACCOUNTS_HOST)
+}
+
+/// True if the page's address is that of Google's refusal to sign in here.
+/// No waiting gets past it: the user's own browser is the way.
+pub fn is_refused(look: &Look) -> bool {
+    host_and_path(&look.address).is_some_and(|(host, path)| {
+        host == GOOGLE_ACCOUNTS_HOST && path.contains(REFUSED_PATH_WORD)
+    })
+}
+
+/// An address's host and its path, in lower case, without port, query or
+/// fragment.
+fn host_and_path(address: &str) -> Option<(String, String)> {
+    let address = address.to_ascii_lowercase();
+    let (_, rest) = address.split_once("://")?;
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(at) => rest.split_at(at),
+        None => (rest, ""),
+    };
+    let host = authority.split(':').next().unwrap_or_default();
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    Some((host.to_string(), path.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -91,5 +128,33 @@ mod tests {
         assert!(!is_captcha(&frame(69.0)));
         assert!(is_captcha(&frame(70.0)));
         assert!(is_captcha(&frame(480.0)));
+    }
+
+    // #56.
+    #[test]
+    fn googles_refusal_to_sign_in_here_is_known_by_its_address() {
+        assert!(is_refused(&at(
+            "https://accounts.google.com/v3/signin/rejected?app_domain=x&rhlk=js"
+        )));
+        assert!(is_refused(&at(
+            "https://accounts.google.com/signin/v2/deniedsigninrejected"
+        )));
+        // Its sign-in itself is not a refusal, and nor is another host's page.
+        assert!(!is_refused(&at(
+            "https://accounts.google.com/v3/signin/identifier?continue=rejected"
+        )));
+        assert!(!is_refused(&at("https://studio.youtube.com/rejected")));
+        assert!(!is_refused(&at("about:blank")));
+    }
+
+    #[test]
+    fn googles_sign_in_is_known_by_its_host() {
+        assert!(is_googles_sign_in(&at(
+            "https://accounts.google.com/v3/signin/challenge/pwd"
+        )));
+        assert!(!is_googles_sign_in(&at("https://x.com/i/flow/login")));
+        assert!(!is_googles_sign_in(&at(
+            "https://x.com/?next=accounts.google.com"
+        )));
     }
 }

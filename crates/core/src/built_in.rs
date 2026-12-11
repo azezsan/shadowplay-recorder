@@ -168,6 +168,11 @@ fn top_kbps(video: &VideoSettings) -> u32 {
 /// then plans a new install's quality itself.
 const UNPLANNED_KBPS: u32 = 24_357;
 
+// Instant replay on disk (#82).
+#[path = "built_in_ring.rs"]
+mod ring;
+pub use ring::Disk as ReplayDisk;
+
 // Instant replay (#81).
 /// How long after instant replay ended by itself it is asked for again.
 const REPLAY_AGAIN_AFTER: Duration = Duration::from_secs(15);
@@ -175,6 +180,10 @@ const REPLAY_AGAIN_AFTER: Duration = Duration::from_secs(15);
 const BEHIND_AFTER: Duration = Duration::from_secs(3);
 /// How long the recorder process may take to write a clip.
 const CLIP_WITHIN: Duration = Duration::from_secs(120);
+/// Look back (#89): how long the recorder process may take to say whether
+/// the app's own sounds are being recorded. The look-back window waits for
+/// it before it opens.
+const APP_SOUND_WITHIN: Duration = Duration::from_millis(300);
 
 /// The recorder process, as far as the built-in recorder needs it. A fake
 /// stands in for it in tests, saying what OBS's engine would.
@@ -495,9 +504,15 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     clip: Option<Clip>,
     /// How the last clip went, until the engine asks.
     clip_done: Option<Result<PathBuf, String>>,
+    /// Look back (#89): the recorder process's last answer about the app's
+    /// own sounds, until it is taken.
+    app_sound_recorded: Option<bool>,
     /// The bitrate instant replay was last asked for at its most, in
     /// kilobits a second: what a clip's size is estimated from.
     replay_kbps: u32,
+
+    // Instant replay on disk (#82).
+    on_disk: ring::OnDisk,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -597,7 +612,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             replay_stops_awaited: 0,
             clip: None,
             clip_done: None,
+            app_sound_recorded: None,
             replay_kbps: 0,
+
+            on_disk: ring::OnDisk::default(),
         }
     }
 
@@ -863,6 +881,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         if let Some(why) = self.no_hdr.get() {
             holding.push(Notice::NoHdr { why });
         }
+        // Instant replay on disk (#82).
+        if self.replay_fell_back() {
+            holding.push(Notice::InstantReplayInMemory);
+        }
         holding
     }
 
@@ -925,12 +947,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     // Instant replay (#81).
     /// What the recorder process is asked to keep for `lengths`, with the
     /// memory each may take on this PC.
-    fn replay_keep(&self, lengths: ReplayLengths, video: VideoSettings) -> ReplayKeep {
+    fn replay_keep(&mut self, lengths: ReplayLengths, video: VideoSettings) -> ReplayKeep {
         let kbps = top_kbps(&video);
+        // On disk (#82): one ring, which the shorter save is read from
+        // too.
+        let ring = self.ring_ask(kbps, lengths.seconds);
         let memory = self.pc.memory();
         let kept = |seconds: u32| {
             let cap = instant_replay::memory_cap(kbps, seconds, memory);
-            if let Some(fit) = instant_replay::shortened_to(cap, kbps, seconds) {
+            if ring.is_none()
+                && let Some(fit) = instant_replay::shortened_to(cap, kbps, seconds)
+            {
                 log::warn!(
                     "this PC's memory holds about {fit} s of instant replay, not the {seconds} s \
                      asked for"
@@ -945,8 +972,12 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         };
         ReplayKeep {
             full: kept(lengths.seconds),
-            quick: lengths.quick_seconds.map(kept),
+            quick: match ring {
+                Some(_) => None,
+                None => lengths.quick_seconds.map(kept),
+            },
             video,
+            ring,
         }
     }
 
@@ -1024,6 +1055,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     fn replay_lost_its_process(&mut self) {
         self.replay_ended(Duration::ZERO);
         self.replay_stops_awaited = 0;
+        // On disk (#82): what the ring holds may still become a clip.
+        self.ring_lost_its_process();
         if self.clip.take().is_some() {
             self.clip_done = Some(Err(
                 "The recorder process ended while the clip was saved.".into()
@@ -1452,6 +1485,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     )));
                 }
             }
+            // Look back (#89).
+            Notice::Event(Event::AppSound { recorded }) => {
+                self.app_sound_recorded = Some(recorded);
+            }
+            // Instant replay on disk (#82).
+            Notice::Event(Event::ReplaySealed) => self.hear_ring_sealed(),
+            Notice::Event(Event::ReplayRingFailed { reason }) => self.hear_ring_failed(reason),
         }
     }
 
@@ -1864,6 +1904,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
                     self.replay_stops_awaited += 1;
                 }
                 self.replay_ended(Duration::ZERO);
+                // On disk (#82).
+                self.forget_ring();
             }
         }
         self.keep_replay_going();
@@ -1894,13 +1936,18 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         if self.clip.is_some() {
             return Err("Still saving the previous clip.".into());
         }
-        let save = Command::SaveReplay {
-            file: file.to_path_buf(),
-            quick,
-        };
-        self.link
-            .send(&save)
-            .map_err(|_| "The recorder process is not running.".to_string())?;
+        // On disk (#82): the app reads the clip out of the ring itself.
+        if self.in_a_ring() {
+            self.save_from_ring(file, quick)?;
+        } else {
+            let save = Command::SaveReplay {
+                file: file.to_path_buf(),
+                quick,
+            };
+            self.link
+                .send(&save)
+                .map_err(|_| "The recorder process is not running.".to_string())?;
+        }
         self.clip_done = None;
         self.clip = Some(Clip {
             file: file.to_path_buf(),
@@ -1917,6 +1964,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         {
             self.hear(notice);
         }
+        // On disk (#82).
+        self.look_at_the_reading();
         if let Some(clip) = self
             .clip
             .take_if(|clip| clip.asked.elapsed() >= CLIP_WITHIN)
@@ -1929,6 +1978,23 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
             )));
         }
         self.clip_done.take()
+    }
+
+    // Instant replay on disk (#82).
+    fn leftover_replays(&mut self) -> Vec<crate::recorder::LeftoverReplay> {
+        self.leftover_rings()
+    }
+
+    fn recover_replay(&mut self, leftover: &crate::recorder::LeftoverReplay, file: &Path) {
+        self.recover_ring(leftover, file);
+    }
+
+    fn discard_replay(&mut self, leftover: &crate::recorder::LeftoverReplay) {
+        crate::replay_disk::remove_ring(&leftover.ring);
+    }
+
+    fn recovered_replay(&mut self) -> Option<Result<PathBuf, String>> {
+        self.recovered_ring()
     }
 
     fn set_paused(&mut self, paused: bool) -> bool {
@@ -1963,6 +2029,35 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         std::mem::take(&mut self.shots)
     }
 
+    // Look back (#89).
+    /// OBS writes a recording in pieces, so its file can be read while it
+    /// grows.
+    fn recording_file(&self) -> Option<PathBuf> {
+        match &self.recording {
+            Recording::Running { file, .. } => Some(file.clone()),
+            _ => None,
+        }
+    }
+
+    /// Asks the recorder process and waits a moment for its answer. With
+    /// no answer the app's sounds are taken as recorded: a silent look
+    /// back is better than one heard in the recording.
+    fn hears_the_app(&mut self) -> bool {
+        self.app_sound_recorded = None;
+        if self.link.send(&Command::AppSound).is_err() {
+            return true;
+        }
+        let asked = Instant::now();
+        while self.app_sound_recorded.is_none() {
+            let left = APP_SOUND_WITHIN.saturating_sub(asked.elapsed());
+            match self.link.next(left) {
+                Some(notice) => self.hear(notice),
+                None => break,
+            }
+        }
+        self.app_sound_recorded.take().unwrap_or(true)
+    }
+
     fn setup_checks(&self) -> &'static [RecorderCheck] {
         &[RecorderCheck::BuiltIn]
     }
@@ -1981,6 +2076,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
             self.tell_the_apps();
         }
         self.choose_quality(settings.quality);
+        // Instant replay on disk (#82).
+        self.choose_kept_in(settings.instant_replay.kept_in);
     }
 
     fn follow(&mut self, game: &GameIdentity) {
@@ -2177,6 +2274,16 @@ mod tests {
         /// progress while it keeps one.
         replay_frames: Option<u64>,
         on_save: OnSave,
+        /// Look back (#89): what it says of the app's own sounds. `None`
+        /// is no answer.
+        app_sound: Option<bool>,
+
+        // Instant replay on disk (#82).
+        /// Why it cannot keep a ring file, if it cannot.
+        ring_fails: Option<&'static str>,
+        /// The ring file it keeps.
+        ring: Option<PathBuf>,
+        answers_seal: bool,
     }
 
     /// What the fake recorder process does when told to save a clip.
@@ -2302,7 +2409,29 @@ mod tests {
                     }
                 }
                 Command::Replay { .. } if !wire.answers_replay => None,
+                // On disk (#82): a real ring of twenty made-up seconds,
+                // as the recorder process makes one.
+                Command::Replay { keep: Some(keep) } if keep.ring.is_some() => {
+                    let ask = keep.ring.as_ref().unwrap();
+                    match wire.ring_fails {
+                        Some(reason) => Some(Event::ReplayRingFailed {
+                            reason: reason.into(),
+                        }),
+                        None => {
+                            write_ring(&ask.file, keep.full.seconds);
+                            wire.ring = Some(ask.file.clone());
+                            wire.keeping = Some(keep.clone());
+                            Some(Event::ReplayStarted)
+                        }
+                    }
+                }
+                Command::SealReplay if !wire.answers_seal => None,
+                Command::SealReplay => Some(Event::ReplaySealed),
                 Command::Replay { keep } => {
+                    // The process removes a ring it is told to stop.
+                    if let Some(ring) = wire.ring.take() {
+                        crate::replay_disk::remove_ring(&ring);
+                    }
                     wire.keeping = keep.clone();
                     Some(match keep {
                         Some(_) => Event::ReplayStarted,
@@ -2355,6 +2484,7 @@ mod tests {
                     false => Event::Paused { paused: *paused },
                 }),
                 Command::Sound { .. } => None,
+                Command::AppSound => wire.app_sound.map(|recorded| Event::AppSound { recorded }),
                 Command::Screenshot { file } => wire.on_screenshot.map(|taken| match taken {
                     Ok(silent) => {
                         fs::write(file, b"a picture").unwrap();
@@ -2471,6 +2601,8 @@ mod tests {
         disk: Rc<RefCell<Disk>>,
         folder: tempfile::TempDir,
         now: Duration,
+        /// Where rings go, outside the recordings folder (#82).
+        ring_folder: tempfile::TempDir,
     }
 
     impl Fixture {
@@ -2508,6 +2640,10 @@ mod tests {
                 answers_replay: true,
                 replay_frames: Some(0),
                 on_save: OnSave::Saves,
+                app_sound: Some(false),
+                ring_fails: None,
+                ring: None,
+                answers_seal: true,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
@@ -2536,6 +2672,7 @@ mod tests {
                 wire,
                 disk,
                 folder,
+                ring_folder: tempfile::tempdir().unwrap(),
                 now: Duration::ZERO,
             }
         }
@@ -4904,5 +5041,469 @@ mod tests {
 
         assert_eq!(f.replay_commands(), []);
         assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+    }
+
+    // Look back (#89).
+
+    #[test]
+    fn the_file_of_a_recording_in_progress_is_known_while_it_runs() {
+        let mut f = Fixture::new();
+        f.run(1);
+        assert_eq!(f.recorder.recording_file(), None);
+
+        f.record();
+
+        let file = f.recorder.recording_file().expect("a recording runs");
+        assert_eq!(f.files(), std::slice::from_ref(&file));
+        assert!(mp4::facts(&file).unwrap().fragmented, "written in pieces");
+
+        f.recorder.stop();
+        assert_eq!(f.recorder.recording_file(), None);
+    }
+
+    #[test]
+    fn whether_the_app_is_heard_in_the_recording_is_the_recorder_process_s_answer() {
+        let mut f = Fixture::new();
+        f.record();
+
+        assert!(!f.recorder.hears_the_app());
+        f.wire.borrow_mut().app_sound = Some(true);
+        assert!(f.recorder.hears_the_app());
+
+        assert_eq!(f.sent(&Command::AppSound), 2);
+        // Asking changed nothing about the recording.
+        assert_eq!(f.recorder.start_state(f.now), StartState::Started);
+        assert_eq!(f.sent(&Command::Stop), 0);
+    }
+
+    #[test]
+    fn a_recorder_process_that_does_not_answer_is_taken_to_hear_the_app() {
+        let mut f = Fixture::new();
+        f.record();
+        f.wire.borrow_mut().app_sound = None;
+
+        assert!(f.recorder.hears_the_app());
+    }
+
+    // Instant replay on disk (#82).
+
+    use crate::replay_disk::testing::FakeRingPc;
+    use crate::replay_disk::{KeptIn, rings_in};
+    use crate::replay_ring::testing::{FakeGuard, ListingMaker};
+    use crate::replay_ring::{self, key_file};
+
+    /// Writes a ring as the recorder process does: twenty made-up seconds
+    /// behind the fake guard, sealed at the fixture's time of day.
+    fn write_ring(file: &Path, seconds: u32) {
+        let key = replay_ring::Key::fresh_for(file, &FakeGuard::default()).unwrap();
+        let plan = replay_ring::Plan {
+            block: 4096,
+            slots: 256,
+            seconds,
+        };
+        let streams = replay_ring::testing::streams();
+        let mut writer =
+            replay_ring::Writer::create(file, &key, plan, &streams, 1_000_600).unwrap();
+        for packet in replay_ring::testing::packets(0, 20, 100) {
+            let now = 1_000_600_000 + (packet.dts / 1000) as u64;
+            writer.push(&packet, now).unwrap();
+        }
+        writer.seal(1_000_620_000).unwrap();
+    }
+
+    impl Fixture {
+        /// A recorder that may keep instant replay on disk, in `rings`
+        /// inside the fixture's folder, with the setting saying so.
+        fn on_disk() -> Self {
+            let mut f = Self::new();
+            f.allow_disk(ListingMaker::default());
+            f.keep_in(KeptIn::Disk);
+            f
+        }
+
+        fn rings(&self) -> PathBuf {
+            self.ring_folder.path().join("rings")
+        }
+
+        fn allow_disk(&mut self, maker: ListingMaker) {
+            self.recorder.keep_replay_on_disk(ReplayDisk {
+                pc: Box::new(FakeRingPc {
+                    folder: Some(self.rings()),
+                }),
+                guard: std::sync::Arc::new(FakeGuard::default()),
+                maker: std::sync::Arc::new(maker),
+            });
+        }
+
+        fn keep_in(&mut self, kept_in: KeptIn) {
+            let mut settings = Settings::default();
+            settings.instant_replay.kept_in = kept_in;
+            self.recorder.apply_settings(&settings);
+        }
+
+        /// Instant replay is kept, in a ring when the fixture allows.
+        fn keep(&mut self) {
+            self.run(1);
+            self.recorder.keep_replay(Some(FIVE_MINUTES), self.now);
+            self.run_replay(3);
+        }
+
+        /// Waits for the clip being written, as the engine's steps do.
+        fn clip_done(&mut self) -> Result<PathBuf, String> {
+            for _ in 0..500 {
+                if let Some(done) = self.recorder.saved_replay() {
+                    return done;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the clip was never settled");
+        }
+
+        fn recovered(&mut self) -> Result<PathBuf, String> {
+            for _ in 0..500 {
+                if let Some(done) = self.recorder.recovered_replay() {
+                    return done;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the recovery was never settled");
+        }
+
+        fn in_memory_notice(&self) -> bool {
+            self.recorder
+                .notices()
+                .contains(&notices::Notice::InstantReplayInMemory)
+        }
+    }
+
+    #[test]
+    fn instant_replay_on_disk_is_asked_for_with_a_ring_file_of_its_size() {
+        let mut f = Fixture::on_disk();
+
+        f.keep();
+
+        let asked = f.replay_commands();
+        let [Some(keep)] = asked.as_slice() else {
+            panic!("asked {asked:?}");
+        };
+        let ring = keep.ring.as_ref().expect("a ring is asked for");
+        // 920.6 million bytes at the worst (see the test of memory), a
+        // quarter more, and 64 MiB: 1 161.4 MiB.
+        assert_eq!(ring.megabytes, 1162);
+        assert_eq!(ring.file.parent(), Some(f.rings().as_path()));
+        assert_eq!(ring.file.extension().unwrap(), "ring");
+        // The shorter save is read from the same ring.
+        assert_eq!(keep.quick, None);
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        assert!(!f.in_memory_notice());
+    }
+
+    #[test]
+    fn with_the_setting_on_memory_no_ring_is_asked_for() {
+        let mut f = Fixture::on_disk();
+        f.keep_in(KeptIn::Memory);
+
+        f.keep();
+
+        let asked = f.replay_commands();
+        assert!(matches!(asked.as_slice(), [Some(keep)] if keep.ring.is_none()));
+        assert!(!f.in_memory_notice());
+        assert!(!f.rings().exists());
+    }
+
+    #[test]
+    fn without_a_place_for_the_ring_instant_replay_is_kept_in_memory_with_a_notice() {
+        let mut f = Fixture::new();
+        f.recorder.keep_replay_on_disk(ReplayDisk {
+            pc: Box::new(FakeRingPc { folder: None }),
+            guard: std::sync::Arc::new(FakeGuard::default()),
+            maker: std::sync::Arc::new(ListingMaker::default()),
+        });
+        f.keep_in(KeptIn::Disk);
+
+        f.keep();
+
+        let asked = f.replay_commands();
+        assert!(matches!(asked.as_slice(), [Some(keep)] if keep.ring.is_none()));
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        assert!(f.in_memory_notice());
+    }
+
+    #[test]
+    fn a_ring_the_process_cannot_make_falls_back_to_memory_for_the_run() {
+        let mut f = Fixture::on_disk();
+        f.wire.borrow_mut().ring_fails = Some("the ring file could not be made: the disk is full");
+
+        f.keep();
+
+        // Asked with a ring, then at once without.
+        let asked = f.replay_commands();
+        let [Some(first), Some(second)] = asked.as_slice() else {
+            panic!("asked {asked:?}");
+        };
+        assert!(first.ring.is_some() && second.ring.is_none());
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        assert!(f.in_memory_notice());
+        assert_eq!(rings_in(&[f.rings()]), [] as [PathBuf; 0]);
+
+        // And it stays in memory when asked afresh in this run.
+        f.recorder.keep_replay(None, f.now);
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run_replay(2);
+        assert!(
+            f.replay_commands()
+                .last()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ring
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_ring_that_fails_while_kept_falls_back_to_memory_with_a_notice() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        assert!(!f.in_memory_notice());
+
+        // The process drops the ring and says so.
+        let ring = f.wire.borrow_mut().ring.take().unwrap();
+        crate::replay_disk::remove_ring(&ring);
+        f.wire
+            .borrow_mut()
+            .notices
+            .push_back(Notice::Event(Event::ReplayRingFailed {
+                reason: "writing the ring file fell 512 MB behind".into(),
+            }));
+        f.run_replay(3);
+
+        let asked = f.replay_commands();
+        assert!(asked.last().unwrap().as_ref().unwrap().ring.is_none());
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        assert!(f.in_memory_notice());
+    }
+
+    #[test]
+    fn choosing_disk_again_tries_the_ring_again() {
+        let mut f = Fixture::on_disk();
+        f.wire.borrow_mut().ring_fails = Some("the disk is full");
+        f.keep();
+        assert!(f.in_memory_notice());
+        f.wire.borrow_mut().ring_fails = None;
+
+        f.keep_in(KeptIn::Memory);
+        f.keep_in(KeptIn::Disk);
+        f.run_replay(3);
+
+        assert!(
+            f.replay_commands()
+                .last()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ring
+                .is_some()
+        );
+        assert!(!f.in_memory_notice());
+    }
+
+    #[test]
+    fn a_clip_is_read_out_of_the_ring_by_the_app() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        let clip = f.clip();
+
+        assert_eq!(f.recorder.save_replay(&clip, false), Ok(()));
+
+        assert_eq!(f.sent(&Command::SealReplay), 1);
+        assert_eq!(f.clip_done(), Ok(clip.clone()));
+        // Both streams and the twenty seconds the ring holds, from the
+        // first key picture: 200 pictures and their sound.
+        let listing = fs::read_to_string(&clip).unwrap();
+        let lines: Vec<&str> = listing.lines().collect();
+        assert_eq!(lines[..3], ["stream h264", "stream aac", "0 0 100 key"]);
+        assert_eq!(lines.len(), 2 + 400);
+        // Told once, and the next save is free to start.
+        assert_eq!(f.recorder.saved_replay(), None);
+    }
+
+    #[test]
+    fn a_clip_that_cannot_be_written_from_the_ring_says_why_and_leaves_no_file() {
+        let mut f = Fixture::new();
+        f.allow_disk(ListingMaker { fails: true });
+        f.keep_in(KeptIn::Disk);
+        f.keep();
+
+        f.recorder.save_replay(&f.clip(), false).unwrap();
+
+        assert_eq!(
+            f.clip_done(),
+            Err("The clip could not be written: the maker failed.".into())
+        );
+        assert!(!f.clip().exists());
+    }
+
+    #[test]
+    fn the_ring_is_removed_when_instant_replay_stops_and_when_the_app_ends() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        let ring = f.wire.borrow().ring.clone().unwrap();
+        assert!(ring.exists());
+
+        f.recorder.keep_replay(None, f.now);
+
+        assert!(!ring.exists() && !key_file(&ring).exists());
+
+        // Kept again, and the app ends in good order.
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run_replay(3);
+        let ring = f.wire.borrow().ring.clone().unwrap();
+        assert!(ring.exists());
+        let folder = f.rings();
+        drop(f.recorder);
+        assert_eq!(rings_in(&[folder]), [] as [PathBuf; 0]);
+    }
+
+    #[test]
+    fn a_ring_left_by_an_earlier_run_is_told_once_and_becomes_a_video() {
+        let mut f = Fixture::on_disk();
+        fs::create_dir_all(f.rings()).unwrap();
+        let ring = f.rings().join("replay-1-0.ring");
+        write_ring(&ring, 300);
+
+        let leftovers = f.recorder.leftover_replays();
+
+        assert_eq!(
+            leftovers,
+            [crate::recorder::LeftoverReplay {
+                ring: ring.clone(),
+                stopped_at: 1_000_620,
+                seconds: 300,
+            }]
+        );
+        assert_eq!(f.recorder.leftover_replays(), []);
+
+        let file = f.folder.path().join(".clip-recovered.mp4");
+        f.recorder.recover_replay(&leftovers[0], &file);
+
+        assert_eq!(f.recovered(), Ok(file.clone()));
+        assert_eq!(fs::read_to_string(&file).unwrap().lines().count(), 2 + 400);
+        // The ring is gone once it was read.
+        assert!(!ring.exists() && !key_file(&ring).exists());
+    }
+
+    #[test]
+    fn a_leftover_ring_that_cannot_be_read_is_removed_without_a_word() {
+        let mut f = Fixture::on_disk();
+        fs::create_dir_all(f.rings()).unwrap();
+        // One without its key, one that is no ring, and a key alone.
+        let keyless = f.rings().join("replay-1-0.ring");
+        write_ring(&keyless, 300);
+        fs::remove_file(key_file(&keyless)).unwrap();
+        let no_ring = f.rings().join("replay-2-0.ring");
+        fs::write(&no_ring, b"not a ring").unwrap();
+        fs::write(f.rings().join("replay-3-0.key"), b"key").unwrap();
+
+        assert_eq!(f.recorder.leftover_replays(), []);
+
+        assert_eq!(fs::read_dir(f.rings()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_ring_whose_process_died_is_a_leftover_and_the_ring_in_use_is_not() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        let ring = f.wire.borrow().ring.clone().unwrap();
+        // The ring in use is nobody's leftover.
+        assert_eq!(f.recorder.leftover_replays(), []);
+
+        f.wire.borrow_mut().ring = None;
+        f.process_dies();
+        f.run(1);
+
+        let leftovers = f.recorder.leftover_replays();
+        assert_eq!(leftovers.len(), 1);
+        assert_eq!(leftovers[0].ring, ring);
+
+        f.recorder.discard_replay(&leftovers[0]);
+        assert!(!ring.exists() && !key_file(&ring).exists());
+    }
+
+    #[test]
+    fn a_recorder_that_may_not_keep_on_disk_never_asks_for_a_ring() {
+        // Today's fixtures: the setting says disk, and nothing lets it.
+        let mut f = Fixture::new();
+        f.keep_in(KeptIn::Disk);
+
+        f.keep();
+
+        assert!(
+            f.replay_commands()
+                .iter()
+                .flatten()
+                .all(|keep| keep.ring.is_none())
+        );
+        assert!(!f.in_memory_notice());
+        assert_eq!(f.recorder.leftover_replays(), []);
+    }
+
+    // Look back (#89) beside instant replay on disk (#82): what the
+    // look-back window shows is fetched as a clip is, in either mode.
+
+    #[test]
+    fn what_look_back_fetches_from_memory_is_written_by_the_recorder_process() {
+        let mut f = Fixture::new();
+        f.keep_in(KeptIn::Memory);
+        f.keep();
+        let file = f.folder.path().join("look-back-1-1.mp4");
+
+        assert_eq!(f.recorder.save_replay(&file, false), Ok(()));
+
+        let save = Command::SaveReplay {
+            file: file.clone(),
+            quick: false,
+        };
+        assert_eq!(f.sent(&save), 1);
+        assert_eq!(f.sent(&Command::SealReplay), 0);
+        assert_eq!(f.clip_done(), Ok(file));
+    }
+
+    #[test]
+    fn what_look_back_fetches_from_disk_is_read_out_of_the_ring_which_goes_on() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        let rings = rings_in(&[f.rings()]);
+        assert_eq!(rings.len(), 1);
+        let file = f.folder.path().join("look-back-1-1.mp4");
+
+        assert_eq!(f.recorder.save_replay(&file, false), Ok(()));
+
+        assert_eq!(f.sent(&Command::SealReplay), 1);
+        assert_eq!(f.clip_done(), Ok(file.clone()));
+        assert!(fs::metadata(&file).unwrap().len() > 0);
+        // The recorder process was never asked to write the file itself,
+        // and the ring is kept on: looking back is no save.
+        let saves = f
+            .wire
+            .borrow()
+            .sent
+            .iter()
+            .any(|sent| matches!(sent, Command::SaveReplay { .. }));
+        assert!(!saves);
+        assert_eq!(rings_in(&[f.rings()]), rings);
+        assert!(!f.in_memory_notice());
     }
 }

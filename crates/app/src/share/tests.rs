@@ -300,12 +300,7 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     // Send to phone (#51).
     assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
-    let unbuilt = [
-        "TikTok",
-        "Instagram",
-        "YouTube",
-        "Everywhere",
-    ];
+    let unbuilt = ["Everywhere"];
     // The temporary link is built (#58).
     assert!(is_shown(crate::share::link::TILE, cx));
     for tile in unbuilt {
@@ -314,7 +309,13 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     }
     // X is built (#53). Until a tile is chosen the main button says so.
     assert!(is_shown(site::site_id("x"), cx));
+    // So is TikTok (#54).
+    assert!(is_shown(site::site_id("tiktok"), cx));
+    // And Instagram (#55).
+    assert!(is_shown(site::site_id("instagram"), cx));
     assert_eq!(label(site::POST, cx), site::CHOOSE_WHERE);
+    // So is YouTube (#56).
+    assert!(is_shown(site::site_id("youtube"), cx));
 }
 
 #[gpui_kit::test]

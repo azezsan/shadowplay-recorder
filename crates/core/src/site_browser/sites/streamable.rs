@@ -73,8 +73,7 @@ fn uploaded() -> [Step; 2] {
 /// After a hand-over the user gives the video to the page themselves. The
 /// link still counts only once the page shows it with the upload done.
 fn confirm() -> Vec<Step> {
-    let mut steps =
-        vec![Step::wait_for("upload started", Target::css(LINK)).within(Wait::User)];
+    let mut steps = vec![Step::wait_for("upload started", Target::css(LINK)).within(Wait::User)];
     steps.extend(uploaded());
     steps
 }

@@ -186,6 +186,17 @@ impl<C: Cdp> Page for CdpPage<C> {
         }
         Ok(())
     }
+
+    fn leave_field(&mut self) -> Result<(), PageError> {
+        // The browser itself sends the field its blur, as it does when a
+        // user clicks elsewhere; there is no place on a site's page that
+        // is safe to click for it.
+        self.evaluate(
+            "leave field",
+            "(() => { if (document.activeElement) document.activeElement.blur(); })()".into(),
+        )
+        .map(drop)
+    }
 }
 
 /// The Control key, in the protocol's modifier bits.
@@ -301,6 +312,22 @@ mod tests {
             .collect();
         assert_eq!(typed, "gg");
         assert_eq!(recorder.calls[0].1["commands"], json!(["selectAll"]));
+    }
+
+    #[test]
+    fn leaving_a_field_takes_the_keyboard_from_it_without_a_key_or_a_click() {
+        let mut recorder = Recorder::default();
+        CdpPage::new(&mut recorder).leave_field().unwrap();
+
+        assert_eq!(recorder.calls.len(), 1);
+        let (method, params) = &recorder.calls[0];
+        assert_eq!(method, "Runtime.evaluate");
+        assert!(
+            params["expression"]
+                .as_str()
+                .unwrap()
+                .contains("document.activeElement.blur()")
+        );
     }
 
     #[test]

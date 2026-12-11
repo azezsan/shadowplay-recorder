@@ -493,6 +493,31 @@ impl crate::controller::Pads for Controllers {
     }
 }
 
+// Look back (#89).
+
+/// A window on the screen, as Windows names it (its `HWND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenWindow(pub isize);
+
+/// Whether the app in front fills the screen in exclusive full screen,
+/// where no other window can show over it. Windows says so itself
+/// (`SHQueryUserNotificationState`). Never off Windows.
+pub fn exclusive_full_screen() -> bool {
+    imp::exclusive_full_screen()
+}
+
+/// The window that has the keyboard now. `None` when none has, and off
+/// Windows.
+pub fn window_in_front() -> Option<ScreenWindow> {
+    imp::window_in_front()
+}
+
+/// Hands the keyboard and mouse to `window` and brings it to the front.
+/// Returns whether it is in front afterwards.
+pub fn bring_to_front(window: ScreenWindow) -> bool {
+    imp::bring_to_front(window)
+}
+
 // Sharing: a file dragged into another app (#50).
 
 /// Starts the system's drag of `file`, with the mouse button that is
@@ -529,4 +554,79 @@ pub fn copy_picture(
         let _ = (file, width, height, bgra, png);
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+// Export options (#63).
+
+#[cfg(windows)]
+mod windows_priority;
+
+/// Work that gives way to everything else on the PC, a game above all: it
+/// runs below normal priority from [`BelowNormal::begin`] until this is
+/// dropped. Begin and drop it on the thread that does the work.
+///
+/// Windows starts every new thread at normal priority, so after the work
+/// has started threads of its own (FFmpeg's decoders and encoders do),
+/// call [`BelowNormal::lower_new_threads`]. Off Windows nothing changes.
+pub struct BelowNormal {
+    #[cfg(windows)]
+    lowered: windows_priority::Lowered,
+}
+
+impl BelowNormal {
+    pub fn begin() -> Self {
+        Self {
+            #[cfg(windows)]
+            lowered: windows_priority::Lowered::begin(),
+        }
+    }
+
+    /// Lowers every thread of the app that started since the work began,
+    /// or since this was last called. Call it right after the work opened
+    /// what starts threads: a thread another part of the app started in
+    /// the same moment is lowered with them.
+    pub fn lower_new_threads(&mut self) {
+        #[cfg(windows)]
+        self.lowered.lower_new_threads();
+    }
+}
+
+/// Whether the calling thread runs below normal priority. Always `false`
+/// off Windows.
+pub fn is_below_normal() -> bool {
+    #[cfg(windows)]
+    return windows_priority::is_below_normal();
+    #[cfg(not(windows))]
+    false
+}
+
+// Instant replay on disk (#82).
+
+/// Wraps `secret` so that only the Windows account this runs as can
+/// unwrap it, on this PC (Windows's data protection). Everywhere but
+/// Windows it refuses: there is nothing that would protect it.
+pub fn protect_for_account(secret: &[u8]) -> io::Result<Vec<u8>> {
+    imp::protect_for_account(secret)
+}
+
+/// What [`protect_for_account`] wrapped, for the account that wrapped it.
+pub fn unprotect_for_account(wrapped: &[u8]) -> io::Result<Vec<u8>> {
+    imp::unprotect_for_account(wrapped)
+}
+
+/// Whether the disk whose root is `root` (`C:\\`) is an SSD. `None` when
+/// the disk does not say.
+pub fn is_ssd(root: &Path) -> Option<bool> {
+    imp::is_ssd(root)
+}
+
+/// Marks `folder` hidden, so that Explorer does not show it.
+pub fn hide(folder: &Path) -> io::Result<()> {
+    imp::hide(folder)
+}
+
+/// Lowers the priority of the thread this is called on, for work that
+/// must not take time from a game.
+pub fn lower_thread_priority() {
+    imp::lower_thread_priority();
 }
