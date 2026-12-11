@@ -26,7 +26,7 @@ pub const CAPTION: &str = "share-caption";
 /// The main button: "Choose where to share", then "Post to X".
 pub const POST: &str = "share-post-button";
 pub const CHOOSE_WHERE: &str = "Choose where to share";
-/// What the user does on the chosen site's own page (#56).
+/// The line under the main button that says what is the user's to do.
 pub const NOTE: &str = "share-site-note";
 
 /// The tile of the site with this name.
@@ -211,10 +211,19 @@ impl ShareView {
                 .child(Input::new(caption).id(CAPTION).small())
         });
         let note = chosen.map(|listed| {
-            Label::new(sites::note(listed))
-                .id(NOTE)
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
+            let label = listed.label;
+            Label::new(if listed.posts_by_itself() {
+                format!(
+                    "The video is posted from {label}'s own page. There is nothing for you to \
+                     press."
+                )
+            } else {
+                // What is the user's to do there is the site's own (#56).
+                sites::note(listed)
+            })
+            .id(NOTE)
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
         });
         let label = match chosen {
             Some(listed) => format!("Post to {}", listed.label),

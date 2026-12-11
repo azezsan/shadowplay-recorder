@@ -12,15 +12,15 @@ Read on 2026-12-11 from YouTube's help pages ("Upload YouTube videos", "Upload v
 
 ## What YouTube takes
 
-| Limit           | Value                     | From                                                     |
-| --------------- | ------------------------- | -------------------------------------------------------- |
-| Longest video   | 15 minutes                | YouTube's help, "Upload videos longer than 15 minutes"   |
-| Largest file    | 256 GB                    | The same page                                            |
-| Picture         | 2160 on the short side    | The sharing reference                                    |
-| Frames a second | 60                        | The sharing reference                                    |
-| Format          | MP4, H.264 with AAC       | The sharing reference's recipe                           |
+| Limit           | Value                      | From                                                     |
+| --------------- | -------------------------- | -------------------------------------------------------- |
+| Longest video   | 15 minutes                 | YouTube's help, "Upload videos longer than 15 minutes"   |
+| Largest file    | 256 GB                     | The same page                                            |
+| Picture         | 2160 on the short side     | The sharing reference                                    |
+| Frames a second | 60                         | The sharing reference                                    |
+| Format          | MP4, H.264 with AAC        | The sharing reference's recipe                           |
 | Title           | 100 characters, no `<` `>` | The sharing reference; Studio counts and refuses as said |
-| Screenshots     | Not taken                 | The sharing reference                                    |
+| Screenshots     | Not taken                  | The sharing reference                                    |
 
 - Fifteen minutes is the limit of an account that has not been verified by phone. A verified account may upload 12 hours; the app does not ask which kind it is, so every post is cut to 15 minutes.
 - No copy is ever near 256 GB. The number is there because a site's limits name a largest file.
@@ -35,14 +35,14 @@ The description, the audience ("made for kids" or not) and the visibility are th
 
 ## The page flow
 
-| Step                 | What the app does                                                                            | What it relies on                                                                 |
-| -------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| open the upload page | Goes to `https://www.youtube.com/upload`                                                     | YouTube sends it on to `studio.youtube.com/channel/<id>/videos/upload`, with the upload dialog open |
-| upload page          | Waits up to 60 seconds for `ytcp-uploads-file-picker`                                        | The part of the upload dialog with "Select files"                                 |
-| attach the video     | Attaches the file to `ytcp-uploads-file-picker input[type="file"]` (or `input[name="Filedata"]`) | The dialog's own file input, hidden behind its button                             |
-| details              | Waits up to 60 seconds for `#title-textarea #textbox`                                        | The title's box in the details, which show once a file is chosen                  |
-| title                | Clicks that box, selects what is in it and types the title key by key                        | YouTube fills the box with the file's name; text set by script is ignored         |
-| press Publish        | Shows the window and waits up to 30 minutes for `ytcp-video-share-dialog a#share-url`        | The dialog Studio shows once the video is published; its link is the video's      |
+| Step                 | What the app does                                                                                | What it relies on                                                                                   |
+| -------------------- | ------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| open the upload page | Goes to `https://www.youtube.com/upload`                                                         | YouTube sends it on to `studio.youtube.com/channel/<id>/videos/upload`, with the upload dialog open |
+| upload page          | Waits up to 60 seconds for `ytcp-uploads-file-picker`                                            | The part of the upload dialog with "Select files"                                                   |
+| attach the video     | Attaches the file to `ytcp-uploads-file-picker input[type="file"]` (or `input[name="Filedata"]`) | The dialog's own file input, hidden behind its button                                               |
+| details              | Waits up to 60 seconds for `#title-textarea #textbox`                                            | The title's box in the details, which show once a file is chosen                                    |
+| title                | Clicks that box, selects what is in it and types the title key by key                            | YouTube fills the box with the file's name; text set by script is ignored                           |
+| press Publish        | Shows the window and waits up to 30 minutes for `ytcp-video-share-dialog a#share-url`            | The dialog Studio shows once the video is published; its link is the video's                        |
 
 - **Studio's host is the site's.** The site's host is `youtube.com`, so `studio.youtube.com` counts as the site and the file may be attached there (`Site::allows_attach`).
 - **The user finishes.** No step clicks anything but the title's box. The window comes up as soon as the title is written, while the video still uploads, and the user sets the audience and the visibility and presses Publish. The status line says so.

@@ -1044,6 +1044,9 @@ fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) 
     assert_eq!(text(accounts::state_id("x"), cx), "Not connected");
 }
 
+// TikTok (#54).
+mod tiktok;
+
 // #56: YouTube, with a page of its own.
 mod youtube;
 
