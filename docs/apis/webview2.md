@@ -73,6 +73,7 @@ Methods the driver uses (`cdp.rs`):
 - **Language:** wry sets the environment's language to the user's, so the override above is what makes labels English. It changes the `Accept-Language` header and `navigator.language`. It lasts for the page's DevTools session, so a page opened without the driver (a sign-in from the accounts page) is in the user's language.
 - **Select-all** is sent as Ctrl+A with the `selectAll` editing command attached. Windows acts on the key, macOS on the command; the end-to-end test only proves the macOS half until CI runs it on Windows.
 - **Text set by script is ignored** by the sites' editors, so nothing is ever typed with `Runtime.evaluate`.
+- **Leaving a field** is `Runtime.evaluate` of `document.activeElement.blur()` (`Page::leave_field`): the browser sends the blur itself. Instagram is the first to need it (`docs/apis/instagram.md`).
 
 ### Closing, signing in and signing out
 

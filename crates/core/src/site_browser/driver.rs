@@ -201,6 +201,10 @@ fn attempt(
             }
             None => Attempt::NotYet,
         },
+        Action::LeaveField => {
+            page.leave_field()?;
+            Attempt::Done(None)
+        }
         Action::WaitForSuccess(signs) => {
             for sign in signs {
                 match sign {
@@ -478,6 +482,11 @@ mod tests {
             self.world.note(format!("type {text}"));
             Ok(())
         }
+
+        fn leave_field(&mut self) -> Result<(), PageError> {
+            self.world.note("leave field".into());
+            Ok(())
+        }
     }
 
     fn site() -> Site {
@@ -542,6 +551,33 @@ mod tests {
                 "step post",
                 "click 10,20",
                 "step posted",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_is_left_after_it_is_typed_in_and_before_the_next_click() {
+        let world = World::default();
+        let mut page = upload_page(&world);
+        let steps = [
+            Step::type_text("caption", Target::css("#caption"), "gg"),
+            Step::leave_field("save the caption"),
+            Step::click("post", Target::css("#post")),
+        ];
+
+        let (outcome, _) = run_with(&steps, &mut page, &world);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
+        assert_eq!(
+            world.events(),
+            [
+                "step caption",
+                "click 10,20",
+                "type gg",
+                "step save the caption",
+                "leave field",
+                "step post",
+                "click 10,20",
             ]
         );
     }

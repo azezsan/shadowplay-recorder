@@ -199,6 +199,10 @@ impl Page for TikTok {
         page.caption = text.to_string();
         Ok(())
     }
+
+    fn leave_field(&mut self) -> Result<(), PageError> {
+        panic!("the app left a field in TikTok's page");
+    }
 }
 
 #[gpui_kit::test]

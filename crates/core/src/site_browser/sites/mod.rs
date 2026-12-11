@@ -13,6 +13,8 @@ pub mod x;
 // TikTok (#54).
 pub mod tiktok;
 
+// Instagram (#55).
+pub mod instagram;
 // #56.
 pub mod youtube;
 
@@ -95,6 +97,8 @@ pub const ALL: &[&Listed] = &[
     &x::X,
     // TikTok (#54).
     &tiktok::TIKTOK,
+    // Instagram (#55).
+    &instagram::INSTAGRAM,
     // #56.
     &youtube::YOUTUBE,
 ];
@@ -176,6 +180,7 @@ mod tests {
     fn a_site_posts_by_itself_unless_a_step_is_the_users() {
         assert!(!x::X.posts_by_itself(), "the user presses Post on X");
         assert!(tiktok::TIKTOK.posts_by_itself());
+        assert!(instagram::INSTAGRAM.posts_by_itself());
     }
 
     #[test]

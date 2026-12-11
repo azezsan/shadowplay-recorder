@@ -187,6 +187,10 @@ impl Page for FakeTube {
         self.world().typed.push(text.to_string());
         Ok(())
     }
+
+    fn leave_field(&mut self) -> Result<(), PageError> {
+        panic!("the app left a field in YouTube's page");
+    }
 }
 
 /// The app of `f`, started, with YouTube as a page of the test's own.
