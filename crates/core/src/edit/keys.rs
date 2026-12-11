@@ -10,6 +10,7 @@ use super::Area;
 use super::blur::Edge as BlurEdge;
 use super::colours::Colours;
 // Transitions (#71).
+use super::sound::Level as SoundLevel;
 use super::transition::Kind;
 use super::vertical::Vertical as VerticalForm;
 
@@ -104,6 +105,18 @@ pub enum Request {
     /// Give every cut what that cut has.
     TransitionOnAllCuts,
 
+    // ---- Sound (#70) ----
+    /// Open the sound sheet, or close it when it is open.
+    SoundSheet,
+    /// Set the level of the recorded sound track at this place, for the
+    /// chosen parts or, with none chosen, for the video.
+    SetLevel(usize, SoundLevel),
+    /// Give the chosen parts the video's levels again.
+    LevelsAsVideo,
+    /// Fade the whole edit in and out over these many seconds.
+    Fades(f64, f64),
+    /// Remove the added sound at this place among the added sounds.
+    RemoveSound(usize),
     // ---- Text (#65) ----
     /// Add a text at the playhead.
     Text,

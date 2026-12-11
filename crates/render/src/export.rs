@@ -22,9 +22,12 @@
 //! The work runs below normal priority, so that a game stays smooth
 //! (`recorder_core::platform::BelowNormal`).
 //!
-//! What a later ticket adds here: sound that an edit changes (levels,
-//! added sounds) is mixed where `Encoding::run` passes the source's
-//! tracks through.
+//! The sound is the edit's as the media crate mixes it
+//! (`recorder_media::EditSound`, #70): levels, fades, added sounds and
+//! joined clips, with no click at a cut. The preview plays the same mix
+//! ([`sound_plan`] is what both are given), so what is heard while editing
+//! is what the file holds. The first track written is the mix, and each
+//! track after it is the source's track of that place at its own level.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -32,14 +35,22 @@ use std::time::Duration;
 
 use recorder_core::edit::export::{self as rules, Plan};
 use recorder_core::edit::export_options::{self as options, Format, Options, Recipe, Work};
-use recorder_core::edit::{self, Edit};
+use recorder_core::edit::{self, Edit, sound};
 use recorder_core::platform::BelowNormal;
+use recorder_media::{AddedSound, SoundPlan, SoundStretch};
 use recorder_media::{
-    EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media, PacedSound,
+    EditSound, EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media,
     PictureCodec, SoundFormat, copy_parts, encoders,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};
+
+/// The format an export's sound is written in when its source has no
+/// sound track of its own to take it from.
+const SOUND_WITHOUT_A_SOURCE: SoundFormat = SoundFormat {
+    sample_rate: 48_000,
+    channels: 2,
+};
 
 /// How an export ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -344,9 +355,11 @@ struct Encoding {
     frame_time: Duration,
     frame_count: u64,
     frames_written: u64,
-    /// `None` for an export without sound.
-    sound: Option<PacedSound>,
-    /// How many of them the export carries, from the first.
+    /// The edit's sound, mixed (#70). `None` for an export without
+    /// sound.
+    sound: Option<EditSound>,
+    /// How many tracks the export carries: the mix, then the source's
+    /// tracks after its first.
     carried: usize,
     writer: Writer,
 }
@@ -370,13 +383,29 @@ impl Encoding {
             .filter(|time| !time.is_zero())
             .unwrap_or(Duration::from_nanos(1_000_000_000 / 30));
         let frame_count = (frames.length().as_secs_f64() / frame_time.as_secs_f64()).round();
-        let sound: Vec<EncodedSound> = media
-            .facts()
-            .sound_tracks
+        // Every track is written in the format of the source's first, the
+        // one the mix is made in. A source without sound that has sounds
+        // added gets the mix.
+        let plan = sound_plan(job.edit)?;
+        let source_tracks = &media.facts().sound_tracks;
+        let format = source_tracks
+            .first()
+            .map_or(SOUND_WITHOUT_A_SOURCE, |track| {
+                EncodedSound::of(track).format
+            });
+        let mut sound: Vec<EncodedSound> = source_tracks
             .iter()
-            .map(EncodedSound::of)
+            .map(|track| EncodedSound {
+                format,
+                ..EncodedSound::of(track)
+            })
             .collect();
-        let formats: Vec<SoundFormat> = sound.iter().map(|track| track.format).collect();
+        if sound.is_empty() && plan.has_sound()? {
+            sound.push(EncodedSound {
+                format,
+                title: None,
+            });
+        }
         let (carried, sound_bits) = match encode.sound {
             options::Sound::EveryTrack => (sound.len(), None),
             options::Sound::Mix(bits) => (sound.len().min(1), Some(bits)),
@@ -415,13 +444,9 @@ impl Encoding {
             frame_time,
             frame_count: (frame_count as u64).max(1),
             frames_written: 0,
-            sound: match carried > 0 {
-                true => {
-                    let reader = media.sound_reader(&formats)?;
-                    Some(PacedSound::new(reader, &formats, &crate::pieces(job.edit)))
-                }
-                false => None,
-            },
+            sound: (carried > 0)
+                .then(|| EditSound::open(plan, format, carried - 1))
+                .transpose()?,
             carried,
             writer,
         })
@@ -436,19 +461,17 @@ impl Encoding {
     ) -> Result<bool, Failure> {
         // Sound leads and the frames follow it, so that the file holds
         // the two side by side in time.
-        // The sound comes paced as the edit's parts play (#64): every
-        // track unbroken and as long as the edit, whatever the source's
-        // tracks hold.
         if let Some(mut sound) = self.sound.take() {
-            while let Some((track, heard)) = sound.next()? {
-                // A track the export does not carry is read and dropped.
-                if track >= self.carried {
-                    continue;
-                }
-                if !self.frames_until(heard.at, progress, cancel)? {
+            while let Some(block) = sound.next()? {
+                if !self.frames_until(block.at, progress, cancel)? {
                     return Ok(false);
                 }
-                self.writer.write_sound(track, &heard.samples)?;
+                self.writer.write_sound(0, &block.mix)?;
+                for (track, samples) in block.tracks.iter().enumerate() {
+                    if track + 1 < self.carried {
+                        self.writer.write_sound(track + 1, samples)?;
+                    }
+                }
             }
         }
         if !self.frames_until(self.frames.length(), progress, cancel)? {
@@ -484,4 +507,51 @@ impl Encoding {
         }
         Ok(true)
     }
+}
+
+// ---- Sound and joined clips (#70) ----
+
+/// What `edit` sounds like, for the media crate to mix: the same for the
+/// preview and the export. Reads how many sound tracks each video has.
+pub fn sound_plan(edit: &Edit) -> Result<SoundPlan, Error> {
+    let heard = edit.heard();
+    let mut counts: Vec<(PathBuf, usize)> = Vec::new();
+    let mut stretches = Vec::new();
+    for stretch in heard.stretches {
+        let count = match counts.iter().find(|(file, _)| *file == stretch.file) {
+            Some((_, count)) => *count,
+            None => {
+                let count = recorder_media::open(&stretch.file)?
+                    .facts()
+                    .sound_tracks
+                    .len();
+                counts.push((stretch.file.clone(), count));
+                count
+            }
+        };
+        let weights = sound::weights(&stretch.levels, count);
+        stretches.push(SoundStretch {
+            file: stretch.file,
+            // Each at its pace (#64).
+            pieces: stretch.runs.iter().map(crate::piece).collect(),
+            mix: weights.mix,
+            own: weights.own,
+            follows: stretch.follows,
+        });
+    }
+    Ok(SoundPlan {
+        stretches,
+        added: heard
+            .added
+            .into_iter()
+            .map(|added| AddedSound {
+                file: added.file,
+                at: edit::time(added.at),
+                from: edit::time(added.from),
+                length: edit::time(added.length),
+            })
+            .collect(),
+        fade_in: edit::time(heard.fade_in),
+        fade_out: edit::time(heard.fade_out),
+    })
 }

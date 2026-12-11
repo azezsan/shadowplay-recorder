@@ -63,6 +63,11 @@ pub fn plan(
     if edit.has_transitions() {
         return Plan::Encode;
     }
+    // Sound and joined clips (#70): a changed sound is mixed, a joined
+    // clip is another file, and a cut is faded so that it does not click.
+    if edit.changes_sound() || edit.footage().len() > 1 {
+        return Plan::Encode;
+    }
     // Vertical 9:16 (#67): a frame of another shape is drawn as well.
     if edit.vertical.is_some() {
         return Plan::Encode;
@@ -172,8 +177,7 @@ mod tests {
         let mut edit = ten_seconds();
         edit.split(2.0);
         edit.split(4.0);
-        edit.split(8.0);
-        // Keeps 2 to 4 s and 8 s to the end.
+        // Keeps 2 to 4 s.
         edit.delete(&[0, 2]);
 
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);

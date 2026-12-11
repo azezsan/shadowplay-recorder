@@ -52,9 +52,11 @@ pub use edit_frames::EditFrames;
 pub use export::{Exported, export};
 // Export options (#63).
 pub use export::{export_with, is_copyable, source_of};
+// Sound and joined clips (#70).
+pub use export::sound_plan;
 pub use renderer::Renderer;
 // Speed, reverse and hold (#64).
-pub use pieces::pieces;
+pub use pieces::{clips, piece, pieces};
 // A screenshot's edit (#72).
 pub use picture_canvas::PictureCanvas;
 

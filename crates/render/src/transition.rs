@@ -69,29 +69,40 @@ impl Transitions {
         size: Size,
     ) -> Result<Picture, Error> {
         let at = picture.starts.as_secs_f64();
-        let Some((source, shown, coming)) = edit.read(|edit| {
+        // Joined clips (#70): a still is decoded from the video its part
+        // is of.
+        let file_of = |edit: &recorder_core::edit::Edit, still: Still| {
+            edit.file_of(&edit.parts[edit.part_at(still.edit)])
+                .to_path_buf()
+        };
+        let Some((shown, coming)) = edit.read(|edit| {
             edit.has_transitions().then(|| {
-                (
-                    edit.source.clone(),
-                    edit.shown_transition(at),
-                    edit.transition_stills(at, at + AHEAD),
-                )
+                let shown = edit
+                    .shown_transition(at)
+                    .map(|shown| (file_of(edit, shown.still), shown));
+                let coming: Vec<_> = edit
+                    .transition_stills(at, at + AHEAD)
+                    .into_iter()
+                    .map(|still| (file_of(edit, still), still))
+                    .collect();
+                (shown, coming)
             })
         }) else {
             return Ok(frame);
         };
-        let key = |still: Still| Key {
-            source: source.clone(),
+        let key = |source: PathBuf, still: Still| Key {
+            source,
             at: edit::time(still.source),
             width: picture.width,
         };
-        for still in coming {
-            self.stills.want(key(still));
+        for (file, still) in coming {
+            self.stills.want(key(file, still));
         }
         let Some(shown) = shown else {
             return Ok(frame);
         };
-        let key = key(shown.still);
+        let (file, shown) = shown;
+        let key = key(file, shown.still);
         let Some(still) = self.stills.get(&key) else {
             // Said once by whoever failed to decode it. A cut that jumps
             // is better than a preview or an export that stops.
