@@ -19,6 +19,8 @@
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
 //! - `blur` is the boxes that hide what is under them, each for a while.
+//! - `vertical` is the 9:16 frame: a crop of the picture, or the picture
+//!   over a blurred copy of itself.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -37,6 +39,9 @@ pub mod blur;
 
 // Export options (#63).
 pub mod export_options;
+
+// Vertical 9:16 (#67).
+pub mod vertical;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -65,6 +70,12 @@ pub struct Edit {
     /// The boxes that hide what is under them. See `blur`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<blur::Blur>,
+
+    // ---- Vertical 9:16 (#67) ----
+    /// How the edit is made vertical. `None` leaves the picture's own
+    /// shape. Set with [`Edit::set_vertical`]; see `vertical`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<vertical::Vertical>,
 }
 
 /// One unbroken stretch of the source video.
@@ -110,6 +121,7 @@ impl Edit {
                 zoom: None,
             }],
             blurs: Vec::new(),
+            vertical: None,
         }
     }
 
