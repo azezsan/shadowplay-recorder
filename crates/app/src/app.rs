@@ -217,7 +217,7 @@ fn handle(event: AppEvent, cx: &mut App) {
 }
 
 /// The recordings folder in the saved settings.
-fn recordings_folder(cx: &App) -> Option<std::path::PathBuf> {
+pub(crate) fn recordings_folder(cx: &App) -> Option<std::path::PathBuf> {
     cx.global::<Shell>().settings.read(cx).recordings_folder()
 }
 

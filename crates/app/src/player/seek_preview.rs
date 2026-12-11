@@ -15,6 +15,7 @@ use std::time::Duration;
 use gpui_kit::{App, AppContext, Context, RenderImage};
 use recorder_core::seek_bar::{PREVIEW_WIDTH, preview_time};
 use recorder_media::{DecodeOptions, Decoded, Decoder, Picture};
+use recorder_render::EditFrames;
 
 use super::PlayerView;
 
@@ -26,7 +27,7 @@ pub struct SeekPreview {
     frame: Duration,
     /// Opened by the first picture asked for. `None` inside if the file
     /// would not open.
-    decoder: Arc<Mutex<Option<Option<Decoder>>>>,
+    decoder: Arc<Mutex<Option<Option<Pictures>>>>,
     pictures: HashMap<u32, Arc<RenderImage>>,
     /// Places no picture came from: not tried again.
     failed: HashSet<u32>,
@@ -108,23 +109,25 @@ impl SeekPreview {
     }
 }
 
+/// Where the preview's pictures come from.
+enum Pictures {
+    Decoded(Box<Decoder>),
+    /// An HDR video's, brought down to normal brightness.
+    Drawn(Box<EditFrames>),
+}
+
 /// The picture `video` shows at `at`, at the preview's size.
-fn decode(decoder: &Mutex<Option<Option<Decoder>>>, video: &Path, at: Duration) -> Option<Picture> {
+fn decode(
+    decoder: &Mutex<Option<Option<Pictures>>>,
+    video: &Path,
+    at: Duration,
+) -> Option<Picture> {
     let mut decoder = decoder.lock().unwrap_or_else(PoisonError::into_inner);
-    let decoder = decoder
-        .get_or_insert_with(|| {
-            let options = DecodeOptions {
-                max_width: PREVIEW_WIDTH,
-                // One small picture at a time: the processor starts sooner.
-                hardware: false,
-                ..DecodeOptions::default()
-            };
-            recorder_media::open(video)
-                .and_then(|media| media.decoder(options))
-                .inspect_err(|e| log::debug!("no pictures for the seek bar: {e}"))
-                .ok()
-        })
-        .as_mut()?;
+    let pictures = decoder.get_or_insert_with(|| open(video)).as_mut()?;
+    let decoder = match pictures {
+        Pictures::Drawn(frames) => return crate::renderer::frame(frames, at, PREVIEW_WIDTH),
+        Pictures::Decoded(decoder) => decoder,
+    };
     decoder.seek(at).ok()?;
     while let Some(decoded) = decoder.next().ok()? {
         if let Decoded::Picture(picture) = decoded {
@@ -134,8 +137,59 @@ fn decode(decoder: &Mutex<Option<Option<Decoder>>>, video: &Path, at: Duration) 
     None
 }
 
+/// Opens `video` for the preview's pictures.
+fn open(video: &Path) -> Option<Pictures> {
+    let media = recorder_media::open(video)
+        .inspect_err(|e| log::debug!("no pictures for the seek bar: {e}"))
+        .ok()?;
+    let facts = media.facts();
+    if facts.picture.as_ref().is_some_and(|picture| picture.hdr)
+        && let Some(frames) = crate::renderer::frames(video, facts.length, PREVIEW_WIDTH)
+    {
+        return Some(Pictures::Drawn(Box::new(frames)));
+    }
+    let options = DecodeOptions {
+        max_width: PREVIEW_WIDTH,
+        // One small picture at a time: the processor starts sooner.
+        hardware: false,
+        ..DecodeOptions::default()
+    };
+    media
+        .decoder(options)
+        .inspect_err(|e| log::debug!("no pictures for the seek bar: {e}"))
+        .ok()
+        .map(|decoder| Pictures::Decoded(Box::new(decoder)))
+}
+
 fn render_image(picture: Picture) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
         .expect("a picture holds width by height pixels");
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
+
+    use super::*;
+
+    #[test]
+    fn an_hdr_video_s_seek_bar_picture_is_at_normal_brightness() {
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let file = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        }
+        .make();
+
+        let picture =
+            decode(&Mutex::default(), file.path(), Duration::from_millis(500)).expect("a picture");
+
+        assert_eq!(picture.width, PREVIEW_WIDTH);
+        let middle = (picture.height / 2 * picture.width + picture.width / 2) as usize * 4;
+        let pixel = &picture.bgra[middle..middle + 3];
+        assert!(pixel.iter().all(|&level| level > 230), "{pixel:?}");
+    }
 }

@@ -197,7 +197,7 @@ pub fn run() {
                 })
                 .unwrap_or_default();
             let (request_sender, request_receiver) = mpsc::channel();
-            let status = Status::idle();
+            let status = Status::waiting_for(&DEADLOCK.name);
             tray::install(app.handle(), &status)?;
             let recorder = recorder();
             app.manage(AppState {

@@ -1,5 +1,5 @@
 //! The sound of an edit (#70): the level of each recorded sound track, the
-//! fades at the edit's two ends, the sounds added to it, and the clips
+//! fades at the edit's two ends, the sounds added to it, and the videos
 //! joined at its end.
 //!
 //! - **Levels.** A video has a [`Level`] for each of its sound tracks, and
@@ -16,7 +16,7 @@
 //! - **Added sounds.** An [`AddedSound`] is a sound file heard from a time
 //!   in the edit. Removing a part moves the pictures after it and leaves
 //!   every added sound where it is.
-//! - **Joined clips.** [`Edit::join`] puts another video at the end, as a
+//! - **Joined videos.** [`Edit::join`] puts another video at the end, as a
 //!   part like any other; [`Edit::file_of`] says which video a part is a
 //!   stretch of.
 //!
@@ -85,8 +85,8 @@ pub(super) fn is_nothing(seconds: &f64) -> bool {
     *seconds == 0.0
 }
 
-pub(super) fn is_the_source(clip: &usize) -> bool {
-    *clip == 0
+pub(super) fn is_the_source(video: &usize) -> bool {
+    *video == 0
 }
 
 /// What levels make of a file's sound tracks.
@@ -154,7 +154,7 @@ pub struct Stretch {
 /// The runs of the parts of one video that follow each other in the
 /// edit: what its pictures are decoded from.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Clip {
+pub struct VideoRuns {
     pub file: PathBuf,
     pub runs: Vec<Run>,
 }
@@ -273,7 +273,7 @@ impl Edit {
         }
         self.joined.push(file.to_path_buf());
         self.parts.push(Part {
-            clip: self.joined.len(),
+            video: self.joined.len(),
             ..Part::new(0.0, length.as_secs_f64())
         });
         true
@@ -281,7 +281,7 @@ impl Edit {
 
     /// The video `part` is a stretch of.
     pub fn file_of(&self, part: &Part) -> &Path {
-        match part.clip.checked_sub(1) {
+        match part.video.checked_sub(1) {
             Some(joined) => self.joined.get(joined).unwrap_or(&self.source),
             None => &self.source,
         }
@@ -289,41 +289,41 @@ impl Edit {
 
     /// The parts as runs of the videos they are of, each video's parts
     /// that follow each other in the edit together, in order.
-    pub fn clips(&self) -> Vec<Clip> {
-        let mut clips: Vec<Clip> = Vec::new();
+    pub fn video_runs(&self) -> Vec<VideoRuns> {
+        let mut videos: Vec<VideoRuns> = Vec::new();
         let mut from = 0;
         let all = pace::part_runs(self);
         for place in 1..=self.parts.len() {
-            if place == self.parts.len() || self.parts[place].clip != self.parts[from].clip {
-                clips.push(Clip {
+            if place == self.parts.len() || self.parts[place].video != self.parts[from].video {
+                videos.push(VideoRuns {
                     file: self.file_of(&self.parts[from]).to_path_buf(),
                     runs: pace::joined(all[from..place].iter().flatten()),
                 });
                 from = place;
             }
         }
-        clips
+        videos
     }
 
     /// Where what played at the edit time `at` of `before` plays in this
     /// edit, which `before` was changed into. What is no longer kept gives
     /// the start of the next thing that is, or the end.
     pub fn moved_from(&self, before: &Edit, at: f64) -> f64 {
-        let clip = before.parts[before.part_at(at)].clip;
-        pace::edit_time_in(self, clip, before.source_time(at))
+        let video = before.parts[before.part_at(at)].video;
+        pace::edit_time_in(self, video, before.source_time(at))
     }
 
     /// Everything that decides what the edit sounds like.
     pub fn heard(&self) -> Heard {
         let mut stretches: Vec<Stretch> = Vec::new();
-        let mut clip = 0;
+        let mut video = 0;
         for (place, runs) in pace::part_runs(self).into_iter().enumerate() {
             let part = &self.parts[place];
             let levels = self.levels_of(place);
             for run in runs {
                 let heard = |run: &Run| matches!(run.way, Way::Forward { .. });
                 let (goes_on, follows) = match stretches.last().and_then(|last| last.runs.last()) {
-                    Some(last) if clip == part.clip => match (heard(last), heard(&run)) {
+                    Some(last) if video == part.video => match (heard(last), heard(&run)) {
                         (true, true) => (last.until == run.source, last.until == run.source),
                         (false, false) => (true, false),
                         _ => (false, false),
@@ -339,7 +339,7 @@ impl Edit {
                         follows,
                     }),
                 }
-                clip = part.clip;
+                video = part.video;
             }
         }
         Heard {
@@ -362,7 +362,7 @@ impl Edit {
             || self
                 .parts
                 .iter()
-                .any(|part| part.clip != 0 || part.levels.is_some())
+                .any(|part| part.video != 0 || part.levels.is_some())
     }
 
     /// Moves every added sound to where it is heard once the first `skip`
@@ -579,16 +579,16 @@ mod tests {
         assert!(edit.split(12.0));
         assert!(edit.delete(&[1]));
 
-        let clips = edit.clips();
-        let files: Vec<_> = clips.iter().map(|clip| clip.file.clone()).collect();
+        let videos = edit.video_runs();
+        let files: Vec<_> = videos.iter().map(|video| video.file.clone()).collect();
         assert_eq!(
             files,
             [PathBuf::from("video.mp4"), PathBuf::from("other.mp4")]
         );
-        let spans = |clip: &Clip| (clip.runs[0].source, clip.runs.last().unwrap().until);
-        assert_eq!(spans(&clips[0]), (0.0, 10.0));
-        assert_eq!(spans(&clips[1]), (2.0, 6.0));
-        assert_eq!(clips[1].runs[0].at, 10.0);
+        let spans = |video: &VideoRuns| (video.runs[0].source, video.runs.last().unwrap().until);
+        assert_eq!(spans(&videos[0]), (0.0, 10.0));
+        assert_eq!(spans(&videos[1]), (2.0, 6.0));
+        assert_eq!(videos[1].runs[0].at, 10.0);
     }
 
     #[test]
@@ -600,7 +600,7 @@ mod tests {
         edit.delete(&[1]);
 
         assert_eq!(edit.runs().len(), 2);
-        assert_eq!(edit.clips().len(), 2);
+        assert_eq!(edit.video_runs().len(), 2);
     }
 
     #[test]
@@ -614,7 +614,7 @@ mod tests {
         assert_eq!(heard.stretches.len(), 2);
         assert_eq!(heard.stretches[1].file, PathBuf::from("other.mp4"));
         assert_eq!(heard.stretches[1].runs[0].length, 3.0);
-        // 2 s into the joined clip at double speed is 11 s into the edit.
+        // 2 s into the joined video at double speed is 11 s into the edit.
         let mut cut = edit.clone();
         cut.split(5.0);
         cut.delete(&[0]);
@@ -671,7 +671,7 @@ mod tests {
         edit.split(4.0);
         edit.delete(&[0]);
 
-        // 12 s was 2 s into the joined clip, which now plays at 8 s.
+        // 12 s was 2 s into the joined video, which now plays at 8 s.
         assert_eq!(edit.moved_from(&before, 12.0), 8.0);
         // 5 s was 5 s into the video.
         assert_eq!(edit.moved_from(&before, 5.0), 1.0);
@@ -765,6 +765,8 @@ mod tests {
 
         let stored = serde_json::to_string(&edit).unwrap();
         assert_eq!(serde_json::from_str::<Edit>(&stored).unwrap(), edit);
+        // A part of a joined video says which as a draft always has.
+        assert!(stored.contains(r#""clip":1"#), "{stored}");
     }
 
     #[test]

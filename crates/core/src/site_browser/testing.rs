@@ -22,6 +22,22 @@ use super::driver::{Host, Shown};
 /// usual ones is installed.
 pub const BROWSER_VARIABLE: &str = "SITE_TEST_BROWSER";
 
+/// What keeps the test browser off the network: a test never reaches an
+/// outside service. Its pages are served on `127.0.0.1`, so every other
+/// host is made not to exist, and the browser's own calls home are
+/// switched off besides.
+const KEEPS_OFF_THE_NETWORK: &[&str] = &[
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--disable-domain-reliability",
+    "--disable-features=OptimizationHints,MediaRouter,Translate",
+    "--metrics-recording-only",
+    "--no-pings",
+];
+
 /// A headless Chromium with one blank page. It is killed when dropped.
 pub struct HeadlessBrowser {
     process: Child,
@@ -47,6 +63,7 @@ impl HeadlessBrowser {
             .arg(format!("--user-data-dir={}", profile.path().display()))
             .args(["--no-first-run", "--no-default-browser-check"])
             .args(["--disable-gpu", "--lang=de-DE", "--accept-lang=de-DE"])
+            .args(KEEPS_OFF_THE_NETWORK)
             .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -382,24 +399,15 @@ impl Host for RealHost {
     }
 }
 
-/// Writes a one-second video into `folder` and returns its path.
+/// Writes a video file into `folder` and returns its path.
 ///
-/// It is made with the `ffmpeg` command when there is one. Without it, the
-/// file is the smallest MP4 that is still an MP4: its boxes and no frames.
-/// The media crate (#25) can take this over once it is merged.
+/// The sites' tests only send the file and compare what arrived, so it is
+/// the smallest MP4 that is still an MP4: its boxes and no frames. It is
+/// the same file on every machine, and nothing but the media crate runs
+/// FFmpeg.
 pub fn test_video(folder: &Path) -> PathBuf {
     let path = folder.join("clip.mp4");
-    let made = Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-y", "-f", "lavfi"])
-        .args(["-i", "testsrc=duration=1:size=320x240:rate=30"])
-        .args(["-c:v", "mpeg4", "-movflags", "+faststart"])
-        .arg(&path)
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !made {
-        std::fs::write(&path, bare_mp4()).unwrap();
-    }
+    std::fs::write(&path, bare_mp4()).unwrap();
     path
 }
 

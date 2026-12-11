@@ -27,6 +27,7 @@ use crate::pages::library::{self, LibraryPage};
 use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
+use crate::pages::sound::{self, SoundPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
@@ -134,6 +135,7 @@ impl MainWindow {
         // A screenshot's editor (#72).
         let picture_editor_files = library_files.clone();
         let replay_settings = settings.clone();
+        let sound_settings = settings.clone();
         let confirmation = Confirmation::of(cx);
         let phone_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
@@ -174,6 +176,12 @@ impl MainWindow {
                 quality::PAGE,
                 IconName::SlidersHorizontal,
                 cx.new(|cx| QualityPage::new(settings, window, cx)),
+            ),
+            // Sound tracks (#79).
+            Page::new(
+                sound::PAGE,
+                IconName::AudioLines,
+                cx.new(|cx| SoundPage::new(sound_settings, window, cx)),
             ),
             // Instant replay (#81).
             Page::new(

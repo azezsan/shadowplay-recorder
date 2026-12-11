@@ -82,8 +82,10 @@ impl Piece {
         self.source.end.saturating_sub(self.source.start)
     }
 
-    /// The time in the file that plays `time` into the piece.
-    pub(crate) fn source_at(&self, time: Duration) -> Duration {
+    /// The time in the file that plays `time` into the piece. The
+    /// core's `edit::pace::Run::source_at` says the same of a run, and
+    /// `recorder-render`'s `pieces` tests that the two agree.
+    pub fn source_at(&self, time: Duration) -> Duration {
         let (span, length) = (self.span().as_secs_f64(), self.length.as_secs_f64());
         let time = time.as_secs_f64().min(length);
         match self.pace {
@@ -108,7 +110,7 @@ impl Piece {
     }
 
     /// How far into the piece the file's time `source` plays.
-    fn time_of(&self, source: Duration) -> Duration {
+    pub fn time_of(&self, source: Duration) -> Duration {
         let (span, length) = (self.span().as_secs_f64(), self.length.as_secs_f64());
         if span <= 0.0 {
             return Duration::ZERO;

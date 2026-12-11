@@ -1,6 +1,7 @@
 //! Drawing one picture into a frame.
 
 use std::sync::mpsc;
+use std::time::Duration;
 
 use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
@@ -384,10 +385,11 @@ impl Canvas {
             if shown.opacity <= 0.0 || shown.scale <= 0.0 {
                 continue;
             }
-            // When it shows is no part of how it looks.
+            // When and on which video it shows is no part of how it looks.
             let looks = Text {
                 start: 0.0,
                 end: 0.0,
+                video: 0,
                 ..shown.text.clone()
             };
             let was = kept.iter().position(|laid| {
@@ -612,7 +614,9 @@ impl Frame {
         }
     }
 
-    /// Waits for the frame just drawn and copies it into memory.
+    /// Waits for the frame just drawn and copies it into memory. A card
+    /// that has not answered within [`ANSWER_WITHIN`] is an error, not a
+    /// wait for ever.
     pub(crate) fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
         let failed = |e: &dyn std::fmt::Display| Error::new("could not read the frame back", e);
         let card = &*renderer.0;
@@ -621,12 +625,26 @@ impl Frame {
             .map_async(wgpu::MapMode::Read, .., move |result| {
                 let _ = sender.send(result);
             });
+        let late = || {
+            failed(&format!(
+                "the graphics card did not answer within {} s",
+                ANSWER_WITHIN.as_secs()
+            ))
+        };
         card.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| failed(&e))?;
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(ANSWER_WITHIN),
+            })
+            .map_err(|e| match e {
+                wgpu::PollError::Timeout => late(),
+                e => failed(&e),
+            })?;
+        // The answer may come through another thread's poll of the same
+        // card: it is waited for no longer either.
         receiver
-            .recv()
-            .map_err(|e| failed(&e))?
+            .recv_timeout(ANSWER_WITHIN)
+            .map_err(|_| late())?
             .map_err(|e| failed(&e))?;
         let row = self.size.width as usize * 4;
         let mut bgra = Vec::with_capacity(row * self.size.height as usize);
@@ -643,6 +661,10 @@ impl Frame {
         Ok(bgra)
     }
 }
+
+/// The longest the graphics card is waited for to finish a frame. A
+/// frame takes milliseconds; one that takes this long never comes.
+const ANSWER_WITHIN: Duration = Duration::from_secs(60);
 
 /// The largest size of `shape` (width over height) that fits in `room`
 /// (#67).

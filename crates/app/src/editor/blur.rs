@@ -33,7 +33,7 @@ use recorder_core::edit::keys::Request;
 use recorder_core::edit::{self, Area, Edit};
 use recorder_core::share::time_text;
 
-use super::zoom::picture_in;
+use super::zoom::{picture_in, share_in};
 use super::{EditorView, Open};
 
 /// The Blur tile.
@@ -157,12 +157,7 @@ impl Open {
         if place.size.width <= px(0.) || place.size.height <= px(0.) {
             return None;
         }
-        let share = |at: Point<Pixels>| {
-            let across = (at.x - place.origin.x).as_f32() / place.size.width.as_f32();
-            let down = (at.y - place.origin.y).as_f32() / place.size.height.as_f32();
-            (f64::from(across), f64::from(down))
-        };
-        drawn(share(from), share(to))
+        drawn(share_in(place, from), share_in(place, to))
     }
 
     /// The edit as the chips show it: with the chip that is dragged where

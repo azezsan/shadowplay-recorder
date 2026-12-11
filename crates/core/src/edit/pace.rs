@@ -123,9 +123,10 @@ impl Part {
     }
 
     /// A hold of the picture the source shows at `source`.
-    fn held(source: f64) -> Self {
+    fn held(source: f64, video: usize) -> Self {
         Self {
             hold: HOLD,
+            video,
             ..Self::new(source, source)
         }
     }
@@ -254,20 +255,20 @@ pub(super) fn edit_time(edit: &Edit, source: f64) -> f64 {
     edit_time_in(edit, 0, source)
 }
 
-/// The edit time at which the time `source` of the video `clip` plays
+/// The edit time at which the time `source` of the video `video` plays
 /// (#70): as [`edit_time`], among the parts of that video only. A time
 /// after its last part gives the start of what follows it.
-pub(super) fn edit_time_in(edit: &Edit, clip: usize, source: f64) -> f64 {
+pub(super) fn edit_time_in(edit: &Edit, video: usize, source: f64) -> f64 {
     let all = part_runs(edit);
     let mut end = 0.0;
     for (part, runs) in edit.parts.iter().zip(&all) {
         let Some(first) = runs.first() else {
             continue;
         };
-        if part.clip > clip {
+        if part.video > video {
             return first.at;
         }
-        if part.clip == clip && !part.is_hold() && source < part.end {
+        if part.video == video && !part.is_hold() && source < part.end {
             if source <= part.start {
                 // Cut out: the next part that is kept, from where it
                 // starts. A part played backwards ends on this time.
@@ -299,12 +300,12 @@ impl Edit {
     /// where a cut changed nothing, nothing shows. Two edits with the same
     /// runs show the same pictures and play the same sound.
     pub fn runs(&self) -> Vec<Run> {
-        // Joined clips (#70): runs of two videos are never one.
+        // Joined videos (#70): runs of two videos are never one.
         let all = part_runs(self);
         let mut runs = Vec::new();
         let mut from = 0;
         for place in 1..=self.parts.len() {
-            if place == self.parts.len() || self.parts[place].clip != self.parts[from].clip {
+            if place == self.parts.len() || self.parts[place].video != self.parts[from].video {
                 runs.extend(joined(all[from..place].iter().flatten()));
                 from = place;
             }
@@ -395,7 +396,9 @@ impl Edit {
                 }
                 false => self.source_time(cuts[place]),
             };
-            self.parts.insert(place, Part::held(source));
+            // A hold is of the video whose picture it shows.
+            let video = self.parts[place.min(self.parts.len() - 1)].video;
+            self.parts.insert(place, Part::held(source, video));
             return true;
         }
         let place = self.part_at(at);
@@ -403,7 +406,8 @@ impl Edit {
         if !self.split(at) {
             return false;
         }
-        self.parts.insert(place + 1, Part::held(source));
+        let video = self.parts[place].video;
+        self.parts.insert(place + 1, Part::held(source, video));
         true
     }
 
@@ -667,6 +671,29 @@ mod tests {
         // A moment before the end: the last picture is on show then.
         assert!(close(edit.parts[1].start, 9.999));
         assert_eq!(edit.length(), 12.0);
+    }
+
+    #[test]
+    fn a_hold_on_a_joined_video_holds_a_picture_of_that_video() {
+        let mut edit = ten_seconds();
+        assert!(edit.join(Path::new("other.mp4"), Duration::from_secs(4)));
+
+        // In the middle of the joined video, on the cut before it, and at
+        // the very end.
+        assert!(edit.hold(12.0));
+        assert!(edit.hold(10.0));
+        let length = edit.length();
+        assert!(edit.hold(length));
+
+        let holds: Vec<(usize, f64)> = edit
+            .parts
+            .iter()
+            .filter(|part| part.is_hold())
+            .map(|part| (part.video, part.start))
+            .collect();
+        assert_eq!(holds.len(), 3);
+        assert!(holds.iter().all(|(video, _)| *video == 1), "{holds:?}");
+        assert!(close(holds[0].1, 0.0) && close(holds[1].1, 2.0));
     }
 
     #[test]

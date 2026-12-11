@@ -84,6 +84,6 @@ Methods the driver uses (`cdp.rs`):
 
 The driver's end-to-end tests (`crates/core/src/site_browser/upload_flow.rs`) send the same DevTools methods over a WebSocket to a headless Chromium, against a page served on loopback. That is the same engine and protocol as WebView2 but not WebView2 itself: `CallDevToolsProtocolMethod`, the window's place and the lockdown are only checked by hand on Windows.
 
-The tests need a Chromium-family browser: Edge or Chrome where they are usually installed (the Windows CI runner has both), or Playwright's `chromium-headless-shell` in Playwright's cache, or the one named by `SITE_TEST_BROWSER`. Without one the tests fail and say so.
+The tests need a Chromium-family browser: Edge or Chrome where they are usually installed (the Windows CI runner has both), or Playwright's `chromium-headless-shell` in Playwright's cache, or the one named by `SITE_TEST_BROWSER`. Without one the tests fail and say so. The test browser is kept off the network (`KEEPS_OFF_THE_NETWORK` in `testing.rs`): every host but `127.0.0.1`, where the test pages are served, is made not to resolve, and its background calls (component updates, sync, metrics, pings, translation and optimisation hints, Media Router) are switched off.
 
 To try a page by hand: `pnpm app:dev -- --site-window https://example.com`.

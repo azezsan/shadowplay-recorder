@@ -3,7 +3,8 @@
 //! [`export`] is the whole of it. The core says how (`edit::export::plan`):
 //! an edit that only trims on key frames is copied by the media crate with
 //! nothing decoded; any other is drawn frame by frame by [`EditFrames`],
-//! the same code the preview is drawn with, and encoded as H.264 with AAC.
+//! the same code the preview is drawn with, and encoded as its options
+//! say: H.264, HEVC or AV1 with AAC, or a GIF.
 //! Either way the file holds every sound track of the source, cut as the
 //! picture is: the full mix and each track beside it.
 //!
@@ -24,7 +25,7 @@
 //!
 //! The sound is the edit's as the media crate mixes it
 //! (`recorder_media::EditSound`, #70): levels, fades, added sounds and
-//! joined clips, with no click at a cut. The preview plays the same mix
+//! joined videos, with no click at a cut. The preview plays the same mix
 //! ([`sound_plan`] is what both are given), so what is heard while editing
 //! is what the file holds. The first track written is the mix, and each
 //! track after it is the source's track of that place at its own level.
@@ -509,7 +510,7 @@ impl Encoding {
     }
 }
 
-// ---- Sound and joined clips (#70) ----
+// ---- Sound and joined videos (#70) ----
 
 /// What `edit` sounds like, for the media crate to mix: the same for the
 /// preview and the export. Reads how many sound tracks each video has.
@@ -533,7 +534,7 @@ pub fn sound_plan(edit: &Edit) -> Result<SoundPlan, Error> {
         stretches.push(SoundStretch {
             file: stretch.file,
             // Each at its pace (#64).
-            pieces: stretch.runs.iter().map(crate::piece).collect(),
+            pieces: stretch.runs.iter().map(crate::pieces::piece).collect(),
             mix: weights.mix,
             own: weights.own,
             follows: stretch.follows,

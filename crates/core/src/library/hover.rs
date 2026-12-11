@@ -14,6 +14,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::Item;
+
 /// How long the pointer is at rest on a card before its hover preview
 /// starts.
 pub const REST: Duration = Duration::from_millis(600);
@@ -21,6 +23,14 @@ pub const REST: Duration = Duration::from_millis(600);
 /// The widest a hover preview's pictures are decoded, in pixels. A card
 /// narrower than this is decoded at the card's width.
 pub const HOVER_PREVIEW_WIDTH: u32 = 1280;
+
+/// Whether an item's card may play a hover preview: a video on this PC
+/// that pictures can be read from. A screenshot has nothing to play, and
+/// playing an online-only file would make its provider download it.
+pub fn plays_a_hover_preview(item: &Item) -> bool {
+    let no_picture = item.facts.is_some_and(|facts| facts.picture.is_none());
+    item.kind.is_video() && !item.is_online_only() && !no_picture
+}
 
 /// The pointer's rest on a card, to hand back to [`HoverPreview::rested`]
 /// after [`REST`].
@@ -91,7 +101,62 @@ impl HoverPreview {
 
 #[cfg(test)]
 mod tests {
+    use std::time::SystemTime;
+
     use super::*;
+    use crate::cloud::Presence;
+    use crate::library::{Facts, Kind};
+
+    fn video() -> Item {
+        Item {
+            path: "a.mp4".into(),
+            kind: Kind::Recording,
+            group: None,
+            title: String::new(),
+            modified: SystemTime::UNIX_EPOCH,
+            size: 1,
+            facts: None,
+            made_by_the_app: true,
+            kept: false,
+            match_id: None,
+            presence: Presence::Here,
+        }
+    }
+
+    #[test]
+    fn only_a_video_on_this_pc_with_pictures_to_read_plays_a_hover_preview() {
+        assert!(plays_a_hover_preview(&video()), "not yet read");
+        let read = Facts {
+            length: Some(Duration::from_secs(10)),
+            picture: Some((1920, 1080)),
+        };
+        assert!(plays_a_hover_preview(&Item {
+            facts: Some(read),
+            ..video()
+        }));
+        for kind in [Kind::Clip, Kind::Export] {
+            assert!(plays_a_hover_preview(&Item { kind, ..video() }));
+        }
+
+        let screenshot = Item {
+            kind: Kind::Screenshot,
+            ..video()
+        };
+        let online_only = Item {
+            presence: Presence::OnlineOnly,
+            ..video()
+        };
+        let no_picture = Item {
+            facts: Some(Facts {
+                length: Some(Duration::from_secs(10)),
+                picture: None,
+            }),
+            ..video()
+        };
+        for item in [screenshot, online_only, no_picture] {
+            assert!(!plays_a_hover_preview(&item), "{item:?}");
+        }
+    }
 
     fn a() -> &'static Path {
         Path::new("a.mp4")

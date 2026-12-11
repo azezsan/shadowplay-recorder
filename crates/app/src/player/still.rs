@@ -1,5 +1,5 @@
 //! "Save this picture": the picture on show in the player, written as a
-//! PNG beside its video.
+//! PNG in the folder of the video's game (`recorder_core::pictures`).
 //!
 //! The player shows pictures no wider than the window needs, so the
 //! picture is decoded again from the file at the video's own size. It is
@@ -18,12 +18,18 @@ use recorder_core::pictures::place_saved_picture;
 /// neither a dot name nor this ending.
 const WORKING_ENDING: &str = "part";
 
-/// Saves the picture `video` shows at `at` as a PNG in the video's folder,
-/// named for `now`. Returns the picture's file, or why there is none in
-/// words for the player to show.
-pub fn save_picture(video: &Path, at: Duration, now: SystemTime) -> Result<PathBuf, String> {
-    let media = recorder_media::open(video).map_err(|e| e.to_string())?;
-    let picture = media.still(at, u32::MAX).map_err(|e| e.to_string())?;
+/// Saves the picture `video` shows at `at` as a PNG in the folder of the
+/// video's game under the recordings folder `root`, named for `now`.
+/// Returns the picture's file, or why there is none in words for the
+/// player to show.
+pub fn save_picture(
+    video: &Path,
+    root: Option<&Path>,
+    at: Duration,
+    now: SystemTime,
+) -> Result<PathBuf, String> {
+    // An HDR video's picture is brought down to normal brightness.
+    let picture = crate::renderer::still(video, at, u32::MAX)?;
     let mut pixels = picture.bgra;
     // Decoded as blue, green, red; a PNG wants red first.
     for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -45,7 +51,7 @@ pub fn save_picture(video: &Path, at: Duration, now: SystemTime) -> Result<PathB
         .save_with_format(&working, ImageFormat::Png)
         .map_err(|e| e.to_string())
         .and_then(|()| {
-            place_saved_picture(&working, video, now, &TimeZone::system())
+            place_saved_picture(&working, video, root, now, &TimeZone::system())
                 .map_err(|e| e.to_string())
         });
     if saved.is_err() {
@@ -56,7 +62,7 @@ pub fn save_picture(video: &Path, at: Duration, now: SystemTime) -> Result<PathB
 
 #[cfg(test)]
 mod tests {
-    use recorder_media::testing::{TestCodec, TestVideo};
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
 
     use super::*;
 
@@ -77,7 +83,8 @@ mod tests {
         std::fs::copy(made.path(), &video).unwrap();
 
         // In the second second, which a test video shows in green.
-        let file = save_picture(&video, Duration::from_millis(1500), SystemTime::now()).unwrap();
+        let at = Duration::from_millis(1500);
+        let file = save_picture(&video, Some(dir.path()), at, SystemTime::now()).unwrap();
 
         assert_eq!(file.parent(), Some(game.as_path()));
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
@@ -97,12 +104,35 @@ mod tests {
     }
 
     #[test]
+    fn an_hdr_video_s_picture_is_saved_at_normal_brightness() {
+        let dir = tempfile::tempdir().unwrap();
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let made = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        }
+        .make();
+        let video = dir.path().join("Deadlock 2026-12-01 10-00-00.mp4");
+        std::fs::copy(made.path(), &video).unwrap();
+
+        let at = Duration::from_millis(500);
+        let file = save_picture(&video, Some(dir.path()), at, SystemTime::now()).unwrap();
+
+        let picture = image::open(&file).unwrap().to_rgb8();
+        assert_eq!(picture.dimensions(), (320, 240));
+        let middle = picture.get_pixel(160, 120).0;
+        assert!(middle.iter().all(|&level| level > 230), "{middle:?}");
+    }
+
+    #[test]
     fn a_file_that_is_no_video_saves_nothing_and_says_why() {
         let dir = tempfile::tempdir().unwrap();
         let video = dir.path().join("broken.mp4");
         std::fs::write(&video, b"not a video").unwrap();
 
-        let saved = save_picture(&video, Duration::ZERO, SystemTime::now());
+        let saved = save_picture(&video, Some(dir.path()), Duration::ZERO, SystemTime::now());
 
         assert!(saved.is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);

@@ -245,9 +245,10 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
     // An HDR video's picture is brought down to normal brightness by the
     // renderer. A normal one the renderer would hand back as it is.
     let hdr = read.picture.as_ref().is_some_and(|picture| picture.hdr);
-    let drawn = crate::renderer::shared()
-        .filter(|_| hdr)
-        .and_then(|renderer| drawn_still(&renderer, file, at, read.length));
+    let drawn = hdr
+        .then(|| crate::renderer::frames(file, read.length, THUMBNAIL_WIDTH))
+        .flatten()
+        .and_then(|mut frames| crate::renderer::frame(&mut frames, at, THUMBNAIL_WIDTH));
     let still = drawn
         .map(Ok)
         .unwrap_or_else(|| media.still(at, THUMBNAIL_WIDTH))
@@ -259,24 +260,6 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             RgbaImage::from_raw(picture.width, picture.height, pixels)
         });
     (facts, still.map(DynamicImage::ImageRgba8))
-}
-
-/// The frame of `file` at `at` as the renderer draws it, thumbnail sized.
-fn drawn_still(
-    renderer: &recorder_render::Renderer,
-    file: &Path,
-    at: std::time::Duration,
-    length: std::time::Duration,
-) -> Option<recorder_media::Picture> {
-    use recorder_render::{EditFrames, Size};
-    let edit = recorder_core::edit::Edit::of(file, length);
-    let drawn = EditFrames::open(renderer, &edit, THUMBNAIL_WIDTH).and_then(|mut frames| {
-        let size = frames.size().within(Size::new(THUMBNAIL_WIDTH, u32::MAX));
-        frames.frame(at, size)
-    });
-    drawn
-        .inspect_err(|e| log::debug!("no drawn thumbnail for a video: {e}"))
-        .ok()
 }
 
 fn from_picture(file: &Path) -> (Facts, Option<DynamicImage>) {

@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Edit;
+use super::{Edit, pace};
 
 /// How long a new text shows, in seconds.
 pub const TEXT_LENGTH: f64 = 5.0;
@@ -54,6 +54,10 @@ pub struct Text {
     pub motion_in: Motion,
     /// How it leaves.
     pub motion_out: Motion,
+    /// The video it shows on, counted as a part's: 0 is the edit's
+    /// source, and any other number counts into [`Edit::joined`] from one.
+    #[serde(skip_serializing_if = "super::sound::is_the_source")]
+    pub video: usize,
 }
 
 impl Default for Text {
@@ -69,6 +73,7 @@ impl Default for Text {
             place: Place::default(),
             motion_in: Motion::default(),
             motion_out: Motion::default(),
+            video: 0,
         }
     }
 }
@@ -264,7 +269,10 @@ impl Edit {
     /// all cut away.
     pub fn text_span(&self, place: usize) -> Option<(f64, f64)> {
         let text = self.texts.get(place)?;
-        let (start, end) = (self.edit_time(text.start), self.edit_time(text.end));
+        let (start, end) = (
+            pace::edit_time_in(self, text.video, text.start),
+            pace::edit_time_in(self, text.video, text.end),
+        );
         (end - start > 1e-9).then_some((start, end))
     }
 
@@ -275,9 +283,11 @@ impl Edit {
         let length = self.length();
         let start = at.clamp(0.0, (length - SHORTEST_TEXT).max(0.0));
         let end = (start + TEXT_LENGTH).min(length);
+        let video = self.video_at(start);
         self.texts.push(Text {
-            start: self.source_time(start),
-            end: self.source_until(end),
+            start: self.source_from(video, start),
+            end: self.source_until(video, end),
+            video,
             ..Text::default()
         });
         self.texts.len() - 1
@@ -292,7 +302,10 @@ impl Edit {
         };
         let shows = end - start;
         let to = to.clamp(0.0, (self.length() - shows).max(0.0));
-        self.put_text(place, to, to + shows)
+        // It shows on the video it is moved onto.
+        let video = self.video_at(to);
+        let moved = std::mem::replace(&mut self.texts[place].video, video) != video;
+        self.put_text(place, to, to + shows) || moved
     }
 
     /// Moves one edge of the text at `place` to the edit time `to`. The
@@ -371,7 +384,11 @@ impl Edit {
 
     /// Sets when the text at `place` shows, from edit times.
     fn put_text(&mut self, place: usize, start: f64, end: f64) -> bool {
-        let (start, end) = (self.source_time(start), self.source_until(end));
+        let video = self.texts[place].video;
+        let (start, end) = (
+            self.source_from(video, start),
+            self.source_until(video, end),
+        );
         let text = &mut self.texts[place];
         if (text.start, text.end) == (start, end) {
             return false;
@@ -709,5 +726,28 @@ mod tests {
         assert!(edit.move_text(place, 4.0));
         let (start, end) = edit.text_span(place).expect("on show");
         assert!(near(start, 4.0) && near(end, 9.0), "{start} to {end}");
+    }
+
+    #[test]
+    fn a_text_shows_only_on_the_video_it_was_added_on() {
+        let mut edit = twenty_seconds();
+        assert!(edit.join(Path::new("other.mp4"), Duration::from_secs(10)));
+
+        // Added over the joined video at 2 s of its footage.
+        let joined = edit.add_text(22.0);
+        edit.texts[joined].words = "GG".to_string();
+        assert_eq!(edit.texts[joined].video, 1);
+        let (start, end) = edit.text_span(joined).expect("on show");
+        assert!(near(start, 22.0) && near(end, 27.0), "{start} to {end}");
+        assert_eq!(edit.texts_at(23.0).len(), 1);
+        // The main video's same seconds show nothing.
+        assert!(edit.texts_at(3.0).is_empty());
+
+        // One on the main video stops where the main video does.
+        let main = edit.add_text(17.0);
+        edit.texts[main].words = "EZ".to_string();
+        let (start, end) = edit.text_span(main).expect("on show");
+        assert!(near(start, 17.0) && near(end, 20.0), "{start} to {end}");
+        assert_eq!(edit.texts_at(21.0).len(), 0);
     }
 }

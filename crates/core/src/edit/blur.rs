@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Area, Edit};
+use super::{Area, Edit, Part, pace};
 
 /// How long a new blur lasts, in seconds.
 pub const BLUR_LENGTH: f64 = 5.0;
@@ -43,6 +43,10 @@ pub struct Blur {
     pub start: f64,
     /// Where in the source it stops hiding, in seconds.
     pub end: f64,
+    /// The video it hides on, counted as a part's: 0 is the edit's
+    /// source, and any other number counts into [`Edit::joined`] from one.
+    #[serde(default, skip_serializing_if = "super::sound::is_the_source")]
+    pub video: usize,
 }
 
 /// One end of a blur's time.
@@ -101,42 +105,90 @@ fn kept(area: Area) -> Area {
 }
 
 impl Edit {
-    /// How much of the source before the time `source` is kept, in
-    /// seconds: the edit time at which that time plays, or, for a time
-    /// that was cut out, at which the next footage kept does.
-    fn kept_before(&self, source: f64) -> f64 {
-        // As each part plays: at its speed, held or backwards (#64).
-        self.edit_time(source)
+    /// The video that plays at the edit time `at`.
+    pub(super) fn video_at(&self, at: f64) -> usize {
+        self.parts
+            .get(self.part_at(at))
+            .map_or(0, |part| part.video)
     }
 
-    /// The time in the source at which something that shows until the
+    /// The time in `video` from which something put on it at the edit
+    /// time `at` shows. Where another video plays at `at`, it is where
+    /// `video` plays next, or, when it plays no more, where it stopped.
+    pub(super) fn source_from(&self, video: usize, at: f64) -> f64 {
+        if self.video_at(at) == video {
+            return self.source_time(at);
+        }
+        let starts = self.starts();
+        let next = self
+            .parts
+            .iter()
+            .zip(&starts)
+            .find(|(part, start)| part.video == video && **start > at);
+        match next {
+            Some((part, _)) => first_shown(part),
+            None => self.last_of(video),
+        }
+    }
+
+    /// How much of `video` before its time `source` is kept, in seconds:
+    /// the edit time at which that time plays, or, for a time that was cut
+    /// out, at which the next footage of it kept does.
+    fn kept_before(&self, video: usize, source: f64) -> f64 {
+        // As each part plays: at its speed, held or backwards (#64).
+        pace::edit_time_in(self, video, source)
+    }
+
+    /// The time in `video` at which something on it that shows until the
     /// edit time `at` ends. A time on a cut belongs to the part before
     /// it: what ends at a cut ends with the footage before the cut, not
-    /// at the start of the footage after it.
-    /// Text (#65) ends its texts with it too.
-    pub(super) fn source_until(&self, at: f64) -> f64 {
+    /// at the start of the footage after it. Where another video plays
+    /// there, it ends where `video` last played before `at`.
+    /// Texts end with it too.
+    pub(super) fn source_until(&self, video: usize, at: f64) -> f64 {
         // Speed, reverse and hold (#64): each part as long as it plays,
         // and its footage ends where it stops playing.
         let (starts, lengths) = (self.starts(), self.lengths());
-        for (place, part) in self.parts.iter().enumerate() {
+        let ending = self.parts.iter().enumerate().find_map(|(place, part)| {
             let end = starts[place] + lengths[place];
-            if at <= end + 1e-9 {
-                if at >= end - 1e-9 && at > starts[place] {
-                    return match part.reversed || part.is_hold() {
-                        true => part.start,
-                        false => part.end,
-                    };
-                }
-                return self.source_time(at.max(starts[place]));
+            (at <= end + 1e-9).then_some((place, part, end))
+        });
+        if let Some((place, part, end)) = ending.filter(|(_, part, _)| part.video == video) {
+            if at >= end - 1e-9 && at > starts[place] {
+                return last_shown(part);
             }
+            return self.source_time(at.max(starts[place]));
         }
-        self.parts.last().map_or(0.0, |part| part.end)
+        let before = self
+            .parts
+            .iter()
+            .zip(&starts)
+            .rev()
+            .find(|(part, start)| part.video == video && **start < at);
+        match before {
+            Some((part, _)) => last_shown(part),
+            None => self
+                .parts
+                .iter()
+                .find(|part| part.video == video)
+                .map_or(0.0, first_shown),
+        }
+    }
+
+    /// Where the footage of `video` that the edit keeps last ends.
+    fn last_of(&self, video: usize) -> f64 {
+        let last = self.parts.iter().rev().find(|part| part.video == video);
+        last.map_or(0.0, last_shown)
     }
 
     /// Makes the blur at `place` hide from the edit time `start` to the
     /// edit time `end`.
     fn set_blur_span(&mut self, place: usize, start: f64, end: f64) -> bool {
-        let (start, end) = (self.source_time(start), self.source_until(end));
+        let video = self.blurs[place].video;
+        let (start, end) = (
+            self.source_from(video, start),
+            self.source_until(video, end),
+        );
         let blur = &mut self.blurs[place];
         let changed = blur.start != start || blur.end != end;
         (blur.start, blur.end) = (start, end);
@@ -148,7 +200,10 @@ impl Edit {
     /// cut away.
     pub fn blur_span(&self, place: usize) -> Option<(f64, f64)> {
         let blur = self.blurs.get(place)?;
-        let (start, end) = (self.kept_before(blur.start), self.kept_before(blur.end));
+        let (start, end) = (
+            self.kept_before(blur.video, blur.start),
+            self.kept_before(blur.video, blur.end),
+        );
         (end - start > 1e-9).then_some((start, end))
     }
 
@@ -167,6 +222,7 @@ impl Edit {
             area: kept(area),
             start: 0.0,
             end: 0.0,
+            video: self.video_at(start),
         });
         let place = self.blurs.len() - 1;
         self.set_blur_span(place, start, end);
@@ -182,9 +238,12 @@ impl Edit {
         };
         let lasts = end - start;
         let to = to.clamp(0.0, (self.length() - lasts).max(0.0));
-        if (to - start).abs() < 1e-9 {
+        let video = self.video_at(to);
+        if (to - start).abs() < 1e-9 && video == self.blurs[place].video {
             return false;
         }
+        // It hides on the video it is moved onto.
+        self.blurs[place].video = video;
         self.set_blur_span(place, to, to + lasts)
     }
 
@@ -228,12 +287,29 @@ impl Edit {
         if self.blurs.is_empty() {
             return Vec::new();
         }
-        let source = self.source_time(at);
+        let (video, source) = (self.video_at(at), self.source_time(at));
         self.blurs
             .iter()
+            .filter(|blur| blur.video == video)
             .filter(|blur| blur.start - 1e-9 <= source && source < blur.end)
             .map(|blur| blur.area)
             .collect()
+    }
+}
+
+/// The time of the first picture `part` shows.
+fn first_shown(part: &Part) -> f64 {
+    match part.reversed && !part.is_hold() {
+        true => part.end,
+        false => part.start,
+    }
+}
+
+/// The time where the footage `part` shows ends.
+fn last_shown(part: &Part) -> f64 {
+    match part.reversed || part.is_hold() {
+        true => part.start,
+        false => part.end,
     }
 }
 
@@ -264,6 +340,14 @@ mod tests {
         top: 0.1,
         width: 0.3,
         height: 0.05,
+    };
+
+    /// A box over the chat in the bottom left.
+    const BOTTOM: Area = Area {
+        left: 0.05,
+        top: 0.8,
+        width: 0.3,
+        height: 0.1,
     };
 
     /// Two areas that differ by rounding only.
@@ -303,6 +387,55 @@ mod tests {
         let edge = drawn((0.2, 1.0), (0.6, 1.0)).unwrap();
         assert!(same(edge, area(0.2, 0.98, 0.4, 0.02)));
         assert_eq!(SMALLEST_SIDE, 0.02);
+    }
+
+    /// A twenty-second edit with a ten-second video joined at its end.
+    fn with_a_joined_video() -> Edit {
+        let mut edit = twenty_seconds();
+        assert!(edit.join(Path::new("other.mp4"), Duration::from_secs(10)));
+        edit
+    }
+
+    #[test]
+    fn a_blur_hides_only_on_the_video_it_was_drawn_on() {
+        let mut edit = with_a_joined_video();
+
+        // On the main video from 4 s to 9 s of its footage.
+        let main = edit.add_blur(4.0, NAME).unwrap();
+        // The joined video's same seconds play from 24 s to 29 s.
+        assert_eq!(edit.blurs_at(6.0), [NAME]);
+        assert_eq!(edit.blurs_at(26.0), []);
+        assert!(near(edit.blur_span(main), 4.0, 9.0));
+
+        // One drawn on the joined video hides there and not on the main
+        // video, and its chip is where it plays.
+        let joined = edit.add_blur(22.0, BOTTOM).unwrap();
+        assert_eq!(edit.blurs[joined].video, 1);
+        assert_eq!(edit.blurs_at(23.0), [BOTTOM]);
+        assert_eq!(edit.blurs_at(3.0), []);
+        assert!(near(edit.blur_span(joined), 22.0, 27.0));
+
+        // Moved onto the main video, it hides there.
+        assert!(edit.move_blur(joined, 10.0));
+        assert_eq!(edit.blurs[joined].video, 0);
+        assert!(near(edit.blur_span(joined), 10.0, 15.0));
+        assert_eq!(edit.blurs_at(26.0), []);
+    }
+
+    #[test]
+    fn a_blur_ends_with_its_video_and_a_draft_without_videos_reads() {
+        let mut edit = with_a_joined_video();
+        let place = edit.add_blur(18.0, NAME).unwrap();
+        // It does not run on into the joined video.
+        assert!(near(edit.blur_span(place), 18.0, 20.0));
+        assert_eq!(edit.blurs_at(21.0), []);
+
+        // A blur stored before blurs had a video is on the main video.
+        let read: Blur = serde_json::from_str(
+            r#"{"area":{"left":0.1,"top":0.1,"width":0.3,"height":0.05},"start":1.0,"end":2.0}"#,
+        )
+        .unwrap();
+        assert_eq!(read.video, 0);
     }
 
     #[test]

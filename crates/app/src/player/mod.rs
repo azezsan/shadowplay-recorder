@@ -575,9 +575,10 @@ impl PlayerView {
             // its way: that place is the picture meant.
             _ => player.position(),
         };
+        let root = crate::app::recordings_folder(cx);
         let saving = cx.background_spawn({
             let video = video.clone();
-            async move { still::save_picture(&video, at, SystemTime::now()) }
+            async move { still::save_picture(&video, root.as_deref(), at, SystemTime::now()) }
         });
         cx.spawn(async move |this, cx| {
             let saved = saving.await;

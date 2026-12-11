@@ -22,7 +22,7 @@ The pin is in `scripts/ffmpeg.ts`: the release line (`FFMPEG_VERSION`) and, for 
 - **Windows** uses BtbN's shared GPL build for 64-bit Windows (`BtbN/FFmpeg-Builds`), which has the headers, the import libraries, the DLLs and `ffmpeg.exe`. The pinned file is the last build of November 2026. BtbN keeps the last build of each month for two years and deletes daily builds after two weeks, so a pin must name a month's last build.
 - **macOS** uses Homebrew's `ffmpeg`. Homebrew verifies its own downloads and has no way to hold a version, so the script checks that the installed one is from the pinned release line and stops if it is not.
 
-Both are GPL builds: they include x264 and x265. The app is GPL-3.0-or-later (`docs/adr/0002-gpl-licence.md`), so that is allowed. The app ships FFmpeg's DLLs unchanged; the installer must ship BtbN's `LICENSE.txt` with them, and `THIRD-PARTY-NOTICES.md` names the source.
+Both are GPL builds: they include x264 and x265. The app is GPL-3.0-or-later (`docs/adr/0002-gpl-licence.md`), so that is allowed. The app ships FFmpeg's DLLs unchanged; the installer ships BtbN's `LICENSE.txt` with them as `LICENSE-FFmpeg.txt` (`scripts/app-package.ts`), and `THIRD-PARTY-NOTICES.md` names the source.
 
 ## Setting it up
 

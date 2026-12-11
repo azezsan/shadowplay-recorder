@@ -63,8 +63,8 @@ pub fn plan(
     if edit.has_transitions() {
         return Plan::Encode;
     }
-    // Sound and joined clips (#70): a changed sound is mixed, a joined
-    // clip is another file, and a cut is faded so that it does not click.
+    // Sound and joined videos (#70): a changed sound is mixed, a joined
+    // video is another file, and a cut is faded so that it does not click.
     if edit.changes_sound() || edit.footage().len() > 1 {
         return Plan::Encode;
     }

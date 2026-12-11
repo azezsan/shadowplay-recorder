@@ -28,7 +28,7 @@
 //! handed to [`Index::remember`].
 
 mod actions;
-// #43
+// The hover preview (#43).
 mod hover;
 mod index;
 mod listing;
@@ -49,12 +49,12 @@ pub use index::Index;
 pub use listing::{Counts, Filter, Heading, Listing, Row, Show, columns};
 pub use scan::{DEPTH, File, scan};
 pub use text::{length_text, size_text, when_text};
-// #44
+// Match id search (#44).
 pub use text::match_text;
 pub use thumbnails::{THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, THUMBNAILS_HELD, Thumbnails};
 pub use watch::{QUIET, Watcher, watch};
-// #43
-pub use hover::{HOVER_PREVIEW_WIDTH, HoverPreview, REST, Rest};
+// The hover preview (#43).
+pub use hover::{HOVER_PREVIEW_WIDTH, HoverPreview, REST, Rest, plays_a_hover_preview};
 
 /// What a library item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

@@ -9,7 +9,12 @@
 //! - The game capture is only ever aimed at the followed game's own window,
 //!   and only while that window is in front.
 //! - While the game capture has the game, the screen is not captured. The
-//!   two together made one graphics card skip most of its frames.
+//!   two together made one graphics card skip most of its frames. They run
+//!   together only while the game capture tries to attach, for at most
+//!   [`TRY_LENGTH`] a try (`Plan::Both`), so that the recording has the
+//!   screen's picture until the game's comes; once the game capture has
+//!   the game, the screen's is switched off. The same holds while the
+//!   game returns to the front.
 //! - Another window takes the capture only after [`TAKE_OVER`] in front.
 //!   The game capture is then hidden, which makes OBS let go of the game
 //!   without unloading from it, and shown again when the game returns.

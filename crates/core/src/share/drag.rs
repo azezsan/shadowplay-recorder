@@ -3,49 +3,25 @@
 //!
 //! - A drag hands over a file that already exists, as a copy: the app it
 //!   is dropped on gets its own, and the library keeps the video.
-//! - A video that is H.264 at normal brightness plays wherever it is
-//!   dropped, so a drag follows the plan Copy follows
-//!   ([`plan`](super::plan)): the video's own file, a part cut out, or a
-//!   re-encode to fit a size.
-//! - Any other video (HEVC, AV1, HDR) is never handed over as it is. Where
-//!   Copy's plan would not re-encode it, it is re-encoded to H.264 all the
-//!   same, at the reference's quality or inside the size. Such a copy has
-//!   [`CONVERTED`] in its name, so that it is not taken for the part Copy
-//!   cut out of the same video without re-encoding.
+//! - A drag hands over the copy Copy makes ([`copied`](super::copied)):
+//!   the video's own file, a part cut out, or a re-encode to fit a size,
+//!   and never a video that is not H.264 at normal brightness as it is.
 //! - A copy that is not there yet is made first; the drag that asked for
 //!   it hands nothing over, and the next one hands the copy over
 //!   ([`Dragged::ready`]).
 
 use std::path::{Path, PathBuf};
 
-use super::{CopySize, Cut, Plan, Source, Work, budget, can_reuse, copy_file, encode};
+pub use super::{CONVERTED, Picture};
+use super::{CopySize, Cut, Plan, Source, can_reuse, copied};
 
 /// How far the mouse moves with its button down before the press is a
 /// drag and no longer a click, in pixels.
 pub const DRAG_AFTER: f32 = 6.;
-/// What a copy's name ends with when it was re-encoded only because the
-/// video would not play where it is dropped.
-pub const CONVERTED: &str = " H.264";
 
 /// Whether a press that has moved this far, in pixels, is a drag.
 pub fn is_drag(across: f32, down: f32) -> bool {
     across.hypot(down) >= DRAG_AFTER
-}
-
-/// What decides whether a video plays wherever it is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Picture {
-    /// The picture is H.264.
-    pub h264: bool,
-    pub hdr: bool,
-}
-
-impl Picture {
-    /// H.264 at normal brightness: what Discord, a browser and a phone
-    /// all play.
-    pub fn plays_anywhere(self) -> bool {
-        self.h264 && !self.hdr
-    }
 }
 
 /// What a drag hands over.
@@ -69,8 +45,9 @@ impl Dragged {
     }
 }
 
-/// What dragging `cut` of `video` at `size` hands over. `limit` is the
-/// size's limit in bytes, as for [`plan`](super::plan).
+/// What dragging `cut` of `video` at `size` hands over: the copy Copy
+/// makes ([`copied`]). `limit` is the size's limit in bytes, as for
+/// [`plan`](super::plan).
 pub fn dragged(
     recordings_folder: &Path,
     video: &Path,
@@ -80,23 +57,7 @@ pub fn dragged(
     size: CopySize,
     limit: Option<u64>,
 ) -> Dragged {
-    let planned = super::plan(source, cut, limit);
-    let converted = !picture.plays_anywhere() && !matches!(planned.work, Work::Encode(_));
-    if !converted {
-        return Dragged {
-            copy: copy_file(recordings_folder, video, source, &planned, size),
-            plan: planned,
-        };
-    }
-    // With no size to fit there is room for the reference's quality.
-    let room = limit.map_or(f64::INFINITY, budget);
-    let plan = encode(source, cut, room);
-    let copy = copy_file(recordings_folder, video, source, &plan, size).map(|file| {
-        let mut name = file.file_stem().unwrap_or_default().to_os_string();
-        name.push(CONVERTED);
-        name.push(".mp4");
-        file.with_file_name(name)
-    });
+    let (plan, copy) = copied(recordings_folder, video, source, picture, cut, size, limit);
     Dragged { plan, copy }
 }
 
@@ -107,7 +68,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::super::{Encode, FOLDER, SoundPlan, SourceSound};
+    use super::super::{Encode, FOLDER, SoundPlan, SourceSound, Work};
     use super::*;
 
     const H264: Picture = Picture {
@@ -207,7 +168,7 @@ mod tests {
             })
         );
         assert_eq!(dragged.plan.cut, whole());
-        assert_eq!(dragged.copy, shared("Deadlock match 42 H.264.mp4"));
+        assert_eq!(dragged.copy, shared("Deadlock match 42 a9d427c7 H.264.mp4"));
     }
 
     #[test]
@@ -215,7 +176,7 @@ mod tests {
         let dragged = drag(&a_minute(), HDR, whole(), CopySize::Original);
 
         assert_eq!(encode_of(&dragged).video_bits, 12_000_000);
-        assert_eq!(dragged.copy, shared("Deadlock match 42 H.264.mp4"));
+        assert_eq!(dragged.copy, shared("Deadlock match 42 a9d427c7 H.264.mp4"));
     }
 
     #[test]
@@ -252,12 +213,15 @@ mod tests {
         let hevc = drag(&a_minute(), HEVC, cut, CopySize::Original);
 
         assert_eq!(h264.plan.work, Work::CutOut);
-        assert_eq!(h264.copy, shared("Deadlock match 42 (0.05.0-0.17.3).mp4"));
+        assert_eq!(
+            h264.copy,
+            shared("Deadlock match 42 (0.05.0-0.17.3) a9d427c7.mp4")
+        );
         assert_eq!(encode_of(&hevc).video_bits, 12_000_000);
         assert_eq!(hevc.plan.cut, cut);
         assert_eq!(
             hevc.copy,
-            shared("Deadlock match 42 (0.05.0-0.17.3) H.264.mp4")
+            shared("Deadlock match 42 (0.05.0-0.17.3) a9d427c7 H.264.mp4")
         );
     }
 
@@ -271,7 +235,7 @@ mod tests {
             hevc.plan,
             super::super::plan(&a_minute(), whole(), CopySize::Mb20.limit())
         );
-        assert_eq!(hevc.copy, shared("Deadlock match 42 20 MB.mp4"));
+        assert_eq!(hevc.copy, shared("Deadlock match 42 a9d427c7 20 MB.mp4"));
     }
 
     #[test]
@@ -289,7 +253,10 @@ mod tests {
         // 12 Mb/s for ten seconds is 15 MB, inside 92% of 20 MB.
         let encode = encode_of(&dragged);
         assert_eq!(encode.video_bits, 12_000_000);
-        assert_eq!(dragged.copy, shared("Deadlock match 42 20 MB H.264.mp4"));
+        assert_eq!(
+            dragged.copy,
+            shared("Deadlock match 42 a9d427c7 20 MB H.264.mp4")
+        );
 
         // A minute of it would not fit at that quality, and is given
         // what the size has room for.
@@ -317,7 +284,8 @@ mod tests {
             CopySize::Original,
             None,
         );
-        let copy = dir.path().join(FOLDER).join("a H.264.mp4");
+        let name = format!("a {} H.264.mp4", super::super::place_tag(&video));
+        let copy = dir.path().join(FOLDER).join(name);
         assert_eq!(dragged.copy, Some(copy.clone()));
 
         assert_eq!(dragged.ready(&video), None);

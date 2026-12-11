@@ -23,6 +23,7 @@ use crate::app::tests::{click, shown, start_app_with, try_shown};
 use crate::library::LibraryFiles;
 use crate::pages::library;
 use crate::share::{self as panel};
+use recorder_core::share::place_tag;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -275,8 +276,9 @@ fn a_video_that_is_not_h264_is_prepared_first(cx: &mut TestAppContext) {
     until("showed the code", cx, |cx| is_shown(QR, cx));
     let (at, path) = address(cx);
     assert_eq!(video_sent(at, &path, 1).0, Codec::H264);
-    assert_eq!(f.shared(), ["a phone.mp4"]);
-    assert!(page(at, &path).contains("a phone.mp4"));
+    let name = format!("a {} phone.mp4", place_tag(&video));
+    assert_eq!(f.shared(), std::slice::from_ref(&name));
+    assert!(page(at, &path).contains(&name));
 }
 
 #[gpui_kit::test]
@@ -292,7 +294,8 @@ fn an_hdr_video_is_prepared_first(cx: &mut TestAppContext) {
 
     until("showed the code", cx, |cx| is_shown(QR, cx));
     let (at, path) = address(cx);
-    let file = f.folder().join("Shared").join("bright phone.mp4");
+    let name = format!("bright {} phone.mp4", place_tag(&video));
+    let file = f.folder().join("Shared").join(name);
     let facts = recorder_media::open(&file).unwrap().facts().clone();
     let picture = facts.picture.unwrap();
     assert_eq!(picture.codec, Codec::H264);
@@ -332,7 +335,10 @@ fn the_part_cut_in_the_share_panel_is_what_is_sent(cx: &mut TestAppContext) {
         length > Duration::from_secs(4) && length < Duration::from_secs(6),
         "{length:?}"
     );
-    assert_eq!(f.shared(), ["a (0.00.0-0.05.0).mp4"]);
+    assert_eq!(
+        f.shared(),
+        [format!("a (0.00.0-0.05.0) {}.mp4", place_tag(&video))]
+    );
 }
 
 #[gpui_kit::test]

@@ -528,18 +528,23 @@ pub(crate) mod testing {
             self.keeping
         }
 
-        /// Ends a slow save: the clip is written, or the save fails.
+        /// Ends a slow save: the clip is written, or the save fails with
+        /// part of it written, as a recorder that stops half way leaves it.
         pub fn finish_save(&mut self) {
             let Some(file) = self.saving.take() else {
                 return;
             };
+            fs::write(&file, &self.clip).unwrap();
             self.saved = Some(match self.save_failure.clone() {
                 Some(why) => Err(why),
-                None => {
-                    fs::write(&file, &self.clip).unwrap();
-                    Ok(file)
-                }
+                None => Ok(file),
             });
+        }
+
+        /// The save's file is written, and the recorder never says the
+        /// save is over.
+        pub fn forget_save(&mut self) {
+            self.saved = None;
         }
 
         pub fn stops(&self) -> usize {

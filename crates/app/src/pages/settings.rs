@@ -31,7 +31,6 @@ use recorder_core::retention::{self, Limit, Usage};
 use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
 
 use crate::library::LibraryFiles;
-use crate::pages::sound::SoundPage;
 use crate::settings::{SaveError, SettingsStore};
 
 /// Shown on the page's tab.
@@ -107,8 +106,6 @@ pub struct SettingsPage {
     start_with_windows: Result<bool, String>,
     /// Why the last flip of "Start with Windows" did not happen.
     start_with_windows_error: Option<String>,
-    /// The Audio section, which saves its own changes.
-    sound: Entity<SoundPage>,
     library: LibraryFiles,
     /// How much the library under the saved recordings folder holds, as of
     /// the last time it was measured. `None` before the first, and for a
@@ -141,7 +138,6 @@ impl SettingsPage {
         let max_size_gb = input(&draft.max_size_gb);
         let reserve_gb = input(&draft.reserve_gb);
         let stop_delay_seconds = input(&draft.stop_delay_seconds);
-        let sound = cx.new(|cx| SoundPage::new(store.clone(), window, cx));
         let _subscriptions = vec![
             cx.observe(&store, |this, store, cx| {
                 if store.read(cx).saved.recordings_folder != this.measured_folder {
@@ -173,7 +169,6 @@ impl SettingsPage {
             message: None,
             start_with_windows,
             start_with_windows_error: None,
-            sound,
             free_up_space: draft.free_up_space,
             found: Vec::new(),
             cloud_warning: None,
@@ -263,7 +258,7 @@ impl SettingsPage {
             focus_on_match_start: self.focus_on_match_start,
             console_log: self.console_log.clone(),
 
-            // The sound section saves its own changes at once.
+            // The Audio page saves its own changes at once.
             sound: self.store.read(cx).saved.sound.clone(),
 
             // The Quality page's to change; this page saves it as it is.
@@ -751,8 +746,7 @@ impl Render for SettingsPage {
                             .child(retention)
                             .child(stop_delay)
                             .child(focus)
-                            .child(start_with_windows)
-                            .child(self.sound.clone()),
+                            .child(start_with_windows),
                     ),
             )
             .child(
@@ -1233,7 +1227,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_audio_section_is_on_the_page_and_a_save_keeps_its_rows(cx: &mut TestAppContext) {
+    fn the_sound_rows_have_a_page_of_their_own_and_a_save_here_keeps_them(cx: &mut TestAppContext) {
         let mut saved = Settings {
             recordings_folder: Some("D:/Videos".into()),
             ..Settings::default()
@@ -1241,18 +1235,24 @@ mod tests {
         saved.sound.rows[1].muted = true;
         saved.sound.add_app("spotify.exe");
         let f = Fixture::new(saved.clone(), cx);
-
-        let fifth_row = f.in_window(cx, |window, _| {
-            let name = window.try_find((crate::pages::sound::NAME, 4usize))?;
-            Some(name.value().unwrap_or_default().to_string())
-        });
-        assert_eq!(fifth_row.as_deref(), Some("spotify"));
+        let fifth_row = |cx: &mut TestAppContext| {
+            f.in_window(cx, |window, _| {
+                let name = window.try_find((crate::pages::sound::NAME, 4usize))?;
+                Some(name.value().unwrap_or_default().to_string())
+            })
+        };
+        assert_eq!(fifth_row(cx), None, "not on the settings page");
 
         f.type_into(STOP_DELAY, "45", cx);
         f.save(cx);
 
         assert_eq!(f.file().stop_delay_seconds, 45);
         assert_eq!(f.file().sound, saved.sound);
+
+        f.in_window(cx, |window, cx| {
+            open_page(crate::pages::sound::PAGE, window, cx);
+        });
+        assert_eq!(fifth_row(cx).as_deref(), Some("spotify"));
     }
 
     // The library's usage and the rule's limit (#46).

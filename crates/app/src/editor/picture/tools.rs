@@ -32,7 +32,7 @@ use recorder_core::edit::picture::{MARK_COLOUR, Shape, ShapeMark, pen_line};
 use recorder_core::edit::text::{Colour, Font, LARGEST_SIZE, Place, SMALLEST_SIZE, Style, Text};
 
 use super::*;
-use crate::editor::zoom::picture_in;
+use crate::editor::zoom::{picture_in, share_in};
 
 /// The tiles.
 pub const CROP: &str = "picture-editor-crop";
@@ -527,11 +527,8 @@ impl PictureEditor {
     /// The place in the whole picture of a place in the window.
     fn share_of(open: &Open, at: Point<Pixels>) -> Option<(f64, f64)> {
         let place = Self::picture_place(open)?;
-        let across = (at.x - place.origin.x).as_f32() / place.size.width.as_f32();
-        let down = (at.y - place.origin.y).as_f32() / place.size.height.as_f32();
-        let share = (f64::from(across), f64::from(down));
         let (_, shown) = open.shown.as_ref()?;
-        Some(shown.uncropped(share))
+        Some(shown.uncropped(share_in(place, at)))
     }
 
     fn pressed(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {

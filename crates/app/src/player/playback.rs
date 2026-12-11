@@ -328,7 +328,7 @@ impl Playback {
             }
             None => Box::new(|picture| picture),
         };
-        let player = Player::open_edit(recorder_render::clips(edit), plan, options, finish)
+        let player = Player::open_edit(recorder_render::video_pieces(edit), plan, options, finish)
             .map_err(|e| e.to_string())?;
         let loudness = sound::loudness(cx);
         player.set_volume(loudness.volume);
@@ -435,7 +435,7 @@ mod tests {
         );
     }
 
-    // #43
+    // The hover preview (#43).
     #[gpui_kit::test]
     fn a_hover_preview_s_pictures_are_no_wider_than_asked(cx: &mut gpui_kit::TestAppContext) {
         let file = TestVideo {

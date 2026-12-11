@@ -1,6 +1,6 @@
 [package]
 name = "recorder-core"
-description = "Match detection, the recorder interface and ShadowPlay control, independent of the desktop shell"
+description = "The app's logic: match detection, the recorder interface, the library, the edit, sharing and posting, independent of any window, media or graphics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -59,7 +59,6 @@ windows = { version = "0.62", features = [
   # Sound devices and the apps playing sound (`platform/windows_sound.rs`).
   "Win32_Devices_FunctionDiscovery",
   "Win32_Media_Audio",
-  "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",

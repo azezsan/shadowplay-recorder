@@ -184,13 +184,20 @@ fn name(video: &Path, size: u64, modified: u64) -> String {
 }
 
 /// Whether `edit` can be an edit of a video `length` seconds long: its
-/// parts are stretches of it, in its order.
+/// parts are stretches of it, in its order, and its holds show pictures
+/// of it.
 fn suits(edit: &Edit, length: f64) -> bool {
     let mut from = 0.0;
     !edit.parts.is_empty()
-        // Joined clips (#70): a part of another video is not judged by
-        // this one's length.
-        && edit.parts.iter().filter(|part| part.clip == 0).all(|part| {
+        // A part of a joined video is not judged by this one's length.
+        && edit.parts.iter().filter(|part| part.video == 0).all(|part| {
+            if part.is_hold() {
+                // A hold shows one picture: the one at a cut, the last one
+                // before the end, or the end of a part played backwards.
+                // It takes no stretch, so the next part may start before
+                // it.
+                return part.start == part.end && (0.0..=length + 1e-6).contains(&part.start);
+            }
             let fine = part.start >= from && part.end > part.start && part.end <= length + 1e-6;
             from = part.end;
             fine
@@ -306,6 +313,30 @@ mod tests {
 
         assert_eq!(f.draft(&a), Some(edit));
         assert_eq!(f.draft(&b), None);
+    }
+
+    #[test]
+    fn a_draft_that_holds_a_picture_is_given_back() {
+        let mut f = Fixture::new();
+        let a = f.video("a.mp4");
+        let ten = TEN_SECONDS.as_secs_f64();
+        // A hold in the middle, one at the start and one at the very end.
+        let mut held = Edit::of(&a, TEN_SECONDS);
+        assert!(held.hold(4.0));
+        assert!(held.hold(0.0));
+        let length = held.length();
+        assert!(held.hold(length));
+        assert!(held.parts.last().unwrap().is_hold());
+        // A hold before a part played backwards shows the end of its
+        // footage.
+        let mut backwards = cut(&a, 4.0);
+        assert!(backwards.reverse(&[1], ten));
+        assert!(backwards.hold(4.0));
+
+        for edit in [held, backwards] {
+            f.save(&edit);
+            assert_eq!(f.draft(&a), Some(edit));
+        }
     }
 
     #[test]

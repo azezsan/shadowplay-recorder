@@ -262,6 +262,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 Err(format!("The clip could not be written: {why}."))
             }
         });
+        if matches!(self.clip_done, Some(Ok(_))) {
+            self.clip_saved();
+        }
     }
 
     /// The rings nothing uses that hold something: an earlier run's,

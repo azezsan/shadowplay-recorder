@@ -80,7 +80,7 @@ use recorder_core::library::{
 
 use crate::library::{LibraryFiles, Made, thumbnail};
 use crate::player::{self, ItemRequest, PlayerEvent};
-// #43
+// The hover preview (#43).
 use crate::player::Playback;
 use crate::settings::SettingsStore;
 use crate::share::drag;
@@ -286,14 +286,6 @@ pub struct LibraryPage {
     /// Where the list was scrolled to at the last draw.
     scrolled_to: Point<Pixels>,
     _released: Subscription,
-}
-
-/// Whether an item's card may play a hover preview: a video on this PC
-/// that pictures can be read from. A screenshot has nothing to play, and
-/// playing an online-only file would make its provider download it.
-fn plays_a_hover_preview(item: &Item) -> bool {
-    let no_picture = item.facts.is_some_and(|facts| facts.picture.is_none());
-    item.kind.is_video() && !item.is_online_only() && !no_picture
 }
 
 /// An item whose title is being typed.
@@ -729,11 +721,10 @@ impl LibraryPage {
         if self.hovered.as_ref().is_some_and(|f| !listed.contains(f)) {
             self.hovered = None;
         }
-        // #43
         // #43: a file that is gone, or that its provider has since freed,
         // stops previewing. The next draw closes its video.
         let previewing = self.hover_preview.playing();
-        if previewing.is_some_and(|f| !self.item(f).is_some_and(plays_a_hover_preview)) {
+        if previewing.is_some_and(|f| !self.item(f).is_some_and(library::plays_a_hover_preview)) {
             self.hover_preview.stop();
         }
         if let Some(asking) = &mut self.asking {
@@ -1029,7 +1020,7 @@ impl LibraryPage {
     /// #43: the pointer moved on the card of `file`. Its hover preview
     /// starts once the pointer has rested there.
     fn pointer_on_card(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        let plays = self.item(file).is_some_and(plays_a_hover_preview);
+        let plays = self.item(file).is_some_and(library::plays_a_hover_preview);
         let rest = self.hover_preview.pointer_on(file, plays);
         self.follow_the_hover_preview(cx);
         let Some(rest) = rest else {
@@ -1532,7 +1523,7 @@ impl LibraryPage {
                     } else if page.hovered.as_ref() == Some(&file) {
                         page.hovered = None;
                     }
-                    // #43
+                    // The hover preview (#43).
                     if !*hovered {
                         page.hover_preview.pointer_left(&file);
                         page.follow_the_hover_preview(cx);
@@ -1666,7 +1657,7 @@ impl LibraryPage {
                     .on_click(cx.listener(|page, _, _, cx| page.select_all(cx))),
             )
             .child(games)
-            // #44
+            // Match id search (#44).
             .child(
                 div().w(px(SEARCH_WIDTH)).child(
                     Input::new(&search)

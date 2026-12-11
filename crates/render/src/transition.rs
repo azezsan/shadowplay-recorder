@@ -11,7 +11,8 @@
 //! The still is not among the pictures a player or an export hands the
 //! canvas, so it is decoded here, once, on a thread of its own that is
 //! started a little before the transition plays ([`Stills`]). A playing
-//! preview then does not wait at the cut for a seek.
+//! preview then does not wait at the cut for a seek. During an export,
+//! which runs below normal priority, the still is decoded so too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use recorder_core::edit::text::{self as texts, Text};
 use recorder_core::edit::transition::{Kind, Shown, Still};
 use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::{self, Area, Edit};
+use recorder_core::platform::BelowNormal;
 use recorder_media::{DecodeOptions, Decoded, Picture};
 
 use crate::canvas::{Frame, extent};
@@ -69,7 +71,7 @@ impl Transitions {
         size: Size,
     ) -> Result<Picture, Error> {
         let at = picture.starts.as_secs_f64();
-        // Joined clips (#70): a still is decoded from the video its part
+        // Joined videos (#70): a still is decoded from the video its part
         // is of.
         let file_of = |edit: &recorder_core::edit::Edit, still: Still| {
             edit.file_of(&edit.parts[edit.part_at(still.edit)])
@@ -207,6 +209,10 @@ struct Key {
     width: u32,
 }
 
+/// The longest a frame waits for a transition's still. A still takes a
+/// fraction of a second to decode; one that takes this long never comes.
+const STILL_WITHIN: Duration = Duration::from_secs(60);
+
 /// A still that was asked for.
 enum Slot {
     /// Being decoded on its thread.
@@ -233,11 +239,21 @@ impl Stills {
         slots.insert(key.clone(), Slot::Coming);
         drop(slots);
         let stills = self.clone();
+        // An export runs below normal priority, so that a game stays
+        // smooth; its stills are decoded so too.
+        let lowered = recorder_core::platform::is_below_normal();
         let decode = move || {
-            let slot = match decoded(&key.source, key.at, key.width) {
-                Ok(picture) => Slot::Here(Arc::new(picture)),
-                Err(e) => {
+            // A decode that panics is one that failed: whoever waits for
+            // the still is told so.
+            let decoding = || decoded(&key.source, key.at, key.width, lowered);
+            let slot = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(decoding)) {
+                Ok(Ok(picture)) => Slot::Here(Arc::new(picture)),
+                Ok(Err(e)) => {
                     log::warn!("a transition is left out: {e}");
+                    Slot::Failed
+                }
+                Err(_) => {
+                    log::warn!("a transition is left out: decoding its still failed");
                     Slot::Failed
                 }
             };
@@ -258,17 +274,29 @@ impl Stills {
         }
     }
 
-    /// The still, waited for if it is still being decoded. `None` when
-    /// it could not be decoded.
+    /// The still, waited for if it is still being decoded, for at most
+    /// [`STILL_WITHIN`]. `None` when it could not be decoded in that time.
     fn get(&self, key: &Key) -> Option<Arc<Picture>> {
         self.want(key.clone());
         let (slots, arrived) = &*self.0;
         let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = std::time::Instant::now() + STILL_WITHIN;
         loop {
             match slots.get(key) {
                 Some(Slot::Here(picture)) => return Some(picture.clone()),
                 Some(Slot::Coming) => {
-                    slots = arrived.wait(slots).unwrap_or_else(PoisonError::into_inner);
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        log::warn!(
+                            "a transition is left out: its still was not decoded within {} s",
+                            STILL_WITHIN.as_secs()
+                        );
+                        return None;
+                    }
+                    slots = arrived
+                        .wait_timeout(slots, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
                 }
                 Some(Slot::Failed) | None => return None,
             }
@@ -277,8 +305,10 @@ impl Stills {
 }
 
 /// The picture `video` shows at `at`, no wider than `width`, with its HDR
-/// signal kept for the canvas to bring down.
-fn decoded(video: &Path, at: Duration, width: u32) -> Result<Picture, Error> {
+/// signal kept for the canvas to bring down. `lowered` decodes it below
+/// normal priority, with the decoder's own threads.
+fn decoded(video: &Path, at: Duration, width: u32, lowered: bool) -> Result<Picture, Error> {
+    let mut priority = lowered.then(BelowNormal::begin);
     let options = DecodeOptions {
         max_width: width.max(1),
         keep_hdr: true,
@@ -286,6 +316,9 @@ fn decoded(video: &Path, at: Duration, width: u32) -> Result<Picture, Error> {
         ..DecodeOptions::default()
     };
     let mut decoder = recorder_media::open(video)?.decoder(options)?;
+    if let Some(priority) = &mut priority {
+        priority.lower_new_threads();
+    }
     decoder.seek(at)?;
     while let Some(decoded) = decoder.next()? {
         if let Decoded::Picture(picture) = decoded {

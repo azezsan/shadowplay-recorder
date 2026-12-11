@@ -462,9 +462,10 @@ pub fn check(source: &Source, plan: &Plan, limit: Option<u64>, made: u64) -> Che
 }
 
 /// The file a copy made with `plan` to fit `size` is kept in: in the
-/// [`FOLDER`] of the recordings folder, named after the video, the part
-/// and the size, as in `Deadlock match 42 (0.05.0-0.17.3) 20 MB.mp4`.
-/// `None` when nothing is made because the video's own file is the copy.
+/// [`FOLDER`] of the recordings folder, named after the video, the part,
+/// where the video is ([`place_tag`]) and the size, as in
+/// `Deadlock match 42 (0.05.0-0.17.3) 1f2e3d4c 20 MB.mp4`. `None` when
+/// nothing is made because the video's own file is the copy.
 pub fn copy_file(
     recordings_folder: &Path,
     video: &Path,
@@ -480,10 +481,82 @@ pub fn copy_file(
         let part = |time: Duration| time_text(time).replace(':', ".");
         name += &format!(" ({}-{})", part(plan.cut.start), part(plan.cut.end));
     }
+    name += &format!(" {}", place_tag(video));
     if size != CopySize::Original {
         name += &format!(" {}", size.label());
     }
     Some(recordings_folder.join(FOLDER).join(name + ".mp4"))
+}
+
+/// What decides whether a video plays wherever it is pasted or dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// The picture is H.264.
+    pub h264: bool,
+    pub hdr: bool,
+}
+
+impl Picture {
+    /// H.264 at normal brightness: what Discord, a browser and a phone
+    /// all play.
+    pub fn plays_anywhere(self) -> bool {
+        self.h264 && !self.hdr
+    }
+}
+
+/// What a copy's name ends with when it was re-encoded only because the
+/// video would not play everywhere as it is.
+pub const CONVERTED: &str = " H.264";
+
+/// How Copy and a drag make a copy of `cut` of `video` at `size`, and the
+/// file it is kept in (`None` when the video's own file is the copy).
+/// `limit` is the size's limit in bytes, as for [`plan`].
+///
+/// A copy is H.264 with AAC. A video that is H.264 at normal brightness
+/// follows [`plan`]: its own file, a part cut out, or a re-encode to fit
+/// the size. Any other video (HEVC, AV1, HDR) is never handed over as it
+/// is: where [`plan`] would not re-encode it, it is re-encoded to H.264
+/// all the same, at the reference's quality or inside the size. Such a
+/// copy has [`CONVERTED`] in its name, so that it is not taken for a part
+/// cut out of the same video without re-encoding.
+pub fn copied(
+    recordings_folder: &Path,
+    video: &Path,
+    source: &Source,
+    picture: Picture,
+    cut: Cut,
+    size: CopySize,
+    limit: Option<u64>,
+) -> (Plan, Option<PathBuf>) {
+    let planned = plan(source, cut, limit);
+    let converted = !picture.plays_anywhere() && !matches!(planned.work, Work::Encode(_));
+    if !converted {
+        let copy = copy_file(recordings_folder, video, source, &planned, size);
+        return (planned, copy);
+    }
+    // With no size to fit there is room for the reference's quality.
+    let room = limit.map_or(f64::INFINITY, budget);
+    let plan = encode(source, cut, room);
+    let copy = copy_file(recordings_folder, video, source, &plan, size).map(|file| {
+        let mut name = file.file_stem().unwrap_or_default().to_os_string();
+        name.push(CONVERTED);
+        name.push(".mp4");
+        file.with_file_name(name)
+    });
+    (plan, copy)
+}
+
+/// Eight hex digits that tell two videos of the same name apart by where
+/// they are, for the names of the copies made of them. The same for the
+/// same path in every version of the app (FNV-1a).
+pub fn place_tag(video: &Path) -> String {
+    let hash = video
+        .to_string_lossy()
+        .bytes()
+        .fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+    format!("{hash:08x}")
 }
 
 /// Whether `copy` can stand in for a new copy of `video`: it exists, has
@@ -866,6 +939,25 @@ mod tests {
     }
 
     #[test]
+    fn copies_of_two_videos_of_the_same_name_are_kept_apart() {
+        let source = a_minute();
+        let recordings = Path::new("recordings");
+        let plan = plan(&source, cut(5., 17.3), CopySize::Mb20.limit());
+        let copy = |video: &str| {
+            copy_file(recordings, Path::new(video), &source, &plan, CopySize::Mb20).unwrap()
+        };
+
+        let deadlock = copy("recordings/Deadlock/clip.mp4");
+        assert_ne!(deadlock, copy("recordings/Elden Ring/clip.mp4"));
+        assert_eq!(deadlock, copy("recordings/Deadlock/clip.mp4"));
+        // The tag is the same in every version of the app.
+        assert_eq!(
+            place_tag(Path::new("recordings/Deadlock/clip.mp4")),
+            "6a1890f7"
+        );
+    }
+
+    #[test]
     fn a_copy_is_named_with_the_part_and_the_size_in_the_shared_folder() {
         let source = a_minute();
         let recordings = Path::new("recordings");
@@ -878,15 +970,15 @@ mod tests {
 
         assert_eq!(
             named(cut(5., 17.3), CopySize::Mb20),
-            shared("Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3) 20 MB.mp4")
+            shared("Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3) 700173cd 20 MB.mp4")
         );
         assert_eq!(
             named(cut(0., 60.), CopySize::Mb20),
-            shared("Deadlock 2026-12-10 21-03-11 match 42 20 MB.mp4")
+            shared("Deadlock 2026-12-10 21-03-11 match 42 700173cd 20 MB.mp4")
         );
         assert_eq!(
             named(cut(5., 17.3), CopySize::Original),
-            shared("Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3).mp4")
+            shared("Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3) 700173cd.mp4")
         );
         // The video's own file is the copy: nothing is made.
         assert_eq!(named(cut(0., 60.), CopySize::Original), None);
@@ -895,11 +987,11 @@ mod tests {
 
     #[test]
     fn a_copy_is_no_recording_to_the_retention_rule() {
-        let name = "Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3) 20 MB";
+        let name = "Deadlock 2026-12-10 21-03-11 match 42 (0.05.0-0.17.3) 700173cd 20 MB";
 
         assert_eq!(crate::recording_name::read(name), None);
         assert_eq!(
-            crate::recording_name::read("Deadlock 2026-12-10 21-03-11 match 42 20 MB"),
+            crate::recording_name::read("Deadlock 2026-12-10 21-03-11 match 42 700173cd 20 MB"),
             None
         );
     }

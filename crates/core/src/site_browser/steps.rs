@@ -97,7 +97,7 @@ pub enum Action {
     /// somewhere else. Instagram keeps a caption only then (#55).
     LeaveField,
 
-    // #58
+    // The temporary link (#58).
     /// Wait until the page shows none of these texts (ignoring case), such
     /// as a site's own "Uploading...".
     WaitUntilGone(Vec<String>),
@@ -117,6 +117,10 @@ pub struct Step {
     /// The site window is on screen while this step waits, for a step the
     /// user does.
     pub shown: bool,
+    /// Buttons of prompts the site may put over the page while this step
+    /// waits. Any that shows is pressed on the next look, and costs no
+    /// wait when it does not.
+    pub dismissing: Vec<Target>,
 }
 
 impl Step {
@@ -127,6 +131,7 @@ impl Step {
             wait,
             optional: false,
             shown: false,
+            dismissing: Vec::new(),
         }
     }
 
@@ -172,7 +177,7 @@ impl Step {
         Self::new(name, Action::LeaveField, Wait::Small)
     }
 
-    // #58
+    // The temporary link (#58).
     pub fn wait_until_gone(name: &'static str, texts: &[&str]) -> Self {
         let texts = texts.iter().map(|text| text.to_string()).collect();
         Self::new(name, Action::WaitUntilGone(texts), Wait::Small)
@@ -192,6 +197,12 @@ impl Step {
     /// Puts the site window on screen while this step waits.
     pub fn shown(mut self) -> Self {
         self.shown = true;
+        self
+    }
+
+    /// Presses any of `prompts` that shows while this step waits.
+    pub fn dismissing(mut self, prompts: impl IntoIterator<Item = Target>) -> Self {
+        self.dismissing.extend(prompts);
         self
     }
 }

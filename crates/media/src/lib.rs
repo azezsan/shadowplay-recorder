@@ -94,7 +94,7 @@ pub use gif::GifEncoder;
 // The sound of an edit, and an edit of more than one video (#70).
 mod edit_decoder;
 mod edit_sound;
-pub use edit_decoder::{Clip, EditDecoder};
+pub use edit_decoder::{EditDecoder, VideoPieces};
 pub use edit_sound::{AddedSound, CUT_FADE, EditSound, SoundBlock, SoundPlan, SoundStretch};
 
 /// Why a file could not be opened, decoded or played.

@@ -60,7 +60,7 @@ mod look_back;
 // Posting to sites and their accounts (#53).
 mod posting;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -109,26 +109,70 @@ const ENCODER_MEMORY_FILE: &str = "encoders.json";
 /// instant replay held while the look-back window shows it.
 const LOOK_BACK_FOLDER: &str = "look-back";
 
+/// Where the app keeps its own files on this PC: the one place that
+/// works the folders out. A PC without a local data folder has none, and
+/// the app then runs without remembering.
+#[derive(Clone, Debug)]
+pub struct AppFiles {
+    /// The app's folder in the local data folder.
+    data: Option<PathBuf>,
+    /// The settings file, in the config folder.
+    settings: Option<PathBuf>,
+}
+
+impl AppFiles {
+    fn of_this_pc() -> Self {
+        Self {
+            data: dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER)),
+            settings: dirs::config_dir().map(|folder| folder.join(DATA_FOLDER).join(SETTINGS_FILE)),
+        }
+    }
+
+    /// The app's folder in the local data folder.
+    pub fn data(&self) -> Option<&Path> {
+        self.data.as_deref()
+    }
+
+    /// The file or folder `name` in the app's local data folder.
+    pub fn in_data(&self, name: &str) -> Option<PathBuf> {
+        self.data.as_ref().map(|folder| folder.join(name))
+    }
+
+    /// Which other recorders the user was told about.
+    pub fn told(&self) -> Option<PathBuf> {
+        self.in_data(TOLD_FILE)
+    }
+
+    /// What the recorder learns about video encoders that fail.
+    pub fn encoder_memory(&self) -> Option<PathBuf> {
+        self.in_data(ENCODER_MEMORY_FILE)
+    }
+
+    /// Look back (#89): where what instant replay holds is fetched to.
+    pub fn look_back(&self) -> Option<PathBuf> {
+        self.in_data(LOOK_BACK_FOLDER)
+    }
+}
+
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
     update::startup();
+    let files = AppFiles::of_this_pc();
     let (events, received) = async_channel::unbounded();
     let activity = activity::install(events.clone());
-    let data_folder = dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER));
-    let log_folder = data_folder.map(|folder| folder.join(LOG_FOLDER));
+    let log_folder = files.in_data(LOG_FOLDER);
     if let Some(folder) = &log_folder {
         activity.write_to(folder);
     }
 
     // Before anything else starts, so a second launch only hands over.
-    let _first_copy = match claim_single_instance(&events) {
+    let _first_copy = match claim_single_instance(files.data(), &events) {
         Some(Claim::AlreadyRunning) => return ExitCode::SUCCESS,
         Some(Claim::First(first_copy)) => Some(first_copy),
         None => None,
     };
 
-    let settings_path =
-        dirs::config_dir().map(|folder| folder.join(DATA_FOLDER).join(SETTINGS_FILE));
+    let settings_path = files.settings.clone();
     let (settings, root_change) = settings_path
         .as_deref()
         .map(load_settings)
@@ -143,13 +187,10 @@ fn main() -> ExitCode {
         },
         dirs::desktop_dir(),
     );
-    let relaunch_marker =
-        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(update::RELAUNCH_MARKER));
+    let relaunch_marker = files.in_data(update::RELAUNCH_MARKER);
     let after_update = relaunch_marker
         .as_deref()
         .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
-    let encoder_memory =
-        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(ENCODER_MEMORY_FILE));
     let hidden = starts_hidden(std::env::args(), false, after_update);
     // `--play <video>` plays a video file at start.
     if let Some(video) = std::env::args().skip_while(|arg| arg != "--play").nth(1) {
@@ -163,8 +204,8 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
-            let library = match dirs::data_local_dir() {
-                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
+            let library = match files.data() {
+                Some(folder) => LibraryFiles::in_folder(folder),
                 None => LibraryFiles::in_memory(),
             };
             // The folder today's app recorded in has just become a game's
@@ -180,17 +221,14 @@ fn main() -> ExitCode {
                     );
                 }
             }
-            let told_file =
-                dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
-            let marks_file = dirs::data_local_dir()
-                .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
+            // Marks are in the library's index; an earlier version kept
+            // them in a file of their own.
+            if let Some(marks_file) = files.in_data(recorder_core::marks::FILE) {
+                library.index(|index| recorder_core::marks::move_into(&marks_file, index));
+            }
             let engine = engine::spawn(
                 settings.clone(),
-                told_file,
-                encoder_memory,
-                marks_file,
-                dirs::data_local_dir()
-                    .map(|folder| folder.join(DATA_FOLDER).join(LOOK_BACK_FOLDER)),
+                files.clone(),
                 library.clone(),
                 events.clone(),
             );
@@ -244,22 +282,18 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            if let Some(folder) = dirs::data_local_dir() {
-                player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
-                share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
-                // The seek bar's ticks (#41) are read from the file the
-                // engine writes marks to.
-                let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
-                player::marks::keep_in(marks_file, cx);
+            if let Some(folder) = files.data() {
+                player::sound::remember_in(folder.join(LOUDNESS_FILE), cx);
+                share::remember_in(folder.join(SHARE_FILE), cx);
                 // Posting (#53): what it remembers and the copies it makes.
                 // Before the window, which holds on to it.
-                posting::init(&folder.join(DATA_FOLDER), cx);
+                posting::init(folder, cx);
             }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
             );
-            if let Some(data_folder) = dirs::data_local_dir() {
-                site_window::init(data_folder.join(DATA_FOLDER), cx);
+            if let Some(folder) = files.data() {
+                site_window::init(folder.to_path_buf(), cx);
                 if let Some((site, address)) = site_window::asked_for(std::env::args()) {
                     site_window::open(&site, Some(&address), Placement::OnScreen, cx);
                 }
@@ -292,10 +326,9 @@ fn load_settings(path: &Path) -> (Settings, RootChange) {
 
 /// `None` if the claim could not be made at all; the app then runs without
 /// the guarantee rather than not at all.
-fn claim_single_instance(events: &Sender<AppEvent>) -> Option<Claim> {
-    let folder = dirs::data_local_dir()?.join(DATA_FOLDER);
+fn claim_single_instance(folder: Option<&Path>, events: &Sender<AppEvent>) -> Option<Claim> {
     let events = events.clone();
-    single_instance::claim(&folder, move || {
+    single_instance::claim(folder?, move || {
         let _ = events.send_blocking(AppEvent::ShowWindow);
     })
     .inspect_err(|e| log::warn!("could not check for another copy: {e}"))

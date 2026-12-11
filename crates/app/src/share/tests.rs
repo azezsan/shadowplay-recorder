@@ -24,6 +24,7 @@ use crate::app::tests::{click, send, shown, start_app_with, try_shown};
 use crate::library::LibraryFiles;
 use crate::pages::library;
 use crate::player;
+use recorder_core::share::place_tag;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
@@ -490,7 +491,7 @@ fn a_part_that_fits_is_cut_out_into_the_shared_folder_and_copied(cx: &mut TestAp
     });
 
     // Named with the part and the size.
-    let name = "a match (0.00.0-0.02.0) 20 MB.mp4";
+    let name = &*format!("a match (0.00.0-0.02.0) {} 20 MB.mp4", place_tag(&video));
     assert_eq!(f.shared(), [name]);
     let copy = f.folder().join("Shared").join(name);
     assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
@@ -514,8 +515,9 @@ fn a_video_too_big_for_the_size_is_re_encoded_to_fit(cx: &mut TestAppContext) {
         try_shown(COPY_STATE, cx).as_deref() == Some(COPIED)
     });
 
-    assert_eq!(f.shared(), ["a 20 MB.mp4"]);
-    let copy = f.folder().join("Shared").join("a 20 MB.mp4");
+    let name = format!("a {} 20 MB.mp4", place_tag(&video));
+    assert_eq!(f.shared(), std::slice::from_ref(&name));
+    let copy = f.folder().join("Shared").join(name);
     assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
     let made = fs::metadata(&copy).unwrap().len();
     assert!(made <= 200_000, "{made}");
@@ -537,6 +539,27 @@ fn the_original_is_copied_whatever_its_size(cx: &mut TestAppContext) {
 
     assert_eq!(shown(COPY_STATE, cx), COPIED);
     assert_eq!(f.on_clipboard(), [video]);
+}
+
+#[gpui_kit::test]
+fn copy_of_an_hevc_video_puts_an_h264_copy_on_the_clipboard(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put("Deadlock/a.mp4", &TestVideo::new(TestCodec::Hevc), HOUR);
+    f.share(&video, cx);
+
+    // It fits every size whole, and is still not handed over as it is.
+    click(size_id(CopySize::Original), cx);
+    click(COPY, cx);
+    until("copied the video", cx, |cx| {
+        try_shown(COPY_STATE, cx).as_deref() == Some(COPIED)
+    });
+
+    let name = format!("a {} H.264.mp4", place_tag(&video));
+    assert_eq!(f.shared(), std::slice::from_ref(&name));
+    let copy = f.folder().join("Shared").join(name);
+    assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
+    let facts = recorder_media::open(&copy).unwrap().facts().clone();
+    assert_eq!(facts.picture.unwrap().codec, Codec::H264);
 }
 
 #[gpui_kit::test]
@@ -581,7 +604,8 @@ fn copy_on_a_part_too_long_copies_its_end(cx: &mut TestAppContext) {
 
     let shared = f.shared();
     assert_eq!(shared.len(), 1);
-    assert!(shared[0].ends_with("-0.12.0) 20 MB.mp4"), "{shared:?}");
+    let end = format!("-0.12.0) {} 20 MB.mp4", place_tag(&video));
+    assert!(shared[0].ends_with(&end), "{shared:?}");
     let copy = f.folder().join("Shared").join(&shared[0]);
     let length = recorder_media::open(&copy).unwrap().facts().length;
     assert!(length < Duration::from_secs(11), "{length:?}");

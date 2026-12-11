@@ -108,17 +108,6 @@ jobs:
           path: ${{ runner.temp }}/obs-runtime
           key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
       - run: cargo build --release --locked -p recorder-app -p recorder-process
-      # The app loads FFmpeg's libraries from its own folder.
-      - name: Put the app and FFmpeg's libraries in one folder
-        run: |
-          mkdir recorder-app
-          cp target/release/recorder-app.exe recorder-app/
-          cp .ffmpeg/bin/{avcodec,avformat,avutil,swresample,swscale}-*.dll recorder-app/
-      - uses: actions/upload-artifact@v7
-        with:
-          name: recorder-app-windows
-          path: recorder-app/
-          if-no-files-found: error
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
@@ -127,6 +116,14 @@ jobs:
       # No earlier release is fetched, so no small update package is made.
       - name: Pack the Setup
         run: node scripts/app-package.ts pack --no-previous
+      # The files the Setup installs, as they were staged for it: the app,
+      # FFmpeg's libraries, the recorder process and the OBS runtime, so
+      # the unpacked app can record too.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: recorder-app-windows
+          path: target/app-package/files/
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
           name: recorder-app-setup

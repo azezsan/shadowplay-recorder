@@ -117,6 +117,7 @@ pub fn run(site: &Site, steps: &[Step], page: &mut dyn Page, host: &mut dyn Host
                     }
                 }
                 window.set(step.shown.then_some(Shown::Step), host);
+                dismiss_prompts(site, step, page);
 
                 match attempt(site, step, look.as_ref(), page) {
                     Ok(Attempt::Done(found)) => {
@@ -151,6 +152,18 @@ pub fn run(site: &Site, steps: &[Step], page: &mut dyn Page, host: &mut dyn Host
         }
         window.set(None, host);
         return Outcome::Posted { link };
+    }
+}
+
+/// Presses the button of each prompt the step dismisses that is on the
+/// page now. A prompt that is not there is no matter.
+fn dismiss_prompts(site: &Site, step: &Step, page: &mut dyn Page) {
+    for prompt in &step.dismissing {
+        if let Ok(Some(found)) = page.find(prompt)
+            && page.click(found.x, found.y).is_ok()
+        {
+            log::info!("{}: dismissed a prompt at step {}", site.name, step.name);
+        }
     }
 }
 
@@ -227,7 +240,7 @@ fn attempt(
             }
             Attempt::NotYet
         }
-        // #58
+        // The temporary link (#58).
         Action::WaitUntilGone(texts) => {
             for text in texts {
                 if page.has_text(text)? {
@@ -791,7 +804,7 @@ mod tests {
         }
     }
 
-    // #58
+    // The temporary link (#58).
     #[test]
     fn a_step_can_wait_until_the_page_no_longer_shows_a_text() {
         let world = World::default();
