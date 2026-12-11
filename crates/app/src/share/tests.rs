@@ -303,7 +303,6 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     let unbuilt = [
         "TikTok",
         "Instagram",
-        "YouTube",
         "Everywhere",
         "Temporary link",
     ];
@@ -314,6 +313,8 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     // X is built (#53). Until a tile is chosen the main button says so.
     assert!(is_shown(site::site_id("x"), cx));
     assert_eq!(label(site::POST, cx), site::CHOOSE_WHERE);
+    // So is YouTube (#56).
+    assert!(is_shown(site::site_id("youtube"), cx));
 }
 
 #[gpui_kit::test]
