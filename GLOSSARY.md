@@ -435,6 +435,22 @@ _Avoid_: Compositor, preview renderer, export renderer
 One picture of an edit as the renderer draws it, at the size asked for. A picture is what a video file holds; a frame is what is shown or exported.
 _Avoid_: Rendered image, output picture
 
+**Text**:
+Words laid over the video for a while, as part of an edit: with a font, a size, a colour, a style, a place and a motion in and out. It sits on its footage, so cutting footage away before it does not move it off the moment it labels.
+_Avoid_: Caption (that is text made from speech), title, overlay, label
+
+**Chip**:
+A text as the editor's timeline shows it: a bar under the parts, as long as the text shows. It is moved by its middle and trimmed by its edges.
+_Avoid_: Bar, clip, item
+
+**Style**:
+How a text is set off from the picture behind it: plain, on a box, with a shadow or with an outline.
+_Avoid_: Effect, preset
+
+**Motion**:
+How a text arrives or leaves: at once, fading, sliding or popping. Each takes three tenths of a second.
+_Avoid_: Animation, transition (that is between two parts)
+
 ### NVIDIA
 
 **Overlay**:

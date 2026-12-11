@@ -125,3 +125,20 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the system's random bytes for the one-time address of Send to phone.
 - **Source**: <https://github.com/rust-random/getrandom> at 0.4.
 - **Licence**: MIT or Apache License 2.0.
+
+## cosmic-text
+
+- **What**: lays out the words of a text over the video and fills in its letters.
+- **Source**: <https://github.com/pop-os/cosmic-text> at 0.19, with `swash` and `zeno` (letters), `harfrust` (shaping), `skrifa` and `read-fonts` (font files) and `fontdb`.
+- **Licence**: MIT or Apache License 2.0 (cosmic-text, swash, zeno, skrifa, read-fonts); MIT (harfrust, fontdb).
+
+## Fonts
+
+The fonts a text over the video can be set in. Each is compiled into the app unchanged, from <https://github.com/google/fonts>, and is licensed under the SIL Open Font License, Version 1.1 (<https://openfontlicense.org>). The full licence of each, with its copyright notice, is the `-OFL.txt` file beside the font in `crates/render/fonts`.
+
+- **Poppins** (Bold): Copyright 2020 The Poppins Project Authors (<https://github.com/itfoundry/Poppins>).
+- **Anton** (Regular): Copyright 2020 The Anton Project Authors (<https://github.com/googlefonts/AntonFont.git>).
+- **Bebas Neue** (Regular): Copyright © 2010 by Dharma Type.
+- **DM Serif Display** (Regular): Copyright 2014-2018 Adobe (<http://www.adobe.com/>), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe in the United States and/or other countries. Copyright 2019 Google LLC.
+- **Pacifico** (Regular): Copyright 2018 The Pacifico Project Authors (<https://github.com/googlefonts/Pacifico>).
+- **Space Mono** (Bold): Copyright 2016 The Space Mono Project Authors (<https://github.com/googlefonts/spacemono>).

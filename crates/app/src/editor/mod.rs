@@ -16,6 +16,8 @@
 //! - `export` makes the file on a thread of its own.
 //! - `drafts` saves the edit by itself, offers it again when the video is
 //!   reopened, and asks before work is left.
+//! - `text` is the Text tile, the chips of the texts under the parts and
+//!   the panel beside the preview.
 //!
 //! What later tickets add goes here: a tile is one entry in the row of
 //! tiles and one `Request`, a track is one more row under the parts, and

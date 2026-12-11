@@ -8,7 +8,9 @@
 //!   passes each of its pictures through one.
 //! - [`EditFrames`] draws the frame of an edit at a time, at a size: what
 //!   the editor's preview shows and what an export encodes. For now an
-//!   edit is parts of one video, so its frame is that video's picture.
+//!   edit is parts of one video with texts over them, so its frame is
+//!   that video's picture with the texts on show laid over it
+//!   ([`Canvas::draw_edit`], which the preview calls too).
 //! - [`export`] writes an edit to a file beside its source: copied when
 //!   the edit only trims on key frames, and otherwise every frame drawn
 //!   by [`EditFrames`] and encoded.

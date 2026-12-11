@@ -14,6 +14,7 @@
 //! - `export` says how an edit is written to a file (copied or encoded) and
 //!   under which name.
 //! - `keys` is what each key asks of the editor.
+//! - `text` is the texts laid over the video and their rules.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
 //!
