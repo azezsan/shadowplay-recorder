@@ -255,9 +255,17 @@ impl Index {
             }
             listed.insert(path, row);
         }
-        // What is left has no file. Rows outside `root` belong to another
-        // recordings folder and are not this scan's to judge.
-        for path in rows.keys().filter(|path| Path::new(path).starts_with(root)) {
+        // What is left had no file when the folder was scanned. Rows
+        // outside `root` belong to another recordings folder and are not
+        // this scan's to judge. A file that is there now arrived, or got
+        // its name, after the scan began: its row was written since and
+        // stays, or a clip just made, a rename or a kept mark would be
+        // lost.
+        let gone = |path: &&String| {
+            let path = Path::new(path);
+            path.starts_with(root) && !path.exists()
+        };
+        for path in rows.keys().filter(gone) {
             changes.execute("DELETE FROM items WHERE path = ?1", [path])?;
         }
         changes.commit()?;
@@ -627,6 +635,29 @@ mod tests {
         f.put("a.mp4", b"1");
 
         assert_eq!(f.item("a.mp4").kind, Kind::Recording);
+    }
+
+    #[test]
+    fn a_row_written_after_the_scan_began_is_not_deleted_by_it() {
+        let mut f = Fixture::new();
+        let old = f.put("a.mp4", b"1");
+        let root = f.root();
+        // The scan sees the folder before the clip is made and before the
+        // recording is renamed; the index hears of both before the scan
+        // is listed.
+        let scanned = scan(&root).unwrap();
+        let clip = f.put("clip.mp4", b"2");
+        f.index.made(&clip, Kind::Clip);
+        f.index.keep(&old, true).unwrap();
+        let renamed = root.join("ace.mp4");
+        fs::rename(&old, &renamed).unwrap();
+        f.index.moved(&old, &renamed);
+
+        f.index.list(&root, scanned);
+
+        assert_eq!(f.index.made_as(&clip), Some(Kind::Clip));
+        assert_eq!(f.item("clip.mp4").kind, Kind::Clip);
+        assert!(f.item("ace.mp4").kept);
     }
 
     #[test]
