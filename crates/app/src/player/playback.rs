@@ -22,14 +22,15 @@
 //! the last one in [`Playback::close`]: a view must call that when it is
 //! done with a video, since dropping the value cannot reach GPUI.
 
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
-use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
+use recorder_media::{
+    Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Piece, Player, PlayerOptions,
+};
 use recorder_render::{Renderer, Size};
 
 use super::sound;
@@ -242,13 +243,14 @@ impl Playback {
 
 // The editor's preview (#61).
 impl Playback {
-    /// Opens `parts` of `video`, each a stretch of time in the file, to
-    /// play one after another as one video: paused on the first picture
-    /// and heard, as [`open`](Self::open) does a whole video. Every time
-    /// its player takes or gives is a time in that result.
-    pub fn open_parts(
+    /// Opens `pieces` of a video, each a stretch of the file at its own
+    /// pace (#64), to play one after another as one video: paused on the
+    /// first picture and heard, as [`open`](Self::open) does a whole
+    /// video. Every time its player takes or gives is a time in that
+    /// result. This is the preview of an edit.
+    pub fn open_paced(
         video: &Path,
-        parts: Vec<Range<Duration>>,
+        pieces: Vec<Piece>,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -264,7 +266,7 @@ impl Playback {
             Some(renderer) => drawn_by(renderer, room.clone()),
             None => Box::new(|picture| picture),
         };
-        let player = Player::open_parts(video, options, parts, finish)?;
+        let player = Player::open_paced(video, options, pieces, finish)?;
         let loudness = sound::loudness(cx);
         player.set_volume(loudness.volume);
         player.set_muted(loudness.muted);

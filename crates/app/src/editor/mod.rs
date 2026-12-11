@@ -26,9 +26,10 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Speed, reverse and hold (#64).
+pub mod pace;
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -137,6 +138,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Speed, reverse and hold (#64).
+    sliders: pace::Sliders,
 }
 
 /// The video in the editor.
@@ -147,8 +150,8 @@ struct Open {
     /// Why the video cannot be edited, when it cannot.
     error: Option<String>,
     playback: Option<Playback>,
-    /// The footage the preview plays: the edit's, as of when it opened.
-    footage: Vec<Range<Duration>>,
+    /// The runs the preview plays: the edit's, as of when it opened.
+    runs: Vec<edit::pace::Run>,
     /// The places of the chosen parts.
     chosen: BTreeSet<usize>,
     /// The export being made.
@@ -156,6 +159,8 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
+    // Speed, reverse and hold (#64).
+    pacing: pace::Pacing,
 }
 
 /// What became of the last export.
@@ -188,8 +193,9 @@ impl Open {
         if let Some(old) = self.playback.take() {
             old.close(cx);
         }
-        self.footage = self.history.edit().footage();
-        match Playback::open_parts(&self.video, self.footage.clone(), cx) {
+        self.runs = self.history.edit().runs();
+        let pieces = recorder_render::pieces(self.history.edit());
+        match Playback::open_paced(&self.video, pieces, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -238,6 +244,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            sliders: pace::Sliders::new(cx),
         };
         view.take_asked(&asked, cx);
         view
@@ -274,12 +281,13 @@ impl EditorView {
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
             drafting: drafts::Drafting::of(&untouched, draft),
+            pacing: pace::Pacing::of(&video),
             history: History::new(untouched),
             video,
             title,
             error,
             playback: None,
-            footage: Vec::new(),
+            runs: Vec::new(),
             chosen: BTreeSet::new(),
             job: None,
             said: None,
@@ -340,7 +348,14 @@ impl EditorView {
             }
             Request::Undo => return self.change(History::undo, cx),
             Request::Redo => return self.change(History::redo, cx),
-            Request::StepBack => return open.chosen.clear(),
+            Request::StepBack => return open.step_back(),
+            // Speed, reverse and hold (#64).
+            Request::SpeedSheet
+            | Request::Speed(_)
+            | Request::Reverse
+            | Request::Smooth(_)
+            | Request::Hold
+            | Request::HoldLength(_) => return self.pace(request, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -370,6 +385,13 @@ impl EditorView {
             | Request::Undo
             | Request::Redo
             | Request::StepBack => {}
+            // Speed, reverse and hold (#64).
+            Request::SpeedSheet
+            | Request::Speed(_)
+            | Request::Reverse
+            | Request::Smooth(_)
+            | Request::Hold
+            | Request::HoldLength(_) => {}
         }
     }
 
@@ -389,7 +411,7 @@ impl EditorView {
         open.chosen.clear();
         open.said = None;
         let after = open.history.edit();
-        if after.footage() != open.footage {
+        if after.runs() != open.runs {
             let to = after.edit_time(before.source_time(at));
             open.preview(edit::time(to), cx);
         }
@@ -544,16 +566,18 @@ impl EditorView {
         let edit = open.history.edit();
         let length = edit.length().max(0.001);
         let count = edit.parts.len();
+        // Each part is as wide as the time it plays for (#64).
+        let lengths = edit.lengths();
         let cards = edit.parts.iter().enumerate().map(|(place, part)| {
             let chosen = open.chosen.contains(&place);
-            let text = time_text(edit::time(part.length()));
+            let text = pace::card_text(part, lengths[place]);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
                 .aria_label(format!("Part {} of {count}, {text}", place + 1))
                 .aria_selected(chosen)
                 .test_support()
-                .w(relative((part.length() / length) as f32))
+                .w(relative((lengths[place] / length) as f32))
                 .min_w(px(6.))
                 .h_full()
                 .overflow_hidden()
@@ -607,6 +631,7 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        self.follow_the_edit(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -753,7 +778,9 @@ impl Render for EditorView {
                             || open.chosen.len() >= open.history.edit().parts.len(),
                     )
                     .on_click(ask(Request::Delete)),
-            );
+            )
+            // Speed, reverse and hold (#64).
+            .children(self.pace_tiles(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
@@ -774,7 +801,8 @@ impl Render for EditorView {
                     .gap_3()
                     .px_4()
                     .pb_4()
-                    .child(preview)
+                    // The speed sheet opens beside the picture (#64).
+                    .child(pace::beside(preview, self.speed_sheet(open, cx)))
                     .child(transport)
                     .child(tiles)
                     .children(timeline),
