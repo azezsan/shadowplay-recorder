@@ -697,4 +697,17 @@ mod tests {
         assert!(near(edit.text_span(place).unwrap().1, 9.0));
         assert!(near(edit.texts[place].end, 18.0));
     }
+
+    #[test]
+    fn a_text_added_on_a_part_played_backwards_shows_for_its_time() {
+        let mut edit = twenty_seconds();
+        assert!(edit.reverse(&[0], f64::INFINITY));
+        let place = edit.add_text(2.0);
+
+        let (start, end) = edit.text_span(place).expect("on show");
+        assert!(near(start, 2.0) && near(end, 7.0), "{start} to {end}");
+        assert!(edit.move_text(place, 4.0));
+        let (start, end) = edit.text_span(place).expect("on show");
+        assert!(near(start, 4.0) && near(end, 9.0), "{start} to {end}");
+    }
 }
