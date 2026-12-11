@@ -15,9 +15,11 @@
 //! was cancelled leaves nothing.
 //!
 //! What to make (which of the two, and the recipe's numbers) is decided
-//! by the core's `share::plan`. An HDR video is re-encoded without being
-//! brought down to normal brightness: that waits for the compositor
-//! (`docs/adr/0003-one-renderer-for-preview-and-export.md`).
+//! by the core's `share::plan`. An HDR video is brought down to normal
+//! brightness by the renderer, which [`encode_through`] takes as the
+//! finish of every picture
+//! (`docs/adr/0003-one-renderer-for-preview-and-export.md`); [`encode`]
+//! by itself re-encodes it washed out.
 
 use std::ffi::c_int;
 use std::fs;
@@ -48,6 +50,10 @@ pub struct Recipe {
     /// The picture's bits a second.
     pub video_bits: u64,
     pub sound: CopySound,
+    /// Encode the picture on the processor, whatever else could. Its
+    /// encoder is the one known to hold the bits a second asked for, so
+    /// the rewrite of a copy that came out too big uses it.
+    pub on_the_processor: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,8 +173,37 @@ pub fn encode(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
+    encode_with(video, part, recipe, to, None, progress, cancel)
+}
+
+/// As [`encode`], with every picture handed to `finish` on its way to the
+/// encoder. An HDR video's pictures arrive there with their HDR signal
+/// kept ([`Picture::hdr`]), and `finish` must hand back pictures at normal
+/// brightness: it is where the renderer brings them down
+/// (`docs/adr/0003-one-renderer-for-preview-and-export.md`).
+pub fn encode_through(
+    video: &Path,
+    part: Part,
+    recipe: &Recipe,
+    to: &Path,
+    finish: &mut dyn FnMut(Picture) -> Picture,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Outcome, Error> {
+    encode_with(video, part, recipe, to, Some(finish), progress, cancel)
+}
+
+fn encode_with(
+    video: &Path,
+    part: Part,
+    recipe: &Recipe,
+    to: &Path,
+    finish: Option<&mut dyn FnMut(Picture) -> Picture>,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Outcome, Error> {
     let file = PartFile::new(to)?;
-    match write_encoded(video, part, recipe, &file.path, progress, cancel)? {
+    match write_encoded(video, part, recipe, &file.path, finish, progress, cancel)? {
         Some(encoder) => {
             file.keep(to)?;
             Ok(Outcome::Made {
@@ -376,6 +411,7 @@ fn write_encoded(
     part: Part,
     recipe: &Recipe,
     file: &Path,
+    mut finish: Option<&mut dyn FnMut(Picture) -> Picture>,
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Option<&'static str>, Error> {
@@ -383,6 +419,8 @@ fn write_encoded(
     let mut decoder = media.decoder(DecodeOptions {
         max_width: recipe.width,
         sound: matches!(recipe.sound, CopySound::Aac(_)).then_some(SOUND),
+        // Only a finish can bring a kept HDR signal down.
+        keep_hdr: finish.is_some(),
         ..DecodeOptions::default()
     })?;
     decoder.seek(part.start)?;
@@ -437,6 +475,10 @@ fn write_encoded(
                     continue;
                 }
                 let at = decoded.at.saturating_sub(part.start);
+                let decoded = match &mut finish {
+                    Some(finish) => finish(decoded),
+                    None => decoded,
+                };
                 picture.add(&decoded, at, &mut output)?;
                 if let SoundCopy::Kept(kept) = &mut sound {
                     kept.write_until(at + SOUND_AHEAD, &mut output)?;
@@ -548,6 +590,9 @@ impl PictureEncoder {
         let frames_a_second = f64::from(rate.numerator()) / f64::from(rate.denominator());
         let mut refused = ffmpeg::Error::EncoderNotFound;
         for candidate in ENCODERS {
+            if recipe.on_the_processor && candidate.ffmpeg_name != "libx264" {
+                continue;
+            }
             let Some(codec) = encoder::find_by_name(candidate.ffmpeg_name) else {
                 continue;
             };

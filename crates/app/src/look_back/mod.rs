@@ -104,7 +104,10 @@ impl Screen for RealScreen {
         let handle = HasWindowHandle::window_handle(window).map(|handle| handle.as_raw());
         match handle {
             Ok(RawWindowHandle::Win32(handle)) => {
-                platform::hide_from_capture(ScreenWindow(handle.hwnd.get()))
+                match platform::hide_window_from_capture(handle.hwnd.get(), true) {
+                    true => Ok(()),
+                    false => Err(io::Error::other("Windows would not leave it out")),
+                }
             }
             _ => Ok(()),
         }

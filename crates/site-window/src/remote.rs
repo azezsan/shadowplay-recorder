@@ -50,6 +50,12 @@ impl Remote {
     pub fn place(&self, placement: Placement) {
         let _ = self.requests.send_blocking(Request::Place(placement));
     }
+
+    /// True once the site window is gone: nothing answers its requests any
+    /// more. A post in it is then over, as closing the window says.
+    pub fn is_closed(&self) -> bool {
+        self.requests.is_closed()
+    }
 }
 
 impl Cdp for Remote {
@@ -226,6 +232,14 @@ mod tests {
             while requests.recv_blocking().is_ok() {}
         });
         assert!(remote.call("Page.navigate", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_remote_knows_when_its_window_is_gone() {
+        let (remote, requests) = remote();
+        assert!(!remote.is_closed());
+        drop(requests);
+        assert!(remote.is_closed());
     }
 
     #[test]

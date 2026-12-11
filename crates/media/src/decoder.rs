@@ -744,9 +744,9 @@ fn scaled_size(width: u32, height: u32, max_width: u32) -> (u32, u32) {
     (scaled_width, even(scaled_height as u32))
 }
 
-struct SoundDecoder {
-    stream: usize,
-    decoder: codec::decoder::Audio,
+pub(crate) struct SoundDecoder {
+    pub(crate) stream: usize,
+    pub(crate) decoder: codec::decoder::Audio,
     time_base: ffmpeg::Rational,
     format: SoundFormat,
     resampler: Option<Resampler>,
@@ -760,7 +760,7 @@ struct Resampler {
 }
 
 impl SoundDecoder {
-    fn open(stream: &ffmpeg::Stream, format: SoundFormat) -> Result<Self, Error> {
+    pub(crate) fn open(stream: &ffmpeg::Stream, format: SoundFormat) -> Result<Self, Error> {
         let failed = |e| Error::new("could not decode the video's sound", e);
         let mut decoder = codec::Context::from_parameters(stream.parameters())
             .map_err(failed)?
@@ -776,7 +776,7 @@ impl SoundDecoder {
         })
     }
 
-    fn flush(&mut self) {
+    pub(crate) fn flush(&mut self) {
         self.decoder.flush();
         // Whatever the resampler still held belongs before the seek.
         self.resampler = None;
@@ -784,7 +784,7 @@ impl SoundDecoder {
     }
 
     /// Resamples a decoded frame, dropping what comes before `from`.
-    fn convert(
+    pub(crate) fn convert(
         &mut self,
         decoded: &frame::Audio,
         start: Duration,
@@ -858,7 +858,7 @@ impl SoundDecoder {
     }
 }
 
-fn input_start(input: &ffmpeg::format::context::Input) -> i64 {
+pub(crate) fn input_start(input: &ffmpeg::format::context::Input) -> i64 {
     // SAFETY: `input` is an open format context.
     match unsafe { (*input.as_ptr()).start_time } {
         ffi::AV_NOPTS_VALUE => 0,
@@ -866,12 +866,12 @@ fn input_start(input: &ffmpeg::format::context::Input) -> i64 {
     }
 }
 
-fn micros(value: i64) -> Duration {
+pub(crate) fn micros(value: i64) -> Duration {
     Duration::from_micros(u64::try_from(value).unwrap_or(0))
 }
 
 /// A timestamp in `time_base` units as time. Negative ones count as zero.
-fn seconds(timestamp: i64, time_base: ffmpeg::Rational) -> Duration {
+pub(crate) fn seconds(timestamp: i64, time_base: ffmpeg::Rational) -> Duration {
     let microseconds = i128::from(timestamp) * 1_000_000 * i128::from(time_base.numerator())
         / i128::from(time_base.denominator().max(1));
     Duration::from_micros(u64::try_from(microseconds).unwrap_or(0))

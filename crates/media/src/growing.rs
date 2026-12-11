@@ -196,7 +196,7 @@ impl Pieces {
     /// piece.
     pub fn input_from(&self, from: usize) -> Result<ffmpeg::format::context::Input, Error> {
         let failed = |e: ffmpeg::Error| Error::new("could not open the recording in progress", e);
-        crate::set_up_ffmpeg();
+        crate::start_ffmpeg();
         let from = self.pieces.get(from).map_or(self.end, |piece| piece.at);
         let tail = Tail {
             // The same open file, so a recording that is renamed when it

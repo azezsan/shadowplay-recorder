@@ -42,6 +42,15 @@ pub struct TestVideo {
     /// With [`hdr`](Self::hdr): the HDR signal is HLG, where it is
     /// otherwise PQ.
     pub hlg: bool,
+    // The player's extras (#41).
+    /// The titles of the sound tracks, first track first. A track past
+    /// the end of the list has no title.
+    pub sound_track_titles: Vec<String>,
+    // The editor (#61).
+    /// A key frame every this many pictures, and nowhere else. `None`
+    /// leaves it to the encoder, which for these short videos means the
+    /// first picture only.
+    pub key_frame_every: Option<u32>,
     // Look back (#89).
     /// Written the way a recording in progress is: in pieces, one per
     /// second, each whole by itself, with no index at the end to wait for.
@@ -75,6 +84,8 @@ impl TestVideo {
             shows: TestPicture::Colours,
             noisy: false,
             hlg: false,
+            sound_track_titles: Vec::new(),
+            key_frame_every: None,
             in_pieces: false,
         }
     }
@@ -162,10 +173,18 @@ impl TestVideo {
             ]),
             TestCodec::Av1 => command.args(["-c:v", "libsvtav1", "-preset", "12"]),
         };
+        if let Some(every) = self.key_frame_every {
+            let every = every.to_string();
+            command.args(["-g", &every, "-keyint_min", &every]);
+            command.args(["-sc_threshold", "0"]);
+        }
         if self.hdr {
             command.args(["-pix_fmt", "yuv420p10le"]);
         } else {
             command.args(["-pix_fmt", "yuv420p"]);
+        }
+        for (track, title) in self.sound_track_titles.iter().enumerate() {
+            command.args([format!("-metadata:s:a:{track}"), format!("title={title}")]);
         }
         if self.in_pieces {
             command.args(["-g", &self.frame_rate.to_string()]);

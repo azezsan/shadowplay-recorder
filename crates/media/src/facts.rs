@@ -107,6 +107,14 @@ impl From<ffmpeg::codec::Id> for Codec {
     }
 }
 
+/// A sound track's title. An MP4 keeps it as the track's `name` (FFmpeg
+/// writes a stream's `title` there and reads it back as `name`, and OBS
+/// writes its track names there too); other files have a `title`.
+pub(crate) fn track_title(tags: &ffmpeg::DictionaryRef) -> Option<String> {
+    let title = tags.get("title").or_else(|| tags.get("name"))?;
+    Some(title.to_string()).filter(|title| !title.is_empty())
+}
+
 pub(crate) fn read(input: &ffmpeg::format::context::Input) -> Facts {
     let length = u64::try_from(input.duration())
         .map(Duration::from_micros)
@@ -149,7 +157,7 @@ pub(crate) fn read(input: &ffmpeg::format::context::Input) -> Facts {
                 codec: parameters.id().into(),
                 channels: raw.ch_layout.nb_channels.try_into().unwrap_or(0),
                 sample_rate: raw.sample_rate.try_into().unwrap_or(0),
-                title: stream.metadata().get("title").map(str::to_string),
+                title: track_title(&stream.metadata()),
             }
         })
         .collect();

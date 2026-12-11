@@ -8,7 +8,10 @@
 //!   passes each of its pictures through one.
 //! - [`EditFrames`] draws the frame of an edit at a time, at a size: what
 //!   the editor's preview shows and what an export encodes. For now an
-//!   edit is one video, so its frame is that video's picture.
+//!   edit is parts of one video, so its frame is that video's picture.
+//! - [`export`] writes an edit to a file beside its source: copied when
+//!   the edit only trims on key frames, and otherwise every frame drawn
+//!   by [`EditFrames`] and encoded.
 //!
 //! There is one way to draw and it always draws off screen: a frame comes
 //! back as BGRA bytes in memory, which is all the window can show and what
@@ -19,12 +22,14 @@
 
 mod canvas;
 mod edit_frames;
+mod export;
 mod renderer;
 
 use std::fmt;
 
 pub use canvas::Canvas;
 pub use edit_frames::EditFrames;
+pub use export::{Exported, export};
 pub use renderer::Renderer;
 
 /// Why a frame could not be drawn.

@@ -1,6 +1,6 @@
 # Windows: a window over a game
 
-What `recorder-core` relies on from Windows for the look-back window. The calls are in `crates/core/src/platform/windows.rs` (`exclusive_full_screen`, `hide_from_capture`, `window_in_front`, `bring_to_front`); the rules are in `crates/core/src/look_back.rs`, and the window is the app's (`crates/app/src/look_back/`, `docs/apis/gpui.md`).
+What `recorder-core` relies on from Windows for the look-back window. The calls are in `crates/core/src/platform/windows.rs` (`exclusive_full_screen`, `window_in_front`, `bring_to_front`, and `hide_window_from_capture`, which send to phone shares); the rules are in `crates/core/src/look_back.rs`, and the window is the app's (`crates/app/src/look_back/`, `docs/apis/gpui.md`).
 
 The Win32 calls are documented by Microsoft. **None of this has run on Windows**: it type-checks and lints for the Windows target on macOS. The owner's check of the recorder (#90) is its first real run.
 

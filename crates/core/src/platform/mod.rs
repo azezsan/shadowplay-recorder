@@ -11,6 +11,10 @@
 //! sound: its recording devices, the apps playing sound and the apps with
 //! a window, and what it knows about cloud folders: OneDrive's accounts,
 //! the built-in disks' names, and whether a file's content is on the PC.
+//! Also a file put on the clipboard, and a file dragged out of the window
+//! into another app.
+//! For Send to phone: the PC's network adapters, and leaving a window out
+//! of screen captures.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -30,6 +34,10 @@ mod imp;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod imp;
+
+// The clipboard, for copying a picture with its file (#41).
+#[cfg(windows)]
+mod windows_clipboard;
 
 /// True if a process with this executable name exists (case-insensitive).
 pub fn is_process_running(name: &str) -> bool {
@@ -453,6 +461,22 @@ mod hdr_tests {
     }
 }
 
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, for finding the
+/// address a phone on the home network can reach
+/// (`share::phone::home_address`).
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    imp::network_adapters()
+}
+
+/// Leaves the window with this handle (an `HWND`) out of screen captures
+/// and recordings, or puts it back: it shows as nothing there. False
+/// when it could not be done, as on every system but Windows.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    imp::hide_window_from_capture(window, hidden)
+}
+
 /// The real controllers, for hearing the controller combinations: the four
 /// places XInput has. Off Windows there is never a controller.
 #[derive(Default)]
@@ -482,15 +506,6 @@ pub fn exclusive_full_screen() -> bool {
     imp::exclusive_full_screen()
 }
 
-/// Keeps `window` out of every screen capture and recording: it stays on
-/// the screen and is left out of what a capture sees
-/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 and later). An error means
-/// it could still be recorded. Off Windows nothing is captured, so there
-/// is nothing to keep out of.
-pub fn hide_from_capture(window: ScreenWindow) -> io::Result<()> {
-    imp::hide_from_capture(window)
-}
-
 /// The window that has the keyboard now. `None` when none has, and off
 /// Windows.
 pub fn window_in_front() -> Option<ScreenWindow> {
@@ -501,4 +516,42 @@ pub fn window_in_front() -> Option<ScreenWindow> {
 /// Returns whether it is in front afterwards.
 pub fn bring_to_front(window: ScreenWindow) -> bool {
     imp::bring_to_front(window)
+}
+
+// Sharing: a file dragged into another app (#50).
+
+/// Starts the system's drag of `file`, with the mouse button that is
+/// down, and returns when the user has let go: `true` if another app took
+/// the file, `false` if the drag was given up. The app it is dropped on
+/// gets a copy; the file stays. See `docs/apis/drag-out.md`.
+///
+/// Call it on the thread that owns the window, while the button is still
+/// down. It does not return until the drag is over. Off Windows there is
+/// no such drag.
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    imp::drag_file_out(file)
+}
+
+// The picture viewer (#41).
+
+/// Puts a picture on the clipboard together with its file (#41), so that
+/// it can be pasted where pictures go and where files go. `bgra` is the
+/// picture as `width * height` pixels, rows from the top, and `png` the
+/// same picture as a PNG file's bytes. GPUI's clipboard carries no file on
+/// Windows, which is why this is here. Off Windows it answers
+/// `Unsupported`, and the caller uses the window's own clipboard.
+pub fn copy_picture(
+    file: &Path,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    png: &[u8],
+) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows_clipboard::copy_picture(file, width, height, bgra, png);
+    #[cfg(not(windows))]
+    {
+        let _ = (file, width, height, bgra, png);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }

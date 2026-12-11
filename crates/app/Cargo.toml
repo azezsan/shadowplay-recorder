@@ -21,6 +21,9 @@ gpui-kit = "=0.13.0"
 # and every thumbnail is cached as a JPEG.
 image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 log = "0.4"
+# The window's handle, for hiding it from screen capture while a code
+# for a phone shows. The version GPUI and the site window use.
+raw-window-handle = "0.6"
 recorder-core = { path = "../core" }
 recorder-media = { path = "../media" }
 # The renderer every picture from a video is drawn with.
@@ -28,9 +31,6 @@ recorder-render = { path = "../render" }
 # The readout's processor and memory use of this process.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 recorder-site-window = { path = "../site-window" }
-# Look back (#89): the look-back window's own handle, for the core to keep
-# it out of captures. The version GPUI hands out.
-raw-window-handle = "0.6"
 # The version Tauri locks. A newer one needs a newer GTK on Linux, and since
 # only one GTK may be linked, Cargo would raise Tauri to match. Raise this
 # when the Tauri app is gone.
