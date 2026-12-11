@@ -395,7 +395,7 @@ impl Posting {
                 .any(|at| at.listed.name == listed.name);
         accounts::account(
             self.remembered.accounts.get(listed.name).copied(),
-            folder.is_dir(),
+            folder.is_some_and(|folder| folder.is_dir()),
             checking,
         )
     }
@@ -470,7 +470,9 @@ impl Posting {
         let browser = browser::in_use(cx);
         let site = listed.site();
         browser.close(&site, cx);
-        let folder = browser.profile_folder(&site, cx);
+        let Some(folder) = browser.profile_folder(&site, cx) else {
+            return self.signed_out(listed);
+        };
         match accounts::sign_out(&folder) {
             Ok(()) => self.signed_out(listed),
             // The browser still has the folder: it lets go a moment after

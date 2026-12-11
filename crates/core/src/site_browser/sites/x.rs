@@ -47,9 +47,10 @@ const SENT_LINK: &str = r#"[data-testid="toast"] a[href*="/status/"]"#;
 pub const PRESS_POST: &str = "press Post";
 
 /// The step list for one post, on the site at `base` (`https://x.com`; a
-/// test points it at a page on loopback).
+/// test points it at a page on loopback). The composer's address is X's
+/// documented web intent.
 pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
-    let composer = format!("{base}/intent/post?text={}", in_query(post.caption));
+    let composer = format!("{base}/intent/tweet?text={}", in_query(post.caption));
     vec![
         Step::go_to("open the composer", &composer),
         Step::wait_for("composer", Target::css(COMPOSER)),
@@ -145,7 +146,7 @@ mod tests {
             let path = request.path.split('?').next().unwrap_or_default();
             let presses = presses.load(Ordering::Relaxed);
             match (request.method.as_str(), path) {
-                ("GET", "/intent/post") => {
+                ("GET", "/intent/tweet") => {
                     Reply::html(&COMPOSER_PAGE.replace("PRESSES", &presses.to_string()))
                 }
                 ("POST", "/file") | ("POST", "/post") => Reply::empty(),
@@ -163,7 +164,7 @@ mod tests {
         let steps = (X.steps)(&post(Path::new("clip.mp4"), "gg wp #Deadlock"));
         assert_eq!(
             steps[0].action,
-            Action::GoTo("https://x.com/intent/post?text=gg%20wp%20%23Deadlock".into())
+            Action::GoTo("https://x.com/intent/tweet?text=gg%20wp%20%23Deadlock".into())
         );
     }
 

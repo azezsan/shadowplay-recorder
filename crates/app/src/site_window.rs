@@ -92,14 +92,19 @@ pub fn open(site: &Site, address: Option<&str>, placement: Placement, cx: &mut A
 /// Closes `site`'s window if it has one. Its profile folder is let go of a
 /// moment later, when the browser's own processes have ended.
 pub fn close(site: &Site, cx: &mut App) {
+    if !cx.has_global::<SiteWindows>() {
+        return;
+    }
     if let Some(jobs) = cx.global_mut::<SiteWindows>().open.remove(&site.name) {
         let _ = jobs.try_send(Job::Close);
     }
 }
 
-/// The folder `site`'s sign-in and cache are kept in.
-pub fn profile_folder(site: &Site, cx: &App) -> PathBuf {
-    site.profile_folder(&cx.global::<SiteWindows>().data_folder)
+/// The folder `site`'s sign-in and cache are kept in. `None` on a PC with
+/// no data folder, where no site window can open.
+pub fn profile_folder(site: &Site, cx: &App) -> Option<PathBuf> {
+    let windows = cx.try_global::<SiteWindows>()?;
+    Some(site.profile_folder(&windows.data_folder))
 }
 
 /// Opens the window and does its jobs for as long as it is open.
@@ -377,7 +382,7 @@ mod tests {
         assert!(remote.is_closed());
         assert_eq!(
             cx.update(|cx| profile_folder(&site, cx)),
-            data.path().join("sites").join("x")
+            Some(data.path().join("sites").join("x"))
         );
         // Asked for again, it opens anew.
         open_site("x", Placement::OnScreen, cx);

@@ -753,13 +753,18 @@ pub(crate) mod tests {
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 6] = [
+        let pages: [(&str, &str); 7] = [
             (status::PAGE, PHASE),
             (setup::PAGE, SUMMARY),
             (activity::PAGE, NO_ACTIVITY),
             (settings::PAGE, settings::SAVE),
             (games::PAGE, games::NO_GAMES),
             (library::PAGE, library::MESSAGE),
+            // Posting (#53).
+            (
+                crate::pages::accounts::PAGE,
+                crate::pages::accounts::SIGN_OUT_OF_ALL,
+            ),
         ];
 
         for (page, sign) in pages {

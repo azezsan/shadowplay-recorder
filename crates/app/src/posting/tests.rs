@@ -102,7 +102,7 @@ impl Browser for Fake {
         cx: &mut App,
     ) -> Arc<dyn Hold> {
         // The site's window makes its profile folder, as the real one does.
-        fs::create_dir_all(self.profile_folder(site, cx)).unwrap();
+        fs::create_dir_all(self.profile_folder(site, cx).unwrap()).unwrap();
         let mut world = self.world();
         world.opened.push((address.map(str::to_string), placement));
         world.closed = false;
@@ -116,8 +116,8 @@ impl Browser for Fake {
         self.world().closed = true;
     }
 
-    fn profile_folder(&self, site: &Site, _: &App) -> PathBuf {
-        site.profile_folder(&self.world().data)
+    fn profile_folder(&self, site: &Site, _: &App) -> Option<PathBuf> {
+        Some(site.profile_folder(&self.world().data))
     }
 }
 
@@ -174,7 +174,7 @@ impl Page for Fake {
 
     fn find(&mut self, target: &Target) -> Result<Option<Found>, PageError> {
         let world = self.world();
-        let composing = world.address.contains("/intent/post");
+        let composing = world.address.contains("/intent/tweet");
         let has_video = !world.attached.is_empty() && !world.ignores_the_video;
         let found = |link: Option<String>| Found {
             x: 10.,
@@ -203,7 +203,7 @@ impl Page for Fake {
 
     fn attach(&mut self, _: &Target, file: &Path) -> Result<bool, PageError> {
         let mut world = self.world();
-        if !world.address.contains("/intent/post") {
+        if !world.address.contains("/intent/tweet") {
             return Ok(false);
         }
         world.attached.push(file.to_path_buf());
@@ -523,7 +523,7 @@ fn the_app_attaches_the_video_the_user_posts_and_only_xs_notice_counts(cx: &mut 
         // X's own composer, with the caption in the address.
         assert_eq!(
             world.went_to,
-            ["https://x.com/intent/post?text=gg%20wp%20%23Deadlock"]
+            ["https://x.com/intent/tweet?text=gg%20wp%20%23Deadlock"]
         );
         // A video X plays as it is is not copied.
         assert_eq!(world.attached, [video.clone()]);
@@ -1001,4 +1001,17 @@ fn xs_real_step_list_is_what_the_page_of_these_tests_answers() {
     for mark in ["tweetTextarea", "attachments", "tweetButton", "toast"] {
         assert!(steps.contains(mark), "{mark}");
     }
+}
+
+#[gpui_kit::test]
+fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    f.start(cx);
+    let window = cx.windows()[0];
+    let (width, height) = crate::window::LEAST_SIZE;
+    cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+
+    open_page(accounts::PAGE, cx);
+
+    assert_eq!(text(accounts::state_id("x"), cx), "Not connected");
 }

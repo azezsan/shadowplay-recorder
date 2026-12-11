@@ -73,8 +73,9 @@ pub trait Browser {
     /// Closes `site`'s window, if it has one.
     fn close(&self, site: &Site, cx: &mut App);
 
-    /// The folder that holds `site`'s sign-in and cache.
-    fn profile_folder(&self, site: &Site, cx: &App) -> PathBuf;
+    /// The folder that holds `site`'s sign-in and cache, if there can be
+    /// one.
+    fn profile_folder(&self, site: &Site, cx: &App) -> Option<PathBuf>;
 }
 
 /// The site windows of the app.
@@ -95,7 +96,7 @@ impl Browser for SiteWindows {
         site_window::close(site, cx);
     }
 
-    fn profile_folder(&self, site: &Site, cx: &App) -> PathBuf {
+    fn profile_folder(&self, site: &Site, cx: &App) -> Option<PathBuf> {
         site_window::profile_folder(site, cx)
     }
 }
