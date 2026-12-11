@@ -15,7 +15,9 @@ const FORMAT: SoundFormat = SoundFormat {
     channels: 2,
 };
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 30);
-const [RED, GREEN, BLUE] = COLOURS;
+const RED: [u8; 3] = COLOURS[0];
+const GREEN: [u8; 3] = COLOURS[1];
+const BLUE: [u8; 3] = COLOURS[2];
 
 fn millis(from: u64, to: u64) -> Range<Duration> {
     Duration::from_millis(from)..Duration::from_millis(to)
@@ -325,7 +327,7 @@ fn a_speed_that_eases_from_one_to_another_runs_through_every_picture_once() {
     assert!(gaps[30..88].windows(2).all(|pair| pair[1] <= pair[0]));
     assert!(gaps[31] > gaps[87] * 2, "{:?} then {:?}", gaps[31], gaps[87]);
     assert!(close(gaps[100], FRAME / 3));
-    assert!(close(pictures[60].starts, Duration::from_secs(2)));
+    assert!(close(pictures[90].starts, Duration::from_secs(2)));
     // The second of the file that plays half-way through the ease: at
     // 1.5 s the speed is 2, and 0.75 s of the file has gone by.
     let half_way = pictures

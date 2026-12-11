@@ -114,7 +114,9 @@ impl Stretcher {
             }
         };
         let (hop, channels) = (self.hop, self.channels);
-        let fading_in = !self.tail.is_empty();
+        // A window that goes on from the last one fades in over the very
+        // sound it holds: that is the original, and is laid down as it is.
+        let fading_in = !self.tail.is_empty() && self.last.map(|last| last + hop) != Some(place);
         for frame in 0..hop {
             // A raised cosine: the two halves of it add up to one.
             let rise = match fading_in {
@@ -124,7 +126,7 @@ impl Stretcher {
             for channel in 0..channels {
                 let fresh = self.sample(place + frame, channel) * rise;
                 let old = self.tail.get(frame * channels + channel).copied();
-                out.push(fresh + old.unwrap_or(0.0));
+                out.push(fresh + old.filter(|_| fading_in).unwrap_or(0.0));
             }
         }
         self.tail.clear();

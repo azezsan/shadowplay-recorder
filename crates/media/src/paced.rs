@@ -492,12 +492,12 @@ impl Pictures {
             }
             Pace::Hold | Pace::Backward => {
                 if piece.pace == Pace::Backward {
-                    // The picture on show at this time is the last one
-                    // that starts at or before it in the file.
-                    let on_show = piece.source_at(into) + Duration::from_micros(1);
+                    // Going backwards, the picture on show at a time is
+                    // the last one that starts before it in the file.
+                    let first = piece.source.start + Duration::from_micros(1);
                     self.backward = Some(Backward {
                         pictures: Vec::new(),
-                        reached: on_show.min(piece.source.end),
+                        reached: piece.source_at(into).max(first).min(piece.source.end),
                     });
                 }
                 // The forward pieces go on from the next one of them.
