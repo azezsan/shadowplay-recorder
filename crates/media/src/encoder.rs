@@ -7,10 +7,11 @@
 //! bitrate from one sound track and without the renderer, has its own
 //! encoding in `copy`.
 //!
-//! The picture is encoded on a graphics card when one of its encoders
-//! opens, tried in the order a shared copy tries them (`copy::ENCODERS`:
-//! NVIDIA, AMD, Windows's own), and by the processor (x264) otherwise.
-//! Which one opened is [`FileEncoder::name`].
+//! The picture is encoded by the first of [`EncodeSettings::encoders`]
+//! that opens: for a codec that is `encoders::order`, the graphics card's
+//! first and the processor's last. Which one opened is
+//! [`FileEncoder::name`]. Each is asked for a quality, or for a bitrate
+//! when [`EncodeSettings::picture_bits`] gives one.
 //!
 //! What is written should be interleaved in time: hand over sound and
 //! frames for the same moment near each other, not all of one and then
@@ -25,42 +26,9 @@ use ffmpeg::software::scaling;
 use ffmpeg::{ChannelLayout, Dictionary, Rational, codec, ffi, frame};
 use ffmpeg_next as ffmpeg;
 
-use crate::copy::ENCODERS;
+use crate::encoders::{self, PictureCodec, SetUp, set_up};
 use crate::{Error, FrameRate, SoundFormat, SoundTrack};
 
-/// How each of the H.264 encoders (`copy::ENCODERS`, tried in that order)
-/// is set up for an export: the pixels it is handed and its settings.
-/// Every one aims at a quality, not a bitrate, about that of x264's CRF
-/// 18: an export should not look worse than its source.
-fn set_up(ffmpeg_name: &str) -> (Pixel, &'static [(&'static str, &'static str)]) {
-    match ffmpeg_name {
-        "h264_nvenc" => (
-            Pixel::NV12,
-            &[("preset", "p5"), ("rc", "vbr"), ("cq", "19"), ("b", "0")],
-        ),
-        "h264_amf" => (
-            Pixel::NV12,
-            &[
-                ("rc", "cqp"),
-                ("qp_i", "18"),
-                ("qp_p", "20"),
-                ("qp_b", "22"),
-                ("quality", "quality"),
-            ],
-        ),
-        // Windows's own, on whichever graphics card has one: Intel's too.
-        "h264_mf" => (
-            Pixel::NV12,
-            &[
-                ("hw_encoding", "1"),
-                ("rate_control", "quality"),
-                ("quality", "80"),
-            ],
-        ),
-        "libx264" => (Pixel::YUV420P, &[("preset", "veryfast"), ("crf", "18")]),
-        _ => (Pixel::YUV420P, &[]),
-    }
-}
 /// A key frame at least this often, in seconds, so the export seeks well
 /// and can itself be trimmed without re-encoding.
 const KEY_FRAME_EVERY: f64 = 2.0;
@@ -87,6 +55,15 @@ pub struct EncodeSettings {
     pub frame_rate: FrameRate,
     /// The sound tracks, in the order they are written.
     pub sound: Vec<EncodedSound>,
+    // Export options (#63).
+    /// The picture encoders to try, first to last, by FFmpeg's names.
+    /// [`EncodeSettings::with_codec`] fills it for a codec.
+    pub encoders: Vec<&'static str>,
+    /// The picture's bits a second, for a file that must fit a size.
+    /// `None` asks the encoder for a quality.
+    pub picture_bits: Option<u64>,
+    /// Each sound track's bits a second. `None` is 96 kbit/s a channel.
+    pub sound_bits: Option<u64>,
 }
 
 /// One sound track of an encoded file.
@@ -125,6 +102,18 @@ impl EncodeSettings {
             height,
             frame_rate,
             sound: Vec::new(),
+            encoders: encoders::order(PictureCodec::H264),
+            picture_bits: None,
+            sound_bits: None,
+        }
+    }
+
+    /// The same, with the picture as `codec`: its encoders are tried
+    /// first, and H.264's when none of them works.
+    pub fn with_codec(self, codec: PictureCodec) -> Self {
+        Self {
+            encoders: encoders::order(codec),
+            ..self
         }
     }
 }
@@ -176,7 +165,7 @@ impl FileEncoder {
         let sound = settings
             .sound
             .iter()
-            .map(|track| SoundOut::open(&mut output, track))
+            .map(|track| SoundOut::open(&mut output, track, settings.sound_bits))
             .collect::<Result<Vec<_>, _>>()?;
         output.write_header().map_err(failed)?;
         let mut encoder = Self {
@@ -367,8 +356,12 @@ impl PictureOut {
             .contains(ffmpeg::format::Flags::GLOBAL_HEADER);
 
         let mut last = ffmpeg::Error::EncoderNotFound;
-        for name in ENCODERS.map(|encoder| encoder.ffmpeg_name) {
-            let (pixel, options) = set_up(name);
+        for name in settings.encoders.iter().copied() {
+            let SetUp {
+                pixel,
+                options,
+                takes_a_maximum,
+            } = set_up(name, settings.picture_bits.is_some());
             let Some(codec) = codec::encoder::find_by_name(name) else {
                 continue;
             };
@@ -385,11 +378,21 @@ impl PictureOut {
             if global_header {
                 encoder.set_flags(codec::Flags::GLOBAL_HEADER);
             }
-            let mut settings = Dictionary::new();
-            for (key, value) in options {
-                settings.set(key, value);
+            if let Some(bits) = settings.picture_bits {
+                let bits = bits.clamp(1, i32::MAX as u64 / 2) as usize;
+                encoder.set_bit_rate(bits);
+                if takes_a_maximum {
+                    encoder.set_max_bit_rate(bits);
+                    // SAFETY: the encoder's own context, not yet opened.
+                    // Two seconds of room for a busy moment.
+                    unsafe { (*encoder.as_mut_ptr()).rc_buffer_size = (bits * 2) as c_int };
+                }
             }
-            let encoder = match encoder.open_as_with(codec, settings) {
+            let mut asked = Dictionary::new();
+            for (key, value) in options {
+                asked.set(key, value);
+            }
+            let encoder = match encoder.open_as_with(codec, asked) {
                 Ok(encoder) => encoder,
                 Err(e) => {
                     log::debug!("the encoder {name} did not open: {e}");
@@ -411,6 +414,13 @@ impl PictureOut {
             stream.set_parameters(&encoder);
             stream.set_time_base(time_base);
             stream.set_avg_frame_rate(per_second);
+            if codec.id() == codec::Id::HEVC {
+                // The name players outside FFmpeg know HEVC in an MP4 by.
+                // SAFETY: the stream was just added and is this output's.
+                unsafe {
+                    (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
+                }
+            }
             let picture = Self {
                 stream: stream.index(),
                 encoder,
@@ -431,6 +441,7 @@ impl SoundOut {
     fn open(
         output: &mut ffmpeg::format::context::Output,
         track: &EncodedSound,
+        bits: Option<u64>,
     ) -> Result<Self, Error> {
         let failed = |e| Error::new("could not encode the video's sound", e);
         let codec = codec::encoder::find(codec::Id::AAC)
@@ -444,7 +455,7 @@ impl SoundOut {
         encoder.set_rate(rate);
         encoder.set_channel_layout(ChannelLayout::default(channels as i32));
         encoder.set_format(Sample::F32(sample::Type::Planar));
-        encoder.set_bit_rate(SOUND_BITS_PER_CHANNEL * channels);
+        encoder.set_bit_rate(bits.map_or(SOUND_BITS_PER_CHANNEL * channels, |bits| bits as usize));
         encoder.set_time_base(Rational(1, rate));
         if output
             .format()
