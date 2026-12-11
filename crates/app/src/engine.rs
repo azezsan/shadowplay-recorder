@@ -110,6 +110,9 @@ pub fn spawn(
     requests
 }
 
+// One more than Clippy likes since the look-back folder (#89); each is a
+// file or folder of the app's that the thread alone uses.
+#[allow(clippy::too_many_arguments)]
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
