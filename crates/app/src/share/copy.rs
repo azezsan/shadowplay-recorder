@@ -99,14 +99,10 @@ pub struct Order {
 }
 
 /// Makes the copy `order` asks for, or finds the one made before.
-/// `progress` is given how far along it is, in percent.
-pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<Made, String> {
-    make_with(order, None, progress, cancel)
-}
-
-/// As [`make`], and with `vertical` (#67) every picture of a re-encode
-/// drawn by the editor's renderer into a 9:16 frame of the plan's size.
-pub fn make_with(
+/// `progress` is given how far along it is, in percent. With `vertical`
+/// (#67) every picture of a re-encode is drawn by the editor's renderer
+/// into a 9:16 frame of the plan's size.
+pub fn make(
     order: &Order,
     vertical: Option<Vertical>,
     progress: &AtomicU32,
@@ -215,7 +211,7 @@ impl Job {
         let (cancel, progress, result) =
             (job.cancel.clone(), job.progress.clone(), job.result.clone());
         let work = move || {
-            let made = make_with(&order, vertical, &progress, &cancel);
+            let made = make(&order, vertical, &progress, &cancel);
             *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
         };
         if let Err(e) = std::thread::Builder::new()
@@ -410,7 +406,7 @@ mod tests {
     }
 
     fn made(order: &Order) -> Made {
-        make(order, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap()
+        make(order, None, &AtomicU32::new(0), &AtomicBool::new(false)).unwrap()
     }
 
     #[test]
@@ -461,7 +457,7 @@ mod tests {
         let order = greedy(&video, &folder, 200_000);
         let cancel = AtomicBool::new(true);
 
-        let made = make(&order, &AtomicU32::new(0), &cancel).unwrap();
+        let made = make(&order, None, &AtomicU32::new(0), &cancel).unwrap();
 
         assert_eq!(made, Made::Cancelled);
         assert!(!order.to.exists());
