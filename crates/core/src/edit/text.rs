@@ -14,7 +14,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{pace, Edit};
+use super::{Edit, pace};
 
 /// How long a new text shows, in seconds.
 pub const TEXT_LENGTH: f64 = 5.0;
@@ -385,7 +385,10 @@ impl Edit {
     /// Sets when the text at `place` shows, from edit times.
     fn put_text(&mut self, place: usize, start: f64, end: f64) -> bool {
         let video = self.texts[place].video;
-        let (start, end) = (self.source_from(video, start), self.source_until(video, end));
+        let (start, end) = (
+            self.source_from(video, start),
+            self.source_until(video, end),
+        );
         let text = &mut self.texts[place];
         if (text.start, text.end) == (start, end) {
             return false;

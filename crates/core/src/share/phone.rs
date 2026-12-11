@@ -637,7 +637,9 @@ mod tests {
         assert_eq!(file(whole, H264), None);
         assert_eq!(
             file(part(), H264),
-            Some(PathBuf::from("videos/Shared/a (0.05.0-0.20.0) c9585a06.mp4"))
+            Some(PathBuf::from(
+                "videos/Shared/a (0.05.0-0.20.0) c9585a06.mp4"
+            ))
         );
         assert_eq!(
             file(whole, hevc),
@@ -645,7 +647,9 @@ mod tests {
         );
         assert_eq!(
             file(part(), hevc),
-            Some(PathBuf::from("videos/Shared/a (0.05.0-0.20.0) c9585a06 phone.mp4"))
+            Some(PathBuf::from(
+                "videos/Shared/a (0.05.0-0.20.0) c9585a06 phone.mp4"
+            ))
         );
     }
 

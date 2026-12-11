@@ -427,8 +427,15 @@ impl ShareView {
             .or_else(|| open.video.parent().map(Path::to_path_buf))
             .unwrap_or_default();
         let limit = copy::limit(size, cx);
-        let (plan, file) =
-            share::copied(&folder, &open.video, &source, picture, open.cut, size, limit);
+        let (plan, file) = share::copied(
+            &folder,
+            &open.video,
+            &source,
+            picture,
+            open.cut,
+            size,
+            limit,
+        );
         Some((source, plan, size, file))
     }
 

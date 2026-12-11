@@ -16,7 +16,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{pace, Area, Edit, Part};
+use super::{Area, Edit, Part, pace};
 
 /// How long a new blur lasts, in seconds.
 pub const BLUR_LENGTH: f64 = 5.0;
@@ -165,7 +165,11 @@ impl Edit {
             .find(|(part, start)| part.clip == video && **start < at);
         match before {
             Some((part, _)) => last_shown(part),
-            None => self.parts.iter().find(|part| part.clip == video).map_or(0.0, first_shown),
+            None => self
+                .parts
+                .iter()
+                .find(|part| part.clip == video)
+                .map_or(0.0, first_shown),
         }
     }
 
@@ -179,7 +183,10 @@ impl Edit {
     /// edit time `end`.
     fn set_blur_span(&mut self, place: usize, start: f64, end: f64) -> bool {
         let video = self.blurs[place].video;
-        let (start, end) = (self.source_from(video, start), self.source_until(video, end));
+        let (start, end) = (
+            self.source_from(video, start),
+            self.source_until(video, end),
+        );
         let blur = &mut self.blurs[place];
         let changed = blur.start != start || blur.end != end;
         (blur.start, blur.end) = (start, end);

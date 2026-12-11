@@ -117,7 +117,11 @@ enum Pictures {
 }
 
 /// The picture `video` shows at `at`, at the preview's size.
-fn decode(decoder: &Mutex<Option<Option<Pictures>>>, video: &Path, at: Duration) -> Option<Picture> {
+fn decode(
+    decoder: &Mutex<Option<Option<Pictures>>>,
+    video: &Path,
+    at: Duration,
+) -> Option<Picture> {
     let mut decoder = decoder.lock().unwrap_or_else(PoisonError::into_inner);
     let pictures = decoder.get_or_insert_with(|| open(video)).as_mut()?;
     let decoder = match pictures {
@@ -180,8 +184,8 @@ mod tests {
         }
         .make();
 
-        let picture = decode(&Mutex::default(), file.path(), Duration::from_millis(500))
-            .expect("a picture");
+        let picture =
+            decode(&Mutex::default(), file.path(), Duration::from_millis(500)).expect("a picture");
 
         assert_eq!(picture.width, PREVIEW_WIDTH);
         let middle = (picture.height / 2 * picture.width + picture.width / 2) as usize * 4;

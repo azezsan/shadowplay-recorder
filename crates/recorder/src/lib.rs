@@ -334,8 +334,9 @@ pub fn serve<E: Engine>(
                     },
                 });
                 // Recording lighter (#85): the counters say nothing of a
-                // game while nothing is recorded.
-                if recording.is_some()
+                // game while nothing is encoded, neither a recording nor
+                // instant replay.
+                if (recording.is_some() || replay.keeping.is_some())
                     && let Some(counts) = engine.frame_counts()
                 {
                     say(Event::FrameCounts { counts });
@@ -1439,7 +1440,7 @@ mod tests {
     // Recording lighter (#85).
 
     #[test]
-    fn frame_counts_follow_progress_only_while_recording() {
+    fn frame_counts_follow_progress_only_while_something_is_encoded() {
         let counts = FrameCounts {
             rendered: 600,
             lagged: 90,
@@ -1471,6 +1472,38 @@ mod tests {
                 &Event::Progress { frames: Some(0) },
             ]
         );
+    }
+
+    #[test]
+    fn frame_counts_follow_progress_while_instant_replay_alone_is_kept() {
+        let counts = FrameCounts {
+            rendered: 600,
+            lagged: 90,
+            encoded: 600,
+            skipped: 4,
+        };
+        let engine = FakeEngine {
+            counts: Some(counts),
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[
+                ask.clone(),
+                keep(300, None),
+                ask.clone(),
+                Command::Replay { keep: None },
+                ask,
+            ],
+        );
+
+        let counted = events
+            .iter()
+            .filter(|event| matches!(event, Event::FrameCounts { .. }))
+            .count();
+        assert_eq!(counted, 1);
     }
 
     #[test]

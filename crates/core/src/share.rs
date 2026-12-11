@@ -504,7 +504,6 @@ impl Picture {
     }
 }
 
-
 /// What a copy's name ends with when it was re-encoded only because the
 /// video would not play everywhere as it is.
 pub const CONVERTED: &str = " H.264";
@@ -952,7 +951,10 @@ mod tests {
         assert_ne!(deadlock, copy("recordings/Elden Ring/clip.mp4"));
         assert_eq!(deadlock, copy("recordings/Deadlock/clip.mp4"));
         // The tag is the same in every version of the app.
-        assert_eq!(place_tag(Path::new("recordings/Deadlock/clip.mp4")), "6a1890f7");
+        assert_eq!(
+            place_tag(Path::new("recordings/Deadlock/clip.mp4")),
+            "6a1890f7"
+        );
     }
 
     #[test]

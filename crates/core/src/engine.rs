@@ -1004,7 +1004,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     fn waited_for(&self) -> &str {
         match self.recorder().capabilities().play_sessions {
             true => game::ANY_GAME,
-            false => self.known.first().map_or(game::ANY_GAME, |game| &game.identity.name),
+            false => self
+                .known
+                .first()
+                .map_or(game::ANY_GAME, |game| &game.identity.name),
         }
     }
 
@@ -1961,7 +1964,10 @@ mod tests {
 
     #[test]
     fn today_s_app_starts_out_waiting_for_deadlock() {
-        assert_eq!(Status::waiting_for("Deadlock").label, "Waiting for Deadlock");
+        assert_eq!(
+            Status::waiting_for("Deadlock").label,
+            "Waiting for Deadlock"
+        );
         assert_eq!(Status::idle().label, "Waiting for a game");
     }
 

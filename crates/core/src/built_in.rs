@@ -482,10 +482,15 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     lighter: Games,
     /// Where `lighter` is kept between runs of the app.
     lighter_file: Option<PathBuf>,
-    /// Watches the running recording's frame counters.
+    /// Watches the frame counters of the running recording, or of
+    /// instant replay kept without one.
     watch: Watch,
-    /// The running recording fell behind, and what came of it is decided.
+    /// The running recording, or instant replay alone, fell behind, and
+    /// what came of it is decided.
     fell_behind: bool,
+    /// A step was taken that instant replay is not kept with yet: it is
+    /// asked for again after the next saved clip, so nothing kept is lost.
+    replay_lighter_due: bool,
     /// The last recording that fell behind had no step left to take.
     no_step_left: bool,
     /// The last start asked for the processor's encoder because of a step.
@@ -601,6 +606,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             lighter_file: None,
             watch: Watch::default(),
             fell_behind: false,
+            replay_lighter_due: false,
             no_step_left: false,
             processor_by_step: false,
 
@@ -776,7 +782,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     /// use before the next start, so more loss in this one says nothing
     /// about it.
     fn hear_counts(&mut self, counts: FrameCounts) {
-        if !matches!(self.recording, Recording::Running { .. }) || self.paused {
+        let recording = matches!(self.recording, Recording::Running { .. });
+        let replay_alone = matches!(self.recording, Recording::Idle | Recording::Ended { .. })
+            && matches!(self.replay, Replay::Keeping { .. });
+        if !(recording || replay_alone) || self.paused {
             return;
         }
         let Some(loss) = self.watch.sample(self.now, counts) else {
@@ -800,11 +809,17 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         self.save_lighter();
         let name = &self.game;
         match outcome {
-            Outcome::Stepped(step) => log::info!(
-                "{name} makes recording fall behind: {share}% of the pictures lagged or were \
-                 skipped for a minute. From its next recording it is recorded lighter: {}",
-                step.name()
-            ),
+            Outcome::Stepped(step) => {
+                log::info!(
+                    "{name} makes recording fall behind: {share}% of the pictures lagged or were \
+                     skipped for a minute. From its next recording it is recorded lighter: {}",
+                    step.name()
+                );
+                if self.replay_wanted.is_some() {
+                    log::info!("instant replay is kept lighter after the next saved clip");
+                    self.replay_lighter_due = true;
+                }
+            }
             Outcome::DidNotHelp(step) => {
                 self.no_step_left = true;
                 log::warn!(
@@ -948,6 +963,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     /// What the recorder process is asked to keep for `lengths`, with the
     /// memory each may take on this PC.
     fn replay_keep(&mut self, lengths: ReplayLengths, video: VideoSettings) -> ReplayKeep {
+        // Asked with the steps as they are now.
+        self.replay_lighter_due = false;
         let kbps = top_kbps(&video);
         // On disk (#82): one ring, which the shorter save is read from
         // too.
@@ -1042,6 +1059,32 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             }
             Replay::Unconfirmed { .. } | Replay::Keeping { .. } => self.ask_progress(),
         }
+    }
+
+    /// A clip was saved. A step taken while instant replay was kept is
+    /// applied now, when what it held is safe: it is asked for again with
+    /// the lighter settings. A running recording waits for its own end.
+    fn clip_saved(&mut self) {
+        if !self.replay_lighter_due
+            || !matches!(self.recording, Recording::Idle | Recording::Ended { .. })
+            || !matches!(self.replay, Replay::Keeping { .. })
+        {
+            return;
+        }
+        let Some(lengths) = self.replay_wanted else {
+            return;
+        };
+        let video = self.video();
+        self.replay_kbps = top_kbps(&video);
+        let keep = Some(self.replay_keep(lengths, video));
+        let now = self.now;
+        self.replay = match self.link.send(&Command::Replay { keep }) {
+            Ok(()) => Replay::Asked { at: now },
+            Err(_) => Replay::Idle { ask_at: now },
+        };
+        // The lighter replay is watched afresh.
+        self.fell_behind = false;
+        self.watch = Watch::default();
     }
 
     /// Instant replay is not kept any more, whatever the reason: it is
@@ -1475,6 +1518,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Notice::Event(Event::ReplaySaved { file }) => {
                 if self.clip.take().is_some() {
                     self.clip_done = Some(Ok(file));
+                    self.clip_saved();
                 }
             }
             Notice::Event(Event::ReplaySaveFailed { reason }) => {
@@ -4323,6 +4367,48 @@ mod tests {
 
         // One step, however long the first recording fell behind.
         assert_eq!(f.starts()[1], start(NVENC, 60, true));
+    }
+
+    #[test]
+    fn instant_replay_alone_that_falls_behind_is_kept_lighter_after_the_next_saved_clip() {
+        let mut f = Fixture::replaying();
+        let lighter = |f: &Fixture| -> Vec<bool> {
+            f.replay_commands()
+                .iter()
+                .flatten()
+                .map(|keep| keep.video.lighter)
+                .collect()
+        };
+
+        for _ in 0..300 {
+            {
+                let mut wire = f.wire.borrow_mut();
+                let mut counts = wire.counts.unwrap_or_default();
+                counts.rendered += 60;
+                counts.encoded += 60;
+                counts.lagged += 30;
+                wire.counts = Some(counts);
+            }
+            f.run_replay(1);
+        }
+
+        // What is kept is not thrown away for the step.
+        assert_eq!(lighter(&f), [false]);
+
+        f.recorder.save_replay(&f.clip(), false).unwrap();
+        assert!(matches!(f.recorder.saved_replay(), Some(Ok(_))));
+        f.run_replay(1);
+
+        // Kept lighter from the next saved clip on, and recorded lighter
+        // too.
+        assert_eq!(lighter(&f), [false, true]);
+        f.run_replay(3);
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        f.record();
+        assert_eq!(f.starts(), vec![start(NVENC, 60, true)]);
     }
 
     #[test]

@@ -19,12 +19,12 @@ use recorder_media::testing::{TestCodec, TestVideo};
 use tempfile::TempDir;
 
 use super::*;
-use recorder_core::share::place_tag;
 use crate::app::AppEvent;
 use crate::app::tests::{click, send, shown, start_app_with, try_shown};
 use crate::library::LibraryFiles;
 use crate::pages::library;
 use crate::player;
+use recorder_core::share::place_tag;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 

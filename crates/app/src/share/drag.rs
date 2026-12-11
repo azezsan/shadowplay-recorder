@@ -180,7 +180,6 @@ pub fn follow_mouse<V: 'static>(
     .inset_0()
 }
 
-
 /// The copies being made for cards that were dragged, and what went
 /// wrong with the last drag. The library page watches it.
 #[derive(Default)]

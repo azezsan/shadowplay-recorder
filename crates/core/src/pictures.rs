@@ -244,16 +244,19 @@ mod tests {
             place_saved_picture(&written, &video, Some(root), at, &TimeZone::UTC).unwrap()
         };
 
-        let copy = shared.join("Deadlock 2026-12-01 10-00-00 match 42 (0.05.0-0.17.3) 1f2e3d4c 20 MB.mp4");
+        let copy =
+            shared.join("Deadlock 2026-12-01 10-00-00 match 42 (0.05.0-0.17.3) 1f2e3d4c 20 MB.mp4");
         let in_a_subfolder = older.join("the boss.mp4");
 
         assert_eq!(
             save(copy),
-            root.join("Deadlock").join("Deadlock 2026-12-08 19-03-00.png")
+            root.join("Deadlock")
+                .join("Deadlock 2026-12-08 19-03-00.png")
         );
         assert_eq!(
             save(in_a_subfolder),
-            root.join("Elden Ring").join("Elden Ring 2026-12-08 19-03-00.png")
+            root.join("Elden Ring")
+                .join("Elden Ring 2026-12-08 19-03-00.png")
         );
         // Outside the recordings folder it goes beside the video.
         let elsewhere = tempfile::tempdir().unwrap();
@@ -261,7 +264,10 @@ mod tests {
         fs::create_dir_all(video.parent().unwrap()).unwrap();
         assert_eq!(
             save(video),
-            elsewhere.path().join("Clips").join("Clips 2026-12-08 19-03-00.png")
+            elsewhere
+                .path()
+                .join("Clips")
+                .join("Clips 2026-12-08 19-03-00.png")
         );
     }
 

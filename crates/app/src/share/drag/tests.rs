@@ -19,12 +19,12 @@ use recorder_media::{Codec, DecodeOptions, Decoded};
 use tempfile::TempDir;
 
 use super::*;
-use recorder_core::share::place_tag;
 use crate::app::tests::{shown, start_app_with, try_shown};
 use crate::library::LibraryFiles;
 use crate::pages::library;
 use crate::player;
 use crate::share::{COPY_STATE, Clipboard, END_HANDLE, PANEL, STRIP};
+use recorder_core::share::place_tag;
 
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How often the views look at a copy being made.
@@ -411,7 +411,10 @@ fn the_panel_s_handle_makes_the_part_first_and_hands_it_over_on_the_next_drag(
     let to = point(strip.origin.x + strip.size.width * 0.5, from.y);
     in_window(cx, |window, cx| window.drag(from, to, cx));
     // Named after the part and the size chosen, which is 20 MB at first.
-    let copy = f.shared(&format!("a (0.00.0-0.02.0) {} 20 MB.mp4", place_tag(&video)));
+    let copy = f.shared(&format!(
+        "a (0.00.0-0.02.0) {} 20 MB.mp4",
+        place_tag(&video)
+    ));
 
     drag_from(HANDLE, 40., cx);
 
