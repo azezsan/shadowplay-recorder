@@ -163,6 +163,9 @@ mod tests {
     fn a_ten_bit_plane_shorter_than_it_says_is_not_read() {
         assert_eq!(sample_ten_bit(&[0; 100], 3840, 1920, 1080), None);
         // A stride that only fits one byte a pixel.
-        assert_eq!(sample_ten_bit(&vec![0; 1920 * 1080], 1920, 1920, 1080), None);
+        assert_eq!(
+            sample_ten_bit(&vec![0; 1920 * 1080], 1920, 1920, 1080),
+            None
+        );
     }
 }

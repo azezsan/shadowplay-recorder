@@ -464,10 +464,16 @@ mod tests {
         let normal = "{\"encoder\":\"obs_nvenc_hevc_tex\",\"height\":1440,\
                       \"frames_per_second\":60,\"quality\":30,\"top_kbps\":28750,\"b_frames\":2}";
         assert_eq!(serde_json::to_string(&attempt(false)).unwrap(), normal);
-        assert_eq!(serde_json::from_str::<Attempt>(normal).unwrap(), attempt(false));
+        assert_eq!(
+            serde_json::from_str::<Attempt>(normal).unwrap(),
+            attempt(false)
+        );
         let json = serde_json::to_string(&attempt(true)).unwrap();
         assert!(json.ends_with(",\"hdr\":true}"), "{json}");
-        assert_eq!(serde_json::from_str::<Attempt>(&json).unwrap(), attempt(true));
+        assert_eq!(
+            serde_json::from_str::<Attempt>(&json).unwrap(),
+            attempt(true)
+        );
 
         let started = |hdr| Event::Started {
             file: "a.mp4".into(),
@@ -479,6 +485,9 @@ mod tests {
                       \"encoder\":\"obs_nvenc_hevc_tex\",\"hardware\":true}";
         assert_eq!(encode(&started(false)).trim_end(), normal);
         assert_eq!(decode::<Event>(normal), Some(started(false)));
-        assert_eq!(decode::<Event>(&encode(&started(true))), Some(started(true)));
+        assert_eq!(
+            decode::<Event>(&encode(&started(true))),
+            Some(started(true))
+        );
     }
 }
