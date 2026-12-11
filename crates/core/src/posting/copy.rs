@@ -133,6 +133,127 @@ pub fn clean_up(folder: &Path, now: SystemTime) -> usize {
     deleted
 }
 
+// ---- Vertical 9:16 (#67) ----
+
+/// How the copy for a site is made when the video goes up in 9:16: always
+/// drawn and encoded, at exactly [`WIDTH`](crate::edit::vertical::WIDTH)
+/// by [`HEIGHT`](crate::edit::vertical::HEIGHT), with the bits counted on
+/// that picture.
+pub fn vertical_plan(source: &Source, cut: Cut, limits: &Limits) -> Plan {
+    use crate::edit::vertical::{HEIGHT, WIDTH};
+    let cut = cut.last(limits.longest);
+    let upright = Source {
+        width: WIDTH,
+        height: HEIGHT,
+        ..*source
+    };
+    let mut plan = share::encode(&upright, cut, share::budget(limits.largest));
+    if let Work::Encode(encode) = &mut plan.work {
+        // A picture too big for the size is thinner, never smaller.
+        (encode.width, encode.height) = (WIDTH, HEIGHT);
+        encode.frames_per_second = encode.frames_per_second.min(limits.frames_per_second);
+    }
+    plan
+}
+
+/// The file a 9:16 copy is kept in: the file [`copy_file`] names, marked
+/// with how it was made, so that a copy of another shape is never taken
+/// for it.
+pub fn vertical_file(file: &Path, vertical: crate::edit::vertical::Vertical) -> PathBuf {
+    use crate::edit::vertical::Vertical;
+    let how = match vertical {
+        Vertical::Crop { position } => format!("crop {:.0}", position * 100.),
+        Vertical::Blurred => "blurred".to_string(),
+    };
+    let stem = file.file_stem().unwrap_or_default().to_string_lossy();
+    file.with_file_name(format!("{stem} 9x16 {how}.mp4"))
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+    use crate::edit::vertical::Vertical;
+    use crate::share::{SoundPlan, SourceSound};
+    use crate::site_browser::sites::{tiktok, x};
+
+    fn recording(width: u32, height: u32) -> Source {
+        Source {
+            bytes: 80 * 1024 * 1024,
+            length: Duration::from_secs(60),
+            width,
+            height,
+            frames_per_second: 120.,
+            sound: Some(SourceSound {
+                aac: true,
+                bits_per_second: 160_000,
+            }),
+        }
+    }
+
+    fn encoded(plan: &Plan) -> share::Encode {
+        match plan.work {
+            Work::Encode(encode) => encode,
+            other => panic!("not re-encoded: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_vertical_copy_is_exactly_1080_by_1920_whatever_the_video_is() {
+        for (width, height) in [(1920, 1080), (2560, 1440), (3840, 2160), (1280, 720)] {
+            let source = recording(width, height);
+            let plan = vertical_plan(&source, Cut::whole(source.length), &tiktok::LIMITS);
+            let encode = encoded(&plan);
+            assert_eq!((encode.width, encode.height), (1080, 1920), "{width}x{height}");
+            assert_eq!(encode.frames_per_second, 60.);
+            assert_eq!(encode.video_bits, 12_000_000);
+            assert_eq!(encode.sound, SoundPlan::Keep);
+        }
+    }
+
+    #[test]
+    fn a_vertical_copy_keeps_its_size_and_gets_thinner_to_fit_a_site() {
+        let source = recording(1920, 1080);
+        // Over two minutes for X's 512 MB is plenty; ten seconds for 2 MB
+        // is not.
+        let tight = Limits {
+            largest: 2_000_000,
+            ..x::LIMITS
+        };
+        let cut = Cut {
+            start: Duration::from_secs(50),
+            end: Duration::from_secs(60),
+        };
+
+        let encode = encoded(&vertical_plan(&source, cut, &tight));
+
+        assert_eq!((encode.width, encode.height), (1080, 1920));
+        assert!(encode.video_bits < 2_000_000, "{}", encode.video_bits);
+    }
+
+    #[test]
+    fn a_vertical_copy_is_held_to_the_sites_length() {
+        let source = Source {
+            length: Duration::from_secs(600),
+            ..recording(1920, 1080)
+        };
+        let plan = vertical_plan(&source, Cut::whole(source.length), &x::LIMITS);
+        assert_eq!(plan.cut.length(), x::LIMITS.longest);
+    }
+
+    #[test]
+    fn a_vertical_copy_is_named_for_how_it_was_made() {
+        let file = Path::new("/data/posting/a (0.00.0-0.10.0) 1234abcd tiktok.mp4");
+        assert_eq!(
+            vertical_file(file, Vertical::Blurred),
+            Path::new("/data/posting/a (0.00.0-0.10.0) 1234abcd tiktok 9x16 blurred.mp4")
+        );
+        assert_eq!(
+            vertical_file(file, Vertical::Crop { position: 0.25 }),
+            Path::new("/data/posting/a (0.00.0-0.10.0) 1234abcd tiktok 9x16 crop 25.mp4")
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
