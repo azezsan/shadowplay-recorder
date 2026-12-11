@@ -9,9 +9,7 @@
 //! A copy made for a site is not for the user to keep: it goes in the
 //! app's data folder ([`FOLDER`]) and is deleted after [`KEPT_FOR`].
 
-use std::collections::hash_map::DefaultHasher;
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -103,14 +101,12 @@ pub fn copy_file(folder: &Path, video: &Path, plan: &Plan, site: &str) -> Option
         return None;
     }
     let name = video.file_stem()?.to_string_lossy();
-    let mut place = DefaultHasher::new();
-    video.hash(&mut place);
     let part = |time: Duration| time_text(time).replace(':', ".");
     Some(folder.join(format!(
-        "{name} ({}-{}) {:08x} {site}.mp4",
+        "{name} ({}-{}) {} {site}.mp4",
         part(plan.cut.start),
         part(plan.cut.end),
-        place.finish() as u32,
+        share::place_tag(video),
     )))
 }
 

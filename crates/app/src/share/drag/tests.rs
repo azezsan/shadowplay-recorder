@@ -19,6 +19,7 @@ use recorder_media::{Codec, DecodeOptions, Decoded};
 use tempfile::TempDir;
 
 use super::*;
+use recorder_core::share::place_tag;
 use crate::app::tests::{shown, start_app_with, try_shown};
 use crate::library::LibraryFiles;
 use crate::pages::library;
@@ -273,9 +274,9 @@ fn an_hevc_video_s_first_drag_makes_an_h264_copy_and_the_next_hands_it_over(
     cx: &mut TestAppContext,
 ) {
     let f = Fixture::new();
-    f.put("Deadlock/a.mp4", &hevc());
+    let video = f.put("Deadlock/a.mp4", &hevc());
     f.start(cx);
-    let copy = f.shared("a H.264.mp4");
+    let copy = f.shared(&format!("a {} H.264.mp4", place_tag(&video)));
 
     drag_from(library::card_id(0), 40., cx);
 
@@ -326,7 +327,7 @@ fn an_hdr_video_s_copy_is_h264_at_normal_brightness(cx: &mut TestAppContext) {
         },
     );
     f.start(cx);
-    let copy = f.shared("a H.264.mp4");
+    let copy = f.shared(&format!("a {} H.264.mp4", place_tag(&video)));
 
     drag_from(library::card_id(0), 40., cx);
     until("made the copy", cx, |_| copy.exists());
@@ -410,7 +411,7 @@ fn the_panel_s_handle_makes_the_part_first_and_hands_it_over_on_the_next_drag(
     let to = point(strip.origin.x + strip.size.width * 0.5, from.y);
     in_window(cx, |window, cx| window.drag(from, to, cx));
     // Named after the part and the size chosen, which is 20 MB at first.
-    let copy = f.shared("a (0.00.0-0.02.0) 20 MB.mp4");
+    let copy = f.shared(&format!("a (0.00.0-0.02.0) {} 20 MB.mp4", place_tag(&video)));
 
     drag_from(HANDLE, 40., cx);
 
@@ -431,7 +432,7 @@ fn the_panel_s_handle_makes_an_h264_copy_of_an_hevc_video_first(cx: &mut TestApp
     let f = Fixture::new();
     let video = f.put("Deadlock/a.mp4", &hevc());
     f.share(&video, cx);
-    let copy = f.shared("a 20 MB H.264.mp4");
+    let copy = f.shared(&format!("a {} 20 MB H.264.mp4", place_tag(&video)));
 
     drag_from(HANDLE, 40., cx);
 

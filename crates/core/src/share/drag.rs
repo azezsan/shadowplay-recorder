@@ -168,7 +168,7 @@ mod tests {
             })
         );
         assert_eq!(dragged.plan.cut, whole());
-        assert_eq!(dragged.copy, shared("Deadlock match 42 H.264.mp4"));
+        assert_eq!(dragged.copy, shared("Deadlock match 42 a9d427c7 H.264.mp4"));
     }
 
     #[test]
@@ -176,7 +176,7 @@ mod tests {
         let dragged = drag(&a_minute(), HDR, whole(), CopySize::Original);
 
         assert_eq!(encode_of(&dragged).video_bits, 12_000_000);
-        assert_eq!(dragged.copy, shared("Deadlock match 42 H.264.mp4"));
+        assert_eq!(dragged.copy, shared("Deadlock match 42 a9d427c7 H.264.mp4"));
     }
 
     #[test]
@@ -213,12 +213,12 @@ mod tests {
         let hevc = drag(&a_minute(), HEVC, cut, CopySize::Original);
 
         assert_eq!(h264.plan.work, Work::CutOut);
-        assert_eq!(h264.copy, shared("Deadlock match 42 (0.05.0-0.17.3).mp4"));
+        assert_eq!(h264.copy, shared("Deadlock match 42 (0.05.0-0.17.3) a9d427c7.mp4"));
         assert_eq!(encode_of(&hevc).video_bits, 12_000_000);
         assert_eq!(hevc.plan.cut, cut);
         assert_eq!(
             hevc.copy,
-            shared("Deadlock match 42 (0.05.0-0.17.3) H.264.mp4")
+            shared("Deadlock match 42 (0.05.0-0.17.3) a9d427c7 H.264.mp4")
         );
     }
 
@@ -232,7 +232,7 @@ mod tests {
             hevc.plan,
             super::super::plan(&a_minute(), whole(), CopySize::Mb20.limit())
         );
-        assert_eq!(hevc.copy, shared("Deadlock match 42 20 MB.mp4"));
+        assert_eq!(hevc.copy, shared("Deadlock match 42 a9d427c7 20 MB.mp4"));
     }
 
     #[test]
@@ -250,7 +250,7 @@ mod tests {
         // 12 Mb/s for ten seconds is 15 MB, inside 92% of 20 MB.
         let encode = encode_of(&dragged);
         assert_eq!(encode.video_bits, 12_000_000);
-        assert_eq!(dragged.copy, shared("Deadlock match 42 20 MB H.264.mp4"));
+        assert_eq!(dragged.copy, shared("Deadlock match 42 a9d427c7 20 MB H.264.mp4"));
 
         // A minute of it would not fit at that quality, and is given
         // what the size has room for.
@@ -278,7 +278,8 @@ mod tests {
             CopySize::Original,
             None,
         );
-        let copy = dir.path().join(FOLDER).join("a H.264.mp4");
+        let name = format!("a {} H.264.mp4", super::super::place_tag(&video));
+        let copy = dir.path().join(FOLDER).join(name);
         assert_eq!(dragged.copy, Some(copy.clone()));
 
         assert_eq!(dragged.ready(&video), None);
