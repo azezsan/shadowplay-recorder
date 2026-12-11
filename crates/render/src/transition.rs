@@ -39,7 +39,7 @@ pub(crate) struct Transitions {
     /// Draws the picture that stands still.
     canvas: Canvas,
     /// The still last drawn, kept while the same one is asked for.
-    drawn: Option<(Key, Area, Size, Picture)>,
+    drawn: Option<Drawn>,
     mixer: Option<Mixer>,
     stills: Stills,
 }
@@ -98,12 +98,22 @@ impl Transitions {
         // from: a zoom is where it was in that picture.
         let found = still.starts.as_secs_f64();
         let still_at = (shown.still.edit - (shown.still.source - found).max(0.0)).max(0.0);
-        let area = edit.read(|edit| edit.shown_area(still_at));
-        if !matches!(&self.drawn, Some((k, a, s, _)) if *k == key && *a == area && *s == size) {
-            let drawn = self.canvas.draw_area(&still, area, size)?;
-            self.drawn = Some((key, area, size, drawn));
+        // Blur (#69): what is hidden then stays hidden in the still.
+        let (area, blurs) = edit.read(|edit| (edit.shown_area(still_at), edit.blurs_at(still_at)));
+        let same = |drawn: &Drawn| {
+            drawn.key == key && drawn.area == area && drawn.blurs == blurs && drawn.size == size
+        };
+        if !self.drawn.as_ref().is_some_and(same) {
+            let frame = self.canvas.draw_blurred(&still, area, &blurs, size)?;
+            self.drawn = Some(Drawn {
+                key,
+                area,
+                blurs,
+                size,
+                frame,
+            });
         }
-        let (_, _, _, still_frame) = self.drawn.as_ref().expect("just set");
+        let still_frame = &self.drawn.as_ref().expect("just set").frame;
         let (ending, starting) = if shown.after_the_cut {
             (still_frame, &frame)
         } else {
@@ -114,6 +124,15 @@ impl Transitions {
         let bgra = mixer.mix(renderer, ending, starting, &shown, size)?;
         Ok(Picture { bgra, ..frame })
     }
+}
+
+/// A still drawn as its part shows it.
+struct Drawn {
+    key: Key,
+    area: Area,
+    blurs: Vec<Area>,
+    size: Size,
+    frame: Picture,
 }
 
 /// Which still: a picture of a video at a time, decoded no wider than a

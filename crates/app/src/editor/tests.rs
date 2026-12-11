@@ -510,5 +510,7 @@ mod drafts;
 mod export_options;
 // Zoom (#66).
 mod zoom;
+// Blur (#69).
+mod blur;
 // Transitions (#71).
 mod transitions;

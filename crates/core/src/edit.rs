@@ -18,6 +18,7 @@
 //!   offered again when the video is reopened.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
+//! - `blur` is the boxes that hide what is under them, each for a while.
 //! - `transition` is a cut's transition: how one part gives way to the
 //!   next, and what a frame around the cut is mixed from.
 //!
@@ -33,6 +34,8 @@ pub mod keys;
 pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
+// Blur (#69).
+pub mod blur;
 
 // Export options (#63).
 pub mod export_options;
@@ -64,6 +67,11 @@ pub struct Edit {
     /// The stretches of the source that are kept, in the source's order.
     /// Never empty.
     pub parts: Vec<Part>,
+
+    // ---- Blur (#69) ----
+    /// The boxes that hide what is under them. See `blur`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blurs: Vec<blur::Blur>,
 }
 
 /// One unbroken stretch of the source video.
@@ -117,6 +125,7 @@ impl Edit {
                 // Transitions (#71).
                 transition: None,
             }],
+            blurs: Vec::new(),
         }
     }
 

@@ -25,6 +25,9 @@ struct Source {
     hdr: Option<HdrSignal>,
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    /// Blur (#69): the picture's smaller copies, from the first frame
+    /// that blurs something.
+    shrinks: Option<crate::blur::Shrinks>,
 }
 
 /// The frame drawn into, and the memory it is read back through.
@@ -43,7 +46,7 @@ impl Canvas {
     pub(crate) fn new(renderer: Renderer) -> Self {
         let shown = renderer.0.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("shown area"),
-            size: 16,
+            size: crate::blur::SHOWN_BYTES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -74,6 +77,23 @@ impl Canvas {
         area: Area,
         size: Size,
     ) -> Result<Picture, Error> {
+        self.draw_blurred(picture, area, &[], size)
+    }
+
+    /// Draws `area` of `picture` as [`draw_area`](Self::draw_area) does,
+    /// with what is under each of `blurs` hidden (#69). A box is a place
+    /// in the picture, as shares of it, whatever area of it is shown.
+    /// What is under one is averaged over squares
+    /// [`SQUARE`](recorder_core::edit::blur::SQUARE) of the box's shorter
+    /// side, which are blended into each other. No more than
+    /// [`MOST_BLURS`](recorder_core::edit::blur::MOST_BLURS) are taken.
+    pub fn draw_blurred(
+        &mut self,
+        picture: &Picture,
+        area: Area,
+        blurs: &[Area],
+        size: Size,
+    ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
         let from = Size::of(picture);
         for side in [from.width, from.height, size.width, size.height] {
@@ -100,6 +120,12 @@ impl Canvas {
         if !matches!(&self.frame, Some(f) if f.size == size) {
             self.frame = Some(Frame::new(&self.renderer, size));
         }
+        // Blur (#69): the smaller copies are made once they are needed.
+        if let Some(source) = self.source.as_mut().filter(|_| !blurs.is_empty()) {
+            source
+                .shrinks
+                .get_or_insert_with(|| crate::blur::Shrinks::new(&self.renderer, &source.texture));
+        }
         let (source, frame) = (
             self.source.as_ref().expect("just set"),
             self.frame.as_ref().expect("just set"),
@@ -116,10 +142,7 @@ impl Canvas {
             extent(from),
         );
 
-        let shown: Vec<u8> = [area.left, area.top, area.width, area.height]
-            .iter()
-            .flat_map(|share| (*share as f32).to_ne_bytes())
-            .collect();
+        let shown = crate::blur::shown_bytes(area, blurs);
         card.queue.write_buffer(&self.shown, 0, &shown);
 
         let (width, height) = from.fitted(size);
@@ -127,6 +150,11 @@ impl Canvas {
         let mut encoder = card
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        // Blur (#69): a blurred pixel is read from the picture's smaller
+        // copies, which are drawn from this picture first.
+        if let Some(shrinks) = source.shrinks.as_ref().filter(|_| !blurs.is_empty()) {
+            shrinks.draw(card, &mut encoder, picture.hdr);
+        }
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("frame"),
@@ -185,7 +213,9 @@ impl Source {
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
             size: extent(size),
-            mip_level_count: 1,
+            // Blur (#69): the smaller levels are the picture's smaller
+            // copies, drawn into when a frame blurs something.
+            mip_level_count: crate::blur::levels(size),
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             // Neither is marked as sRGB: the bytes are read as they are.
@@ -195,7 +225,9 @@ impl Source {
                 // kept HDR signal.
                 Some(_) => wgpu::TextureFormat::Rgb10a2Unorm,
             },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -223,6 +255,7 @@ impl Source {
             hdr,
             texture,
             bind_group,
+            shrinks: None,
         }
     }
 }

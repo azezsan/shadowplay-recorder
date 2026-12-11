@@ -227,6 +227,15 @@ fn attempt(
             }
             Attempt::NotYet
         }
+        // #58
+        Action::WaitUntilGone(texts) => {
+            for text in texts {
+                if page.has_text(text)? {
+                    return Ok(Attempt::NotYet);
+                }
+            }
+            Attempt::Done(None)
+        }
     })
 }
 
@@ -384,6 +393,8 @@ mod tests {
         elements: HashMap<&'static str, Duration>,
         link: Option<&'static str>,
         text: Option<(&'static str, Duration)>,
+        /// The text is gone again from this time (#58).
+        text_until: Option<Duration>,
         /// The page is a sign-in page until this time.
         sign_in_until: Option<Duration>,
         /// A captcha is up between these times.
@@ -400,6 +411,7 @@ mod tests {
                 elements: HashMap::new(),
                 link: None,
                 text: None,
+                text_until: None,
                 sign_in_until: None,
                 captcha: None,
                 broken_until: Duration::ZERO,
@@ -460,7 +472,8 @@ mod tests {
             self.check()?;
             Ok(self
                 .text
-                .is_some_and(|(shown, at)| shown == text && self.now() >= at))
+                .is_some_and(|(shown, at)| shown == text && self.now() >= at)
+                && self.text_until.is_none_or(|until| self.now() < until))
         }
 
         fn attach(&mut self, input: &Target, file: &Path) -> Result<bool, PageError> {
@@ -776,6 +789,32 @@ mod tests {
 
             assert_eq!(outcome, Outcome::Posted { link: None });
         }
+    }
+
+    // #58
+    #[test]
+    fn a_step_can_wait_until_the_page_no_longer_shows_a_text() {
+        let world = World::default();
+        let mut page = FakePage::new(&world).with("#link", secs(0));
+        page.text = Some(("Uploading...", secs(0)));
+        page.text_until = Some(secs(40));
+        let steps = [
+            Step::go_to("open", SITE),
+            Step::wait_until_gone("upload", &["Queued", "Uploading..."]).within(Wait::Upload),
+            Step::wait_for("link", Target::css("#link")),
+        ];
+
+        let (outcome, _) = run_with(&steps, &mut page, &world);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
+        assert_eq!(world.now.get(), secs(40));
+
+        // Text that never goes hands the post over when the time is up.
+        let world = World::default();
+        let mut page = FakePage::new(&world);
+        page.text = Some(("Uploading...", secs(0)));
+        let (outcome, _) = run_with(&steps[..2], &mut page, &world);
+        assert_eq!(outcome, Outcome::NeedsYou { step: "upload" });
     }
 
     #[test]

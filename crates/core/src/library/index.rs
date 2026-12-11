@@ -32,6 +32,8 @@
 //! ([`match_id_in_name`]), and the name wins. It is kept here so that it
 //! outlives a new name, and for a recording whose name never got one.
 //!
+//! A second table, `links`, holds the temporary links (`index/links.rs`).
+//!
 //! # Adding a column
 //!
 //! Append one `ALTER TABLE items ADD COLUMN …` to [`MIGRATIONS`]; never
@@ -50,6 +52,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{Facts, File, Item, Kind, kind_by_name, match_id_in_name, millis, title};
 
+// #58: the temporary links.
+mod links;
+
 /// Each entry changes the database once, in order. See the module's doc
 /// comment before adding one.
 const MIGRATIONS: &[&str] = &[
@@ -67,6 +72,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE items ADD COLUMN kept INTEGER NOT NULL DEFAULT 0",
     // #44: the match id.
     "ALTER TABLE items ADD COLUMN match_id TEXT",
+    // #58: the temporary links, a table of their own.
+    links::TABLE,
 ];
 
 pub struct Index {
@@ -321,6 +328,8 @@ impl Index {
         if let Err(e) = moved {
             log::warn!("the library's index could not be written: {e}");
         }
+        // #58
+        self.links_moved(from, to);
     }
 
     /// What the app made `file` as, if it made it.
