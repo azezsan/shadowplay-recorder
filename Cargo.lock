@@ -7990,6 +7990,7 @@ dependencies = [
 name = "recorder-render"
 version = "0.1.1"
 dependencies = [
+ "cosmic-text",
  "image",
  "log",
  "recorder-core",

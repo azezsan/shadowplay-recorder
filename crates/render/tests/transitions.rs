@@ -395,3 +395,31 @@ fn a_still_is_in_the_colours_of_its_own_part() {
     );
     assert!(red > 150, "the red part plays as it is: {red}");
 }
+
+/// A text over both sides of a cut (#65) is laid over the still too, so
+/// it stays whole while the pictures under it are mixed.
+#[test]
+fn a_text_over_both_sides_of_a_cut_stays_whole_through_its_transition() {
+    use recorder_core::edit::text::{Place, Style};
+
+    let file = colours();
+    let mut edit = cut(file.path(), Some(Kind::Fade));
+    let place = edit.add_text(0.0);
+    let text = &mut edit.texts[place];
+    text.words = "GG".to_string();
+    text.size = 0.3;
+    text.style = Style::Plain;
+    text.place = Place::Middle;
+    let mut preview = EditCanvas::new(&renderer(), ShownEdit::new(edit.clone()));
+
+    for at in [BEFORE, AFTER] {
+        let frame = preview
+            .draw(&decoded(&edit, at), Size::new(320, 240))
+            .unwrap();
+        let white = (0..frame.height)
+            .flat_map(|y| (0..frame.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| colour_at(&frame, x, y).iter().all(|c| *c > 240))
+            .count();
+        assert!(white > 200, "{white} white pixels at {at:?}");
+    }
+}

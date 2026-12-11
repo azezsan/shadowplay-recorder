@@ -520,3 +520,5 @@ mod colours;
 mod transitions;
 // Sound and joined clips (#70).
 mod sound;
+// Text (#65).
+mod text;

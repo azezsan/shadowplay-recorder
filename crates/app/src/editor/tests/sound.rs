@@ -2,7 +2,7 @@
 //! the video or a part, the fades, an added sound's chip, and a video
 //! joined at the end, seen in the window and heard in the export.
 
-use gpui_kit::point;
+use gpui_kit::{ScrollDelta, point, px};
 use recorder_media::SoundFormat;
 use recorder_media::testing::TestSound;
 
@@ -237,6 +237,11 @@ fn an_added_sound_shows_as_a_chip_and_stays_put_when_a_part_goes(cx: &mut TestAp
     assert!(near(loudness(mix, 1000., 0.2, 1.9), 0.));
     assert!(near(loudness(mix, 1000., 2.1, 2.9), TONE));
 
+    // The sound's row is at the foot of the sheet.
+    in_window(cx, |window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-2000.)));
+        window.scroll(SHEET, down, cx);
+    });
     click(remove_id(0), cx);
     assert!(chips(cx).is_empty());
 }
@@ -295,4 +300,26 @@ fn the_sound_of_an_edit_is_in_its_draft(cx: &mut TestAppContext) {
     click(TILE, cx);
 
     assert!(checked((MUTE, 2usize), cx));
+}
+
+#[gpui_kit::test]
+fn the_sound_sheet_takes_the_place_of_another_sheet_and_gives_it_up(cx: &mut TestAppContext) {
+    use crate::editor::{pace, transitions, zoom};
+    let mut f = Fixture::new();
+    the_sheet(&mut f, cx);
+    assert!(is_shown(SHEET, cx));
+
+    // One sheet beside the picture at a time.
+    for (tile, sheet) in [
+        (pace::SPEED, pace::SHEET),
+        (zoom::TILE, zoom::SHEET),
+        (transitions::TILE, transitions::SHEET),
+    ] {
+        click(tile, cx);
+        assert!(is_shown(sheet, cx), "{sheet} opens");
+        assert!(!is_shown(SHEET, cx), "{sheet} takes the sound sheet's place");
+        click(TILE, cx);
+        assert!(is_shown(SHEET, cx));
+        assert!(!is_shown(sheet, cx), "the sound sheet takes {sheet}'s place");
+    }
 }

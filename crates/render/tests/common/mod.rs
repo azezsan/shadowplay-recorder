@@ -115,6 +115,13 @@ pub fn looks_like_once_encoded(frame: &Picture, name: &str) {
     );
 }
 
+/// Asserts that `frame` looks like the stored picture `name`, which
+/// another frame is the source of: `UPDATE_PICTURES` never stores this
+/// one. For a second way to the same picture (#65).
+pub fn looks_like_the_stored(frame: &Picture, name: &str) {
+    compare(frame, name, MEAN_TOLERANCE, DIFFERENT_PIXELS, false);
+}
+
 fn compare(
     frame: &Picture,
     name: &str,

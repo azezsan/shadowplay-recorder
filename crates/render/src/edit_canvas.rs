@@ -7,8 +7,8 @@
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
 //! area, eased in and out, what is under a blur's box is hidden, every
 //! picture is drawn in the colours the edit has where it starts (#68),
-//! and a cut with a transition is mixed from the parts on its two sides
-//! (`transition`).
+//! the texts on show are laid over it (#65), and a cut with a transition
+//! is mixed from the parts on its two sides (`transition`).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -88,9 +88,12 @@ impl EditCanvas {
         let (area, blurs) = self.edit.shown(picture.starts);
         // Colours (#68).
         let colours = self.edit.colours(picture.starts);
+        // Text (#65): the texts on show at that time, laid over it.
+        let edit = self.edit.read(Edit::clone);
+        let texts = edit.texts_at(picture.starts.as_secs_f64());
         let frame = self
             .canvas
-            .draw_dressed(picture, area, &blurs, &colours, size)?;
+            .draw_dressed(picture, area, &blurs, &colours, size, &texts)?;
         // Transitions (#71): around a cut that has one, the frame is
         // mixed with the still of the part on the other side.
         self.transitions.over(&self.edit, picture, frame, size)

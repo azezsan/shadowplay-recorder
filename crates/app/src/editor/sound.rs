@@ -185,13 +185,25 @@ impl Open {
 impl EditorView {
     /// Opens the sound sheet, or closes it.
     pub(super) fn sound_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(open) = &mut self.open else {
-            return;
-        };
-        if open.sound.sheet.take().is_some() {
+        if self.open.as_ref().is_some_and(|open| open.sound.sheet.is_some()) {
+            if let Some(open) = &mut self.open {
+                open.sound.sheet = None;
+            }
             cx.notify();
             return;
         }
+        // One sheet beside the picture at a time: this one takes the
+        // place of whichever is open.
+        self.ask_of_text(Request::SoundSheet, cx);
+        self.colours.open = false;
+        if self.open.as_ref().is_some_and(|open| open.zoom.is_some()) {
+            self.zoom_sheet(cx);
+        }
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.close_speed_sheet();
+        open.transitions = None;
         let names = track_names(&open.video);
         let slider = |most: f32, step: f32, cx: &mut Context<Self>| {
             cx.new(|_| SliderState::new().min(0.).max(most).step(step))
@@ -675,5 +687,24 @@ impl EditorView {
                 .h(px(CHIP_HEIGHT))
                 .children(chips),
         )
+    }
+}
+
+impl EditorView {
+    /// Another sheet beside the picture takes the sound sheet's place.
+    pub(super) fn sound_yields_to(&mut self, request: Request) {
+        let opens_another = matches!(
+            request,
+            Request::Colours
+                | Request::ZoomSheet
+                | Request::DrawZoom
+                | Request::TransitionSheet
+                | Request::SpeedSheet
+                | Request::Hold
+                | Request::Text
+        );
+        if opens_another && let Some(open) = &mut self.open {
+            open.sound.sheet = None;
+        }
     }
 }

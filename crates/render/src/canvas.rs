@@ -4,9 +4,11 @@ use std::sync::mpsc;
 
 use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
+use recorder_core::edit::text::{Shown, Text};
 use recorder_media::{HdrSignal, Picture};
 
 use crate::renderer::FRAME_FORMAT;
+use crate::text::Letters;
 use crate::{Error, Renderer, Size};
 
 /// Draws frames, one at a time, and keeps the graphics card's memory for
@@ -20,6 +22,11 @@ pub struct Canvas {
     shown: wgpu::Buffer,
     // Colours (#68).
     colours: ColoursOnCard,
+
+    /// The fonts, from the first text on (#65).
+    letters: Option<Letters>,
+    /// The texts drawn into the last frame, kept for the next.
+    laid: Vec<Laid>,
 }
 
 /// The picture being drawn, on the graphics card.
@@ -59,6 +66,8 @@ impl Canvas {
             source: None,
             frame: None,
             shown,
+            letters: None,
+            laid: Vec::new(),
         }
     }
 
@@ -98,7 +107,7 @@ impl Canvas {
         blurs: &[Area],
         size: Size,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, area, blurs, &Colours::default(), size)
+        self.draw_dressed(picture, area, blurs, &Colours::default(), size, &[])
     }
 
     // Colours (#68).
@@ -109,7 +118,18 @@ impl Canvas {
         size: Size,
         colours: &Colours,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, Area::WHOLE, &[], colours, size)
+        self.draw_dressed(picture, Area::WHOLE, &[], colours, size, &[])
+    }
+
+    /// Draws `picture` as [`draw`](Self::draw) does, with `texts` laid
+    /// over it (#65).
+    pub fn draw_with(
+        &mut self,
+        picture: &Picture,
+        size: Size,
+        texts: &[Shown],
+    ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, Area::WHOLE, &[], &Colours::default(), size, texts)
     }
 
     // Colours (#68).
@@ -119,6 +139,11 @@ impl Canvas {
     /// normal brightness. Every other draw is this one with something
     /// left out, and this is the one place colours are applied, for a
     /// preview and an export alike.
+    ///
+    /// `texts` are laid over it after, the last on top (#65). A text is
+    /// placed on the picture's place in the frame, not on the black around
+    /// it, and is not zoomed with the picture under it, hidden by a blur
+    /// or put in the colours: it keeps the colour it was given.
     pub fn draw_dressed(
         &mut self,
         picture: &Picture,
@@ -126,6 +151,7 @@ impl Canvas {
         blurs: &[Area],
         colours: &Colours,
         size: Size,
+        texts: &[Shown],
     ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
         let from = Size::of(picture);
@@ -146,6 +172,14 @@ impl Canvas {
                 "the picture does not hold its own size",
             ));
         }
+
+        // The texts are laid on the picture's place in the frame (#65).
+        let (width, height) = from.fitted(size);
+        self.lay(
+            texts,
+            Size::new(width.clamp(1, size.width), height.clamp(1, size.height)),
+        );
+        let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
             self.source = Some(Source::new(&self.renderer, from, picture.hdr, &self.shown));
@@ -215,6 +249,12 @@ impl Canvas {
             pass.set_bind_group(0, &source.bind_group, &[]);
             pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            // Over the picture, in the same viewport (#65).
+            for laid in &self.laid {
+                pass.set_pipeline(&card.text);
+                pass.set_bind_group(0, &laid.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
         encoder.copy_texture_to_buffer(
             frame.texture.as_image_copy(),
@@ -239,6 +279,141 @@ impl Canvas {
             bgra,
             hdr: None,
         })
+    }
+}
+
+/// A text drawn for the picture's size in the frame, on the graphics
+/// card (#65).
+struct Laid {
+    /// Which of the edit's texts it is, what it said and how it looked
+    /// when it was drawn, and the size it was drawn for.
+    place: usize,
+    text: Text,
+    size: Size,
+    /// Where it sits in the picture, as shares of it: left, top, width,
+    /// height.
+    sits: [f32; 4],
+    /// Where and how it is laid this frame, for the shader.
+    how: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+}
+
+impl Canvas {
+    /// Makes `laid` the texts to draw into this frame, over a picture
+    /// that takes `size` of it. A text is drawn into its own picture once
+    /// and kept for as long as it shows unchanged; its motion costs only
+    /// a few numbers a frame.
+    fn lay(&mut self, texts: &[Shown], size: Size) {
+        let mut kept = std::mem::take(&mut self.laid);
+        for shown in texts {
+            if shown.opacity <= 0.0 || shown.scale <= 0.0 {
+                continue;
+            }
+            // When it shows is no part of how it looks.
+            let looks = Text {
+                start: 0.0,
+                end: 0.0,
+                ..shown.text.clone()
+            };
+            let was = kept.iter().position(|laid| {
+                laid.place == shown.place && laid.size == size && laid.text == looks
+            });
+            let laid = match was {
+                Some(was) => kept.swap_remove(was),
+                None => {
+                    let letters = self.letters.get_or_insert_with(Letters::new);
+                    let Some(drawn) = letters.draw(&looks, size) else {
+                        continue;
+                    };
+                    Laid::new(&self.renderer, shown.place, looks, size, &drawn)
+                }
+            };
+            let mut how = Vec::with_capacity(32);
+            let motion = [
+                shown.down as f32,
+                shown.scale as f32,
+                shown.opacity as f32,
+                0.0,
+            ];
+            for value in laid.sits.into_iter().chain(motion) {
+                how.extend_from_slice(&value.to_le_bytes());
+            }
+            self.renderer.0.queue.write_buffer(&laid.how, 0, &how);
+            self.laid.push(laid);
+        }
+    }
+}
+
+impl Laid {
+    fn new(
+        renderer: &Renderer,
+        place: usize,
+        text: Text,
+        size: Size,
+        drawn: &crate::text::Drawn,
+    ) -> Self {
+        let card = &*renderer.0;
+        let drawn_size = Size::new(drawn.width, drawn.height);
+        let texture = card.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("text"),
+            size: extent(drawn_size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        card.queue.write_texture(
+            texture.as_image_copy(),
+            &drawn.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(drawn.width * 4),
+                rows_per_image: Some(drawn.height),
+            },
+            extent(drawn_size),
+        );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let how = card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("text"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text"),
+            layout: &card.text_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&card.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: how.as_entire_binding(),
+                },
+            ],
+        });
+        let (wide, high) = (size.width as f32, size.height as f32);
+        Self {
+            place,
+            text,
+            size,
+            sits: [
+                drawn.left as f32 / wide,
+                drawn.top as f32 / high,
+                drawn.width as f32 / wide,
+                drawn.height as f32 / high,
+            ],
+            how,
+            bind_group,
+        }
     }
 }
 
