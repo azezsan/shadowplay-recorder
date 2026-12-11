@@ -206,6 +206,10 @@ pub trait Pc {
     fn wall(&self) -> u64;
     /// Whether the PC woke from sleep since this was last asked.
     fn woke(&mut self) -> bool;
+
+    // HDR recordings (#88).
+    /// Whether the main screen is in Windows HDR now.
+    fn screen_in_hdr(&self) -> bool;
 }
 
 /// The real PC.
@@ -244,6 +248,10 @@ impl Pc for ThisPc {
     fn woke(&mut self) -> bool {
         let wakes = platform::wakes_from_sleep();
         std::mem::replace(&mut self.wakes, wakes) != wakes
+    }
+
+    fn screen_in_hdr(&self) -> bool {
+        platform::main_screen_hdr().is_some()
     }
 }
 
@@ -404,6 +412,10 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     no_step_left: bool,
     /// The last start asked for the processor's encoder because of a step.
     processor_by_step: bool,
+
+    /// Why recordings are made without HDR though HDR is chosen, while
+    /// that is so (#88). Set while a start is planned.
+    no_hdr: std::cell::Cell<Option<notices::NoHdr>>,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -494,6 +506,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             fell_behind: false,
             no_step_left: false,
             processor_by_step: false,
+
+            no_hdr: std::cell::Cell::new(None),
         }
     }
 
@@ -558,7 +572,20 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Screen::ASSUMED
         });
         let (now, wall) = (self.now, self.pc.wall());
-        let attempts = encoders::plan(&lightened.quality, screen, encoders, |encoder| {
+        // HDR (#88). The screen is asked at each start: Windows HDR is
+        // switched on and off between games.
+        let quality = &lightened.quality;
+        let in_hdr = quality.hdr && quality.codec.holds_hdr() && self.pc.screen_in_hdr();
+        self.no_hdr.set(match quality.hdr {
+            false => None,
+            true if !quality.codec.holds_hdr() => Some(notices::NoHdr::H264),
+            true if !in_hdr => {
+                log::info!("HDR is on and the screen is not in Windows HDR: recording normally");
+                Some(notices::NoHdr::Screen)
+            }
+            true => None,
+        });
+        let attempts = encoders::plan_for(quality, screen, in_hdr, encoders, |encoder| {
             self.left_out.is_left_out(encoder, now, wall)
                 || (lightened.processor && encoders::is_hardware(encoder))
         });
@@ -742,6 +769,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         }
         if let Some(why) = &self.capture_notice {
             holding.push(Notice::AppsFallback { why: why.clone() });
+        }
+        if let Some(why) = self.no_hdr.get() {
+            holding.push(Notice::NoHdr { why });
         }
         holding
     }
@@ -1045,6 +1075,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 file,
                 encoder,
                 hardware,
+                hdr,
             }) => {
                 if let Recording::Starting { attempt, .. } = &mut self.recording
                     && matches!(attempt, Attempt::Asked { file: asked, .. } if *asked == file)
@@ -1055,6 +1086,15 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                         "the processor"
                     };
                     log::info!("the engine started recording, encoding with {encoder} on {by}");
+                    if hdr {
+                        log::info!("the recording is HDR10");
+                    } else if self.quality.is_some_and(|quality| quality.hdr)
+                        && self.no_hdr.get().is_none()
+                    {
+                        // HDR was asked for and no encoder took it.
+                        log::warn!("no encoder would record HDR; recording normally");
+                        self.no_hdr.set(Some(notices::NoHdr::Encoder));
+                    }
                     self.on_processor = !hardware;
                     *attempt = Attempt::Unconfirmed { since: now, file };
                     self.encoder = Some(encoder);
@@ -1512,6 +1552,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             None => log::info!("the quality: {quality:?}"),
         }
         self.quality = Some(quality);
+        // What a recording lacked is for the next start to find out again;
+        // what the choice itself rules out is known now.
+        self.no_hdr
+            .set((quality.hdr && !quality.codec.holds_hdr()).then_some(notices::NoHdr::H264));
     }
 }
 
@@ -1759,6 +1803,8 @@ mod tests {
         short_video: Option<VideoSettings>,
         /// The frame counters it sends after each progress.
         counts: Option<FrameCounts>,
+        /// No encoder will record HDR.
+        no_hdr: bool,
     }
 
     #[derive(Clone)]
@@ -1818,9 +1864,14 @@ mod tests {
                         let works = |id: &String| !broken.contains(&id.as_str());
                         let mut failed: Vec<&String> = Vec::new();
                         let mut started = None;
+                        let mut hdr = false;
                         for attempt in &video.attempts {
+                            if attempt.hdr && wire.no_hdr {
+                                continue;
+                            }
                             if works(&attempt.encoder) {
                                 started = Some(attempt.encoder.clone());
+                                hdr = attempt.hdr;
                                 break;
                             }
                             if !failed.contains(&&attempt.encoder) {
@@ -1841,6 +1892,7 @@ mod tests {
                                     file: file.clone(),
                                     hardware: wire.hardware && encoders::is_hardware(&encoder),
                                     encoder,
+                                    hdr,
                                 })
                             }
                             None => Some(Event::StartFailed {
@@ -1945,6 +1997,10 @@ mod tests {
         woke: bool,
         /// How many seconds the time of day has moved on.
         later: u64,
+        /// The screen is in Windows HDR.
+        in_hdr: bool,
+        /// How many times the screen was asked whether it is in HDR.
+        asked_hdr: u32,
     }
 
     #[derive(Clone)]
@@ -1980,6 +2036,12 @@ mod tests {
 
         fn woke(&mut self) -> bool {
             std::mem::take(&mut self.0.borrow_mut().woke)
+        }
+
+        fn screen_in_hdr(&self) -> bool {
+            let mut disk = self.0.borrow_mut();
+            disk.asked_hdr += 1;
+            disk.in_hdr
         }
     }
 
@@ -2021,6 +2083,7 @@ mod tests {
                 broken: Vec::new(),
                 short_video: None,
                 counts: None,
+                no_hdr: false,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
@@ -2033,6 +2096,8 @@ mod tests {
                 driver,
                 woke: false,
                 later: 0,
+                in_hdr: false,
+                asked_hdr: 0,
             }));
             let folder = tempfile::tempdir().unwrap();
             let mut recorder = BuiltInRecorder::new(FakeLink(wire.clone()), FakePc(disk.clone()));
@@ -3314,6 +3379,7 @@ mod tests {
             quality: 30,
             top_kbps: 24_357,
             b_frames,
+            hdr: false,
         };
         assert_eq!(
             video.attempts,
@@ -3327,6 +3393,7 @@ mod tests {
                     quality: 30,
                     top_kbps: 14_483,
                     b_frames: 2,
+                    hdr: false,
                 },
             ]
         );
@@ -3912,5 +3979,139 @@ mod tests {
         let wire = f.wire.borrow();
         let asked = wire.short_video.as_ref().expect("a short recording");
         assert!(!asked.lighter);
+    }
+
+    // HDR recordings (#88).
+
+    use crate::quality::Codec;
+
+    const HEVC: &str = "obs_nvenc_hevc_tex";
+
+    /// A recorder on a PC whose card encodes H.264 and HEVC, with HDR
+    /// chosen for `codec`, on a screen that is in Windows HDR or not.
+    fn hdr_fixture(codec: Codec, in_hdr: bool) -> Fixture {
+        let mut f = Fixture::new();
+        f.wire.borrow_mut().ready = Some(obs(&[NVENC, HEVC, X264]));
+        f.disk.borrow_mut().in_hdr = in_hdr;
+        f.choose(Quality {
+            codec,
+            hdr: true,
+            ..Quality::default()
+        });
+        f
+    }
+
+    /// The ways the first start named, as (encoder, HDR) pairs.
+    fn hdr_asked(f: &Fixture) -> Vec<(String, bool)> {
+        let wire = f.wire.borrow();
+        wire.sent
+            .iter()
+            .find_map(|command| match command {
+                Command::Start { video, .. } => Some(
+                    video
+                        .attempts
+                        .iter()
+                        .map(|attempt| (attempt.encoder.clone(), attempt.hdr))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .expect("a start was sent")
+    }
+
+    #[test]
+    fn with_hdr_on_and_the_screen_in_windows_hdr_a_recording_is_asked_for_as_hdr() {
+        let mut f = hdr_fixture(Codec::Hevc, true);
+
+        f.record();
+
+        assert_eq!(hdr_asked(&f)[0], (HEVC.to_string(), true));
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn with_hdr_on_and_the_screen_not_in_windows_hdr_a_recording_is_normal_with_a_notice() {
+        let mut f = hdr_fixture(Codec::Hevc, false);
+        // Nothing to say before a recording: the screen may yet change.
+        f.run(1);
+        assert!(notices(&f).is_empty());
+
+        f.record();
+
+        assert!(hdr_asked(&f).iter().all(|(_, hdr)| !hdr));
+        assert_eq!(
+            notices(&f),
+            ["HDR is on, and the recording is made without it: the screen is not in Windows HDR."]
+        );
+    }
+
+    #[test]
+    fn h264_with_hdr_on_records_normally_and_says_so() {
+        let mut f = hdr_fixture(Codec::H264, true);
+        let said = "HDR is on, and recordings are made without it: H.264 cannot hold HDR. \
+                    Choose HEVC or AV1 on the Quality page.";
+        // Said as soon as it is chosen.
+        assert_eq!(notices(&f), [said]);
+
+        f.record();
+
+        assert_eq!(hdr_asked(&f)[0], (NVENC.to_string(), false));
+        assert!(hdr_asked(&f).iter().all(|(_, hdr)| !hdr));
+        assert_eq!(notices(&f), [said]);
+    }
+
+    #[test]
+    fn an_encoder_that_will_not_record_hdr_records_normally_with_a_notice() {
+        let mut f = hdr_fixture(Codec::Hevc, true);
+        f.wire.borrow_mut().no_hdr = true;
+
+        f.record();
+
+        assert_eq!(f.recorder.encoder.as_deref(), Some(HEVC));
+        assert_eq!(
+            notices(&f),
+            ["HDR is on, and the recording is made without it: the encoder would not record HDR."]
+        );
+        // It recorded, so it is not left out.
+        f.finish();
+        f.start();
+        f.run(2);
+        assert_eq!(f.plans()[1][0], (HEVC.to_string(), 2));
+    }
+
+    #[test]
+    fn the_hdr_notice_goes_when_hdr_is_switched_off_or_a_recording_is_hdr() {
+        let mut f = hdr_fixture(Codec::Hevc, false);
+        f.record();
+        assert_eq!(notices(&f).len(), 1);
+        f.finish();
+
+        // The screen is put in Windows HDR: the next recording is HDR.
+        f.disk.borrow_mut().in_hdr = true;
+        f.start();
+        f.run(2);
+        assert!(notices(&f).is_empty());
+        f.finish();
+
+        // H.264 is chosen, then HDR is switched off.
+        f.choose(Quality {
+            codec: Codec::H264,
+            hdr: true,
+            ..Quality::default()
+        });
+        assert_eq!(notices(&f).len(), 1);
+        f.choose(Quality::default());
+        assert!(notices(&f).is_empty());
+    }
+
+    #[test]
+    fn the_screen_is_not_asked_about_hdr_while_hdr_is_off() {
+        let mut f = Fixture::new();
+        f.disk.borrow_mut().in_hdr = true;
+
+        f.record();
+
+        assert_eq!(f.disk.borrow().asked_hdr, 0);
+        assert!(hdr_asked(&f).iter().all(|(_, hdr)| !hdr));
     }
 }

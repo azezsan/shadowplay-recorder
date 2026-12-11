@@ -440,6 +440,7 @@ mod tests {
         frames_per_second: 240,
         custom_quality: 22,
         custom_top_mbps: 40,
+        hdr: false,
     };
 
     const QHD: Machine = Machine {

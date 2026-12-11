@@ -10,6 +10,10 @@
 //!   So a codec the card lacks becomes H.264.
 //! - A card's encoder is tried with 2 B-frames, then with none, before the
 //!   next encoder.
+//! - With HDR chosen, a screen in Windows HDR and HEVC or AV1 chosen, a
+//!   card's HEVC and AV1 encoders are tried before its H.264, each as HDR
+//!   with 2 B-frames, as HDR with none, then without HDR. H.264 and the
+//!   processor are never asked for HDR.
 //! - The processor records at 1080p and 30 frames a second at most.
 //! - An encoder that failed is left out for 30 minutes, then an hour, and
 //!   so on doubling up to a day, for as long as the app runs.
@@ -108,29 +112,51 @@ fn codec_rank(codec: Codec) -> u8 {
 }
 
 /// The ways to make a recording on a PC that has the encoders `found`,
-/// first to last. `left_out` says which encoders failed lately.
+/// first to last, on a screen that is not in Windows HDR. `left_out` says
+/// which encoders failed lately.
 pub fn plan(
     quality: &Quality,
     screen: Screen,
     found: &[String],
     left_out: impl Fn(&str) -> bool,
 ) -> Vec<Attempt> {
-    let attempts = plan_with(quality, screen, found, &left_out);
+    plan_for(quality, screen, false, found, left_out)
+}
+
+/// [`plan`], on a screen that is in Windows HDR or not (`in_hdr`). Only a
+/// screen in HDR with HDR chosen and a codec that can hold it gets HDR
+/// attempts.
+pub fn plan_for(
+    quality: &Quality,
+    screen: Screen,
+    in_hdr: bool,
+    found: &[String],
+    left_out: impl Fn(&str) -> bool,
+) -> Vec<Attempt> {
+    let hdr = records_hdr(quality, in_hdr);
+    let attempts = plan_with(quality, screen, hdr, found, &left_out);
     if attempts.is_empty() {
-        return plan_with(quality, screen, found, &|_| false);
+        return plan_with(quality, screen, hdr, found, &|_| false);
     }
     attempts
+}
+
+/// Whether recordings of this quality are to be HDR10 on a screen that is
+/// in Windows HDR or not.
+pub fn records_hdr(quality: &Quality, in_hdr: bool) -> bool {
+    quality.hdr && in_hdr && quality.codec.holds_hdr()
 }
 
 fn plan_with(
     quality: &Quality,
     screen: Screen,
+    hdr: bool,
     found: &[String],
     left_out: &dyn Fn(&str) -> bool,
 ) -> Vec<Attempt> {
     let height = quality.resolution.height_on(screen);
     let frames_per_second = quality.frames_per_second;
-    let attempt = |encoder: &str, height: u32, frames_per_second: u32, b_frames: u8| {
+    let attempt = |encoder: &str, height: u32, frames_per_second: u32, b_frames: u8, hdr: bool| {
         let rate = quality.rate(screen.size_at(height), frames_per_second, codec(encoder));
         Attempt {
             encoder: encoder.to_string(),
@@ -139,6 +165,7 @@ fn plan_with(
             quality: rate.quality,
             top_kbps: rate.top_kbps,
             b_frames,
+            hdr,
         }
     };
     let usable = |on: Card, writes: Codec| {
@@ -154,11 +181,22 @@ fn plan_with(
             codecs.push(other);
         }
     }
+    if hdr {
+        // The codecs that keep the brightness come before H.264. The sort
+        // keeps the order within each kind.
+        codecs.sort_by_key(|codec| !codec.holds_hdr());
+    }
     for on in CARDS {
         for writes in &codecs {
             if let Some(encoder) = usable(on, *writes) {
-                attempts.push(attempt(encoder, height, frames_per_second, B_FRAMES));
-                attempts.push(attempt(encoder, height, frames_per_second, 0));
+                if hdr && writes.holds_hdr() {
+                    attempts.push(attempt(encoder, height, frames_per_second, B_FRAMES, true));
+                    attempts.push(attempt(encoder, height, frames_per_second, 0, true));
+                    attempts.push(attempt(encoder, height, frames_per_second, 0, false));
+                    continue;
+                }
+                attempts.push(attempt(encoder, height, frames_per_second, B_FRAMES, false));
+                attempts.push(attempt(encoder, height, frames_per_second, 0, false));
             }
         }
     }
@@ -168,6 +206,7 @@ fn plan_with(
             height.min(PROCESSOR_MAX_HEIGHT),
             frames_per_second.min(PROCESSOR_MAX_FRAMES_PER_SECOND),
             B_FRAMES,
+            false,
         ));
     }
     attempts
@@ -737,5 +776,104 @@ mod tests {
             serde_json::from_str::<Remembered>("{}").unwrap(),
             Remembered::default()
         );
+    }
+
+    // HDR recordings (#88).
+
+    /// The plan on a screen in Windows HDR or not, as (encoder, B-frames,
+    /// HDR) triples.
+    fn tried_on(quality: &Quality, in_hdr: bool, found: &[&str]) -> Vec<(String, u8, bool)> {
+        plan_for(quality, QHD, in_hdr, &ids(found), |_| false)
+            .into_iter()
+            .map(|attempt| (attempt.encoder, attempt.b_frames, attempt.hdr))
+            .collect()
+    }
+
+    fn triples(triples: &[(&str, u8, bool)]) -> Vec<(String, u8, bool)> {
+        triples
+            .iter()
+            .map(|(id, b, hdr)| (id.to_string(), *b, *hdr))
+            .collect()
+    }
+
+    fn hdr(codec: Codec) -> Quality {
+        Quality {
+            codec,
+            hdr: true,
+            ..Quality::default()
+        }
+    }
+
+    #[test]
+    fn hdr_is_tried_first_then_without_b_frames_then_without_hdr() {
+        assert_eq!(
+            tried_on(&hdr(Codec::Hevc), true, &[NVIDIA[1], X264]),
+            triples(&[
+                (NVIDIA[1], 2, true),
+                (NVIDIA[1], 0, true),
+                (NVIDIA[1], 0, false),
+                (X264, 2, false),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_screen_that_is_not_in_hdr_is_recorded_normally() {
+        let found = [NVIDIA[0], NVIDIA[1], NVIDIA[2], X264];
+        let normal = Quality {
+            hdr: false,
+            ..hdr(Codec::Hevc)
+        };
+        let on_a_normal_screen = tried_on(&hdr(Codec::Hevc), false, &found);
+        assert_eq!(on_a_normal_screen, tried_on(&normal, true, &found));
+        assert!(on_a_normal_screen.iter().all(|(_, _, hdr)| !hdr));
+        // And `plan` is the plan for a screen that is not in HDR.
+        let attempts = plan(&hdr(Codec::Hevc), QHD, &ids(&found), |_| false);
+        assert!(attempts.iter().all(|attempt| !attempt.hdr));
+    }
+
+    #[test]
+    fn h264_is_never_asked_for_hdr() {
+        // Chosen with HDR on: recorded normally, in the usual order.
+        let found = [NVIDIA[0], NVIDIA[1], NVIDIA[2], X264];
+        assert_eq!(
+            tried_on(&hdr(Codec::H264), true, &found),
+            triples(&[
+                (NVIDIA[0], 2, false),
+                (NVIDIA[0], 0, false),
+                (NVIDIA[1], 2, false),
+                (NVIDIA[1], 0, false),
+                (NVIDIA[2], 2, false),
+                (NVIDIA[2], 0, false),
+                (X264, 2, false),
+            ])
+        );
+        // As a fallback: after the codecs that can hold HDR.
+        assert_eq!(
+            tried_on(&hdr(Codec::Hevc), true, &found),
+            triples(&[
+                (NVIDIA[1], 2, true),
+                (NVIDIA[1], 0, true),
+                (NVIDIA[1], 0, false),
+                (NVIDIA[2], 2, true),
+                (NVIDIA[2], 0, true),
+                (NVIDIA[2], 0, false),
+                (NVIDIA[0], 2, false),
+                (NVIDIA[0], 0, false),
+                (X264, 2, false),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_codec_the_card_lacks_becomes_the_other_one_that_holds_hdr() {
+        // An older NVIDIA card: no AV1. Its HEVC keeps the brightness; its
+        // H.264 would not.
+        let plan = tried_on(&hdr(Codec::Av1), true, &[NVIDIA[0], NVIDIA[1], X264]);
+        assert_eq!(plan[0], (NVIDIA[1].to_string(), 2, true));
+        // The first card is still used up before the next one.
+        let plan = tried_on(&hdr(Codec::Av1), true, &[NVIDIA[0], INTEL[2], X264]);
+        assert_eq!(plan[0], (NVIDIA[0].to_string(), 2, false));
+        assert_eq!(plan[2], (INTEL[2].to_string(), 2, true));
     }
 }

@@ -136,6 +136,14 @@ _Avoid_: Overloaded, dropping frames, lagging
 One way a game that makes recording fall behind is recorded with less work: lighter encoder settings, then 60 frames a second, then 1080p, then 30 frames a second, then the processor's encoder. Steps are taken one at a time, for that game only, and each takes effect at the game's next recording.
 _Avoid_: Downgrade, degrade, fallback (that is an encoder that did not start)
 
+**HDR recording**:
+A recording that keeps the game's brightness: HDR10, in ten bits, as HEVC or AV1. It is made only when HDR is chosen on the Quality page and the screen is in Windows HDR; any other recording is a normal one.
+_Avoid_: HDR video, 10-bit recording
+
+**Normal brightness**:
+The brightness of a recording that is not an HDR recording, and what an HDR recording is brought down to wherever the app shows it.
+_Avoid_: SDR, tone-mapped
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer
