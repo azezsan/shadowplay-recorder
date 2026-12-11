@@ -556,6 +556,50 @@ pub fn copy_picture(
     }
 }
 
+// Export options (#63).
+
+#[cfg(windows)]
+mod windows_priority;
+
+/// Work that gives way to everything else on the PC, a game above all: it
+/// runs below normal priority from [`BelowNormal::begin`] until this is
+/// dropped. Begin and drop it on the thread that does the work.
+///
+/// Windows starts every new thread at normal priority, so after the work
+/// has started threads of its own (FFmpeg's decoders and encoders do),
+/// call [`BelowNormal::lower_new_threads`]. Off Windows nothing changes.
+pub struct BelowNormal {
+    #[cfg(windows)]
+    lowered: windows_priority::Lowered,
+}
+
+impl BelowNormal {
+    pub fn begin() -> Self {
+        Self {
+            #[cfg(windows)]
+            lowered: windows_priority::Lowered::begin(),
+        }
+    }
+
+    /// Lowers every thread of the app that started since the work began,
+    /// or since this was last called. Call it right after the work opened
+    /// what starts threads: a thread another part of the app started in
+    /// the same moment is lowered with them.
+    pub fn lower_new_threads(&mut self) {
+        #[cfg(windows)]
+        self.lowered.lower_new_threads();
+    }
+}
+
+/// Whether the calling thread runs below normal priority. Always `false`
+/// off Windows.
+pub fn is_below_normal() -> bool {
+    #[cfg(windows)]
+    return windows_priority::is_below_normal();
+    #[cfg(not(windows))]
+    false
+}
+
 // Instant replay on disk (#82).
 
 /// Wraps `secret` so that only the Windows account this runs as can

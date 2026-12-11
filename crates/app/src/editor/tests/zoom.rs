@@ -312,7 +312,9 @@ fn an_export_holds_the_zoom_eased_in(cx: &mut TestAppContext) {
     drag_over_the_picture((0.5, 0.0), (1.0, 0.5), cx);
     assert_eq!(parts(cx), ["Part 1 of 1, 0:02.0, zoomed 2×"]);
 
+    // Export opens its options (#63); as they are, they start it.
     click(EXPORT, cx);
+    click(export_panel::START, cx);
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
 
     assert_eq!(shown(EXPORT_STATE, cx), "Saved as bars (edited).mp4");

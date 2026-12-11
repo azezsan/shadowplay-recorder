@@ -181,8 +181,11 @@ fn a_successful_export_deletes_its_draft(cx: &mut TestAppContext) {
     wait(SAVE_AFTER, cx);
     assert_eq!(draft(&f, &video), Some(vec![2.]));
 
+    // Export opens its options (#63), and Done follows the export.
     click(EXPORT, cx);
+    click(export_panel::START, cx);
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
+    click(export_panel::DONE, cx);
 
     assert_eq!(draft(&f, &video), None);
     // What was made is in a file: Back leaves at once and the video opens
@@ -198,8 +201,11 @@ fn a_successful_export_deletes_its_draft(cx: &mut TestAppContext) {
 fn a_change_after_an_export_is_a_draft_again(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = cut_in_two(&mut f, cx);
+    // Export opens its options (#63), and Done follows the export.
     click(EXPORT, cx);
+    click(export_panel::START, cx);
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
+    click(export_panel::DONE, cx);
     assert_eq!(draft(&f, &video), None);
 
     press("home", cx);
@@ -224,6 +230,7 @@ fn a_cancelled_export_keeps_the_draft(cx: &mut TestAppContext) {
     wait(SAVE_AFTER, cx);
 
     click(EXPORT, cx);
+    click(export_panel::START, cx);
     click(EXPORT, cx);
     until("stopped", cx, |cx| label(EXPORT, cx) == "Export");
 

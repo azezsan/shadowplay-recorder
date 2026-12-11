@@ -32,6 +32,9 @@ pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
 
+// Export options (#63).
+pub mod export_options;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
