@@ -22,7 +22,7 @@
 //! the last one in [`Playback::close`]: a view must call that when it is
 //! done with a video, since dropping the value cannot reach GPUI.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -37,6 +37,8 @@ pub struct Playback {
     /// The picture on show.
     picture: Option<Arc<RenderImage>>,
     heard: bool,
+    /// The video's file, for opening it again on another sound track.
+    video: PathBuf,
     /// The room the window has for a picture, which the renderer on the
     /// decoder thread reads.
     room: Room,
@@ -92,6 +94,21 @@ fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
     })
 }
 
+/// A player of `video` whose pictures the renderer draws, no larger than
+/// the room, or undrawn where there is no renderer.
+fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::open_through(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::open(video, options),
+    }
+}
+
 impl Playback {
     /// Opens `video` paused on its first picture. A `heard` video plays
     /// through the app's sound output in place of whatever played there,
@@ -122,16 +139,7 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = match crate::renderer::shared() {
-            Some(renderer) => {
-                let options = PlayerOptions {
-                    keep_hdr: true,
-                    ..options
-                };
-                Player::open_through(video, options, drawn_by(&renderer, room.clone()))?
-            }
-            None => Player::open(video, options)?,
-        };
+        let player = player_of(video, options, &room)?;
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);
@@ -142,8 +150,38 @@ impl Playback {
             player,
             picture: None,
             heard,
+            video: video.to_path_buf(),
             room,
         })
+    }
+
+    /// Plays the sound track `track`, counting the file's tracks from
+    /// zero, in place of the one being heard. The video goes on from where
+    /// it is, playing or paused as it was, and the picture on show stays
+    /// until the next one comes. A decoder reads one track, so the file is
+    /// opened again.
+    pub fn set_sound_track(&mut self, track: usize, cx: &mut App) -> Result<(), Error> {
+        let options = PlayerOptions {
+            sound: if self.heard { sound::format(cx) } else { None },
+            sound_track: track,
+            ..PlayerOptions::default()
+        };
+        let player = player_of(&self.video, options, &self.room)?;
+        let old = &self.player;
+        player.set_speed(old.speed());
+        player.set_looping(old.is_looping());
+        player.set_volume(old.volume());
+        player.set_muted(old.is_muted());
+        player.seek(old.position());
+        let playing = old.is_playing();
+        if self.heard {
+            sound::connect(Some(player.sound_feed()), cx);
+        }
+        if playing {
+            player.play();
+        }
+        self.player = player;
+        Ok(())
     }
 
     /// The video's player: play, pause, seek, step, speed and the rest.

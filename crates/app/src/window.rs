@@ -1,6 +1,6 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, and above that
-//! the share panel.
+//! shown, above both the player while a video is open or the picture
+//! viewer while a screenshot is, and above those the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -29,6 +29,7 @@ use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 use crate::share::{ShareEvent, ShareView};
+use crate::viewer::PictureView;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -66,6 +67,10 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over the sidebar and the page while a screenshot is open
+    /// (#41).
+    viewer: Entity<PictureView>,
+    _asked_in_the_viewer: Subscription,
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
@@ -161,6 +166,14 @@ impl MainWindow {
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
+        // The picture viewer (#41) asks about its item the same way.
+        let viewer = cx.new(PictureView::new);
+        let asked_in_the_viewer = cx.subscribe(&viewer, {
+            let library = library.clone();
+            move |_, event: &PlayerEvent, cx| {
+                library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
         // The share panel, and the player under it getting the keyboard
         // and the sound back when the panel closes.
         let share = cx.new(|cx| ShareView::new(share_settings, cx));
@@ -177,6 +190,8 @@ impl MainWindow {
             settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
+            viewer,
+            _asked_in_the_viewer: asked_in_the_viewer,
             share,
             _share_closed: share_closed,
             _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
@@ -256,6 +271,7 @@ impl Render for MainWindow {
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.viewer.clone())
             .child(self.share.clone())
     }
 }

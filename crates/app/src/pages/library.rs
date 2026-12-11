@@ -14,10 +14,12 @@
 //!   `THUMBNAILS_HELD` of them. They are kept by the item's key, so a
 //!   rescan that finds a file unchanged keeps its thumbnail.
 //!
-//! Clicking a video's card plays it in the player, over the page; the
-//! player's previous and next are the video's neighbours among the cards
-//! shown. A screenshot opens in the system's own viewer until the app has
-//! one.
+//! Clicking a video's card plays it in the player, over the page, and a
+//! screenshot's opens it in the picture viewer. Previous and next in
+//! either are the item's neighbours among the cards shown, whichever kind
+//! they are. The star, Show in folder and the bin in the player and the
+//! viewer are the page's own actions on that item
+//! ([`LibraryPage::asked_in_the_player`]).
 //!
 //! A card under the pointer shows its controls: a checkbox, Edit and Share
 //! (both off until the app can do them), the star that keeps the item,
@@ -78,6 +80,7 @@ use crate::player::{self, ItemRequest, PlayerEvent};
 // #43
 use crate::player::Playback;
 use crate::settings::SettingsStore;
+use crate::viewer;
 use crate::window::SIDEBAR_WIDTH;
 use recorder_core::cloud;
 
@@ -310,6 +313,18 @@ fn controls(id: impl Into<ElementId>) -> Stateful<Div> {
     h_flex().id(id).on_click(|_, _, cx| cx.stop_propagation())
 }
 
+/// Closes the player and the picture viewer, whichever is open.
+fn close_what_is_open(cx: &mut App) {
+    player::close(cx);
+    viewer::close(cx);
+}
+
+/// Turns the star of the player or the viewer, if `file` is open there.
+fn tell_what_is_open(file: &Path, kept: bool, cx: &mut App) {
+    player::set_kept(file, kept, cx);
+    viewer::set_kept(file, kept, cx);
+}
+
 /// "1 file" or "3 files".
 fn files_text(count: usize) -> String {
     if count == 1 {
@@ -488,24 +503,46 @@ impl LibraryPage {
         .detach();
     }
 
-    /// Does what was asked in the player about the item it plays.
+    /// Does what was asked in the player, or in the picture viewer, about
+    /// the item it shows.
     pub fn asked_in_the_player(&mut self, event: &PlayerEvent, cx: &mut Context<Self>) {
         let shown = self.listing.shown();
-        let items = self.listing.items();
-        let playing = shown
+        let at = shown
             .iter()
-            .position(|place| items[*place].path == event.path);
-        // The nearest video on that side among the cards shown. A
-        // screenshot is passed over: the player plays videos.
-        let is_video = |place: &&usize| items[**place].kind.is_video();
-        let neighbour = match (event.request, playing) {
-            (ItemRequest::Previous, Some(at)) => shown[..at].iter().rev().find(is_video),
-            (ItemRequest::Next, Some(at)) => shown[at + 1..].iter().find(is_video),
-            // Edit, share, recycle and keep are not built yet.
-            _ => None,
-        };
-        if let Some(place) = neighbour.copied() {
-            self.open(place, cx);
+            .position(|place| self.listing.items()[*place].path == event.path);
+        // The cards shown are the items of the current filter, in order.
+        let before = at.and_then(|at| at.checked_sub(1)).map(|at| shown[at]);
+        let after = at.and_then(|at| shown.get(at + 1).copied());
+        let file = event.path.clone();
+        match event.request {
+            ItemRequest::Previous => {
+                if let Some(place) = before {
+                    self.open(place, cx);
+                }
+            }
+            ItemRequest::Next => {
+                if let Some(place) = after {
+                    self.open(place, cx);
+                }
+            }
+            ItemRequest::KeepOrNot => self.keep(file, cx),
+            ItemRequest::ShowInFolder => self.show_in_folder(file, cx),
+            ItemRequest::Recycle => {
+                // What comes next takes the item's place, as it does in
+                // the list; after the last item, the one before.
+                match after.or(before) {
+                    Some(place) => self.open(place, cx),
+                    None => close_what_is_open(cx),
+                }
+                // Once the player has let go of the file: Windows moves
+                // no file that is open.
+                cx.spawn(async move |page, cx| {
+                    let _ = page.update(cx, |page, cx| page.recycle(vec![file], cx));
+                })
+                .detach();
+            }
+            // Edit and share are not built yet.
+            ItemRequest::Edit | ItemRequest::Share => {}
         }
     }
 
@@ -548,20 +585,33 @@ impl LibraryPage {
         let Some(item) = self.listing.items().get(place) else {
             return;
         };
+        // One item is open at a time: a video in the player, or a
+        // screenshot in the viewer.
         if item.kind.is_video() && item.is_online_only() {
             let (file, title) = (item.path.clone(), item.title.clone());
             self.download_and_play(file, title, cx);
         } else if item.kind.is_video() {
+            viewer::close(cx);
             let video = player::Video {
                 path: item.path.clone(),
                 title: item.title.clone(),
                 made: item.modified,
                 size: item.size,
                 match_id: item.match_id.clone(),
+                kept: item.kept,
             };
             player::play(video, cx);
         } else {
-            cx.open_with_system(&item.path);
+            player::close(cx);
+            let picture = viewer::Picture {
+                path: item.path.clone(),
+                title: item.title.clone(),
+                made: item.modified,
+                size: item.size,
+                kept: item.kept,
+                thumbnail: Some(self.files.thumbnails.file(item)),
+            };
+            viewer::show(picture, cx);
         }
     }
 
@@ -717,6 +767,7 @@ impl LibraryPage {
             return;
         };
         self.listing.set_kept(&file, kept);
+        tell_what_is_open(&file, kept, cx);
         cx.notify();
         let files = self.files.clone();
         let writing = cx.background_spawn({
@@ -730,6 +781,7 @@ impl LibraryPage {
             let _ = page.update(cx, |page, cx| {
                 log::warn!("could not mark {} as kept: {why}", file.display());
                 page.listing.set_kept(&file, !kept);
+                tell_what_is_open(&file, !kept, cx);
                 let what = if kept { "keep" } else { "stop keeping" };
                 page.notice = Some(format!("Couldn't {what} this item: {why}"));
                 cx.notify();
@@ -904,7 +956,9 @@ impl LibraryPage {
         self.notice = (!notice.is_empty()).then(|| notice.join(" "));
         if !removed.refused.is_empty() {
             // The bin would not take these. They are still there, and
-            // only a yes to the bar's question deletes them.
+            // only a yes to the bar's question deletes them. The bar is
+            // the page's, so nothing may stay open over it.
+            close_what_is_open(cx);
             let size = |file: &PathBuf| self.item(file).map_or(0, |item| item.size);
             self.asking = Some(Asking {
                 size: removed.refused.iter().map(size).sum(),
@@ -1768,7 +1822,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::app::tests::{click, open_page, shown, start_app_with};
+    use crate::app::tests::{click, open_page, shown, start_app_with, try_shown};
 
     /// The app with its window on the library page, a recordings folder
     /// and a data folder in a temp folder.
@@ -2307,47 +2361,6 @@ mod tests {
         until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
         assert_eq!(shown(player::TITLE, cx), "a");
         assert_eq!(shown(player::TIME, cx), "0:00 / 0:02");
-    }
-
-    #[gpui_kit::test]
-    fn page_down_and_page_up_in_the_player_play_the_videos_beside_it(cx: &mut TestAppContext) {
-        let f = Fixture::new();
-        f.put_video("Deadlock/newest.mp4", HOUR);
-        f.put_screenshot("Deadlock/shot.png", 2 * HOUR);
-        f.put_video("Deadlock/middle.mp4", 3 * HOUR);
-        f.put_video("Deadlock/oldest.mp4", 4 * HOUR);
-        f.start(cx);
-        let press = |key: &str, cx: &mut TestAppContext| {
-            let window = cx.windows()[0];
-            cx.update_window(window, |_, window, cx| window.press(key, cx))
-                .unwrap();
-            cx.run_until_parked();
-        };
-        click(card_id(2), cx);
-        assert_eq!(shown(player::TITLE, cx), "middle");
-
-        press("pagedown", cx);
-        assert_eq!(shown(player::TITLE, cx), "oldest");
-        // Nothing comes after the last one.
-        press("pagedown", cx);
-        assert_eq!(shown(player::TITLE, cx), "oldest");
-
-        // Back up the list, passing over the screenshot.
-        press("pageup", cx);
-        press("pageup", cx);
-        assert_eq!(shown(player::TITLE, cx), "newest");
-        until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
-    }
-
-    #[gpui_kit::test]
-    fn clicking_a_screenshot_s_card_opens_it(cx: &mut TestAppContext) {
-        let f = Fixture::new();
-        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
-        f.start(cx);
-
-        click(card_id(0), cx);
-
-        assert_eq!(cx.opened_path().as_deref(), Some(shot.as_path()));
     }
 
     #[gpui_kit::test]
@@ -3267,5 +3280,369 @@ mod tests {
             "the file was opened, which downloads it"
         );
         assert_eq!(f.pc.downloaded(), [] as [PathBuf; 0]);
+    }
+
+    // The player's extras and the picture viewer (#41).
+
+    /// Whether the index marks `file` as kept.
+    fn is_kept(f: &Fixture, file: &Path) -> bool {
+        let index = LibraryFiles::in_folder(&f.dir.path().join("data"));
+        let items =
+            index.index(|index| index.list(&f.folder(), library::scan(&f.folder()).unwrap()));
+        items.iter().any(|item| item.path == file && item.kept)
+    }
+
+    /// The name a button goes by, which says what a press of it does.
+    fn name(id: &'static str, cx: &mut TestAppContext) -> String {
+        act(cx, |window, _| {
+            window.find(id).label().unwrap_or_default().to_string()
+        })
+    }
+
+    /// What is open over the page: the player's title, or the viewer's.
+    fn open_over_the_page(cx: &mut TestAppContext) -> Option<(&'static str, String)> {
+        let playing = try_shown(player::TITLE, cx).map(|title| ("player", title));
+        let viewing = try_shown(viewer::TITLE, cx).map(|title| ("viewer", title));
+        assert!(playing.is_none() || viewing.is_none(), "both are open");
+        playing.or(viewing)
+    }
+
+    fn playing(title: &str) -> Option<(&'static str, String)> {
+        Some(("player", title.to_string()))
+    }
+
+    fn viewing(title: &str) -> Option<(&'static str, String)> {
+        Some(("viewer", title.to_string()))
+    }
+
+    /// Newest first: a video, a screenshot, and two more videos.
+    fn four_items(f: &Fixture) -> [PathBuf; 4] {
+        [
+            f.put("Deadlock/newest.mp4", HOUR),
+            f.put_screenshot("Deadlock/shot.png", 2 * HOUR),
+            f.put("Deadlock/middle.mp4", 3 * HOUR),
+            f.put("Deadlock/oldest.mp4", 4 * HOUR),
+        ]
+    }
+
+    #[gpui_kit::test]
+    fn previous_and_next_move_through_the_items_shown_whatever_their_kind(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        // Videos that play: the player's buttons are on its floating bar.
+        f.put_video("Deadlock/newest.mp4", HOUR);
+        f.put_screenshot("Deadlock/shot.png", 2 * HOUR);
+        f.put_video("Deadlock/middle.mp4", 3 * HOUR);
+        f.put_video("Deadlock/oldest.mp4", 4 * HOUR);
+        f.start(cx);
+        click(card_id(2), cx);
+        assert_eq!(open_over_the_page(cx), playing("middle"));
+
+        press("pagedown", cx);
+        assert_eq!(open_over_the_page(cx), playing("oldest"));
+        // Nothing comes after the last one.
+        click(player::NEXT, cx);
+        assert_eq!(open_over_the_page(cx), playing("oldest"));
+
+        click(player::PREVIOUS, cx);
+        assert_eq!(open_over_the_page(cx), playing("middle"));
+        // The item before it is a screenshot: the viewer takes over.
+        press("pageup", cx);
+        assert_eq!(open_over_the_page(cx), viewing("shot"));
+
+        press("left", cx);
+        assert_eq!(open_over_the_page(cx), playing("newest"));
+        // Nothing comes before the first one.
+        click(player::PREVIOUS, cx);
+        assert_eq!(open_over_the_page(cx), playing("newest"));
+
+        click(player::NEXT, cx);
+        assert_eq!(open_over_the_page(cx), viewing("shot"));
+        click(viewer::NEXT, cx);
+        assert_eq!(open_over_the_page(cx), playing("middle"));
+        click(player::PREVIOUS, cx);
+        click(viewer::PREVIOUS, cx);
+        assert_eq!(open_over_the_page(cx), playing("newest"));
+    }
+
+    #[gpui_kit::test]
+    fn previous_and_next_stay_inside_the_filter_and_the_search(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        four_items(&f);
+        f.put("Other Game/between.mp4", 2 * HOUR + HOUR / 2);
+        f.start(cx);
+
+        // Videos only: the screenshot is not among the items.
+        click(SHOW_VIDEOS, cx);
+        click(card_id(0), cx);
+        assert_eq!(open_over_the_page(cx), playing("newest"));
+        press("pagedown", cx);
+        assert_eq!(open_over_the_page(cx), playing("between"));
+        press("escape", cx);
+
+        // One game: the other game's video is not among them either.
+        choose_game("Deadlock (3)", cx);
+        click(card_id(0), cx);
+        press("pagedown", cx);
+        assert_eq!(open_over_the_page(cx), playing("middle"));
+        press("escape", cx);
+
+        type_in_search("est", cx);
+        click(card_id(0), cx);
+        press("pagedown", cx);
+        assert_eq!(open_over_the_page(cx), playing("oldest"));
+    }
+
+    #[gpui_kit::test]
+    fn a_screenshot_opens_in_the_viewer_as_its_thumbnail_and_then_itself(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+        until("made the thumbnail", cx, |cx| is_shown(thumbnail_id(0), cx));
+
+        // Clicked without letting the reading of the picture run.
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(card_id(0), cx);
+        })
+        .unwrap();
+        let (thumbnail, itself) = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                let visible = |id| window.try_find(id).is_some_and(|picture| picture.visible());
+                (visible(viewer::THUMBNAIL), visible(viewer::PICTURE))
+            })
+            .unwrap();
+        assert!(thumbnail && !itself, "the thumbnail comes first");
+
+        cx.run_until_parked();
+
+        assert!(is_shown(viewer::PICTURE, cx));
+        assert!(!is_shown(viewer::THUMBNAIL, cx));
+        assert_eq!(shown(viewer::TITLE, cx), "shot");
+        let details = shown(viewer::DETAILS, cx);
+        let size = size_text(fs::metadata(&shot).unwrap().len());
+        assert!(
+            details.ends_with(&format!(" · {size} · 640×360")),
+            "{details}"
+        );
+        // Nothing was handed to another program.
+        assert_eq!(cx.opened_path(), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_picture_that_cannot_be_read_says_so_over_its_thumbnail(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+        until("made the thumbnail", cx, |cx| is_shown(thumbnail_id(0), cx));
+        // Damaged after the library looked: the same size and time.
+        let file = fs::metadata(&shot).unwrap();
+        fs::write(&shot, vec![0u8; file.len() as usize]).unwrap();
+        let damaged = fs::File::options().write(true).open(&shot).unwrap();
+        damaged.set_modified(file.modified().unwrap()).unwrap();
+
+        click(card_id(0), cx);
+
+        assert!(is_shown(viewer::THUMBNAIL, cx));
+        assert!(!is_shown(viewer::PICTURE, cx));
+        let error = shown(viewer::ERROR, cx);
+        assert!(error.starts_with("This picture can't be shown"), "{error}");
+    }
+
+    #[gpui_kit::test]
+    fn back_escape_and_a_click_outside_each_close_the_viewer(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+
+        click(card_id(0), cx);
+        assert!(is_shown(viewer::VIEWER, cx));
+        click(viewer::BACK, cx);
+        assert!(!is_shown(viewer::VIEWER, cx));
+
+        click(card_id(0), cx);
+        press("escape", cx);
+        assert!(!is_shown(viewer::VIEWER, cx));
+
+        click(card_id(0), cx);
+        act(cx, |window, cx| {
+            let corner = window.find(viewer::AROUND).bounds().origin + point(px(5.), px(5.));
+            window.pointer_down(corner, MouseButton::Left, cx);
+            window.pointer_up(corner, MouseButton::Left, cx);
+        });
+        assert!(!is_shown(viewer::VIEWER, cx));
+        assert_eq!(titles(cx), ["shot"]);
+    }
+
+    #[gpui_kit::test]
+    fn copy_in_the_viewer_puts_the_picture_and_its_file_on_the_clipboard(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+
+        click(viewer::COPY, cx);
+
+        assert_eq!(shown(viewer::SAID, cx), "Copied");
+        let copied = cx.read_from_clipboard().expect("something was copied");
+        let mut picture = None;
+        let mut files = Vec::new();
+        for entry in copied.entries() {
+            match entry {
+                gpui_kit::ClipboardEntry::Image(image) => picture = Some(image.clone()),
+                gpui_kit::ClipboardEntry::ExternalPaths(paths) => files = paths.paths().to_vec(),
+                gpui_kit::ClipboardEntry::String(_) => panic!("no text was copied"),
+            }
+        }
+        assert_eq!(files, [shot]);
+        let picture = picture.expect("the picture was copied");
+        assert_eq!(picture.format, gpui_kit::ImageFormat::Png);
+        let pixels = image::load_from_memory(&picture.bytes).unwrap().to_rgb8();
+        assert_eq!(pixels.dimensions(), (640, 360));
+        assert_eq!(pixels.get_pixel(320, 180).0, [0, 120, 255]);
+
+        // Ctrl+C does the same.
+        cx.write_to_clipboard(ClipboardItem::new_string("something else".into()));
+        press("ctrl-c", cx);
+        let copied = cx.read_from_clipboard().unwrap();
+        assert_eq!(copied.entries().len(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn show_in_folder_in_the_viewer_shows_the_picture_s_file(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+
+        click(viewer::SHOW_IN_FOLDER, cx);
+
+        assert_eq!(revealed(cx), Some(shot));
+        assert!(is_shown(viewer::VIEWER, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_bin_in_the_viewer_recycles_the_picture_and_shows_what_comes_next(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/first.png", HOUR);
+        f.put_screenshot("Deadlock/second.png", 2 * HOUR);
+        f.put_screenshot("Deadlock/third.png", 3 * HOUR);
+        f.start(cx);
+        click(card_id(1), cx);
+
+        click(viewer::RECYCLE, cx);
+
+        assert_eq!(f.bin.holds(), ["second.png"]);
+        assert_eq!(open_over_the_page(cx), viewing("third"));
+
+        // After the last item comes the one before it, and Del is the
+        // bin's key.
+        press("delete", cx);
+        assert_eq!(f.bin.holds(), ["second.png", "third.png"]);
+        assert_eq!(open_over_the_page(cx), viewing("first"));
+
+        // With nothing left, the viewer closes.
+        press("delete", cx);
+        assert_eq!(names(&f, "Deadlock"), [] as [&str; 0]);
+        assert_eq!(open_over_the_page(cx), None);
+        assert_eq!(shown(MESSAGE, cx), EMPTY);
+    }
+
+    #[gpui_kit::test]
+    fn the_bin_in_the_player_recycles_the_video_and_plays_what_comes_next(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        four_items(&f);
+        f.start(cx);
+        click(card_id(2), cx);
+
+        click(player::RECYCLE, cx);
+
+        assert_eq!(f.bin.holds(), ["middle.mp4"]);
+        assert_eq!(open_over_the_page(cx), playing("oldest"));
+
+        press("delete", cx);
+        assert_eq!(f.bin.holds(), ["middle.mp4", "oldest.mp4"]);
+        assert_eq!(open_over_the_page(cx), viewing("shot"));
+        press("escape", cx);
+        assert_eq!(titles(cx), ["newest", "shot"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_video_the_bin_will_not_take_is_asked_about_with_the_player_out_of_the_way(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new();
+        let huge = f.put("Deadlock/huge.mp4", HOUR);
+        f.put("Deadlock/other.mp4", 2 * HOUR);
+        f.bin.refuse("huge.mp4");
+        f.start(cx);
+        click(card_id(0), cx);
+
+        click(player::RECYCLE, cx);
+
+        // Nothing was deleted, and the question can be seen and answered.
+        assert!(huge.exists());
+        assert_eq!(open_over_the_page(cx), None);
+        assert!(shown(BAR_TEXT, cx).starts_with("The Recycle Bin will not take 1 file ("));
+        click(DELETE_NO, cx);
+        assert!(huge.exists());
+    }
+
+    #[gpui_kit::test]
+    fn the_star_in_the_player_keeps_the_item_and_lets_it_go(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let file = f.put("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        assert_eq!(name(player::KEEP, cx), "Keep");
+
+        click(player::KEEP, cx);
+
+        assert_eq!(name(player::KEEP, cx), "Stop keeping");
+        assert!(is_kept(&f, &file));
+
+        // Ctrl+D is the star's key.
+        press("ctrl-d", cx);
+        assert_eq!(name(player::KEEP, cx), "Keep");
+        assert!(!is_kept(&f, &file));
+
+        // A kept item opens with its star on.
+        press("ctrl-d", cx);
+        press("escape", cx);
+        click(card_id(0), cx);
+        assert_eq!(name(player::KEEP, cx), "Stop keeping");
+    }
+
+    #[gpui_kit::test]
+    fn the_star_in_the_viewer_keeps_the_picture(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+
+        click(viewer::KEEP, cx);
+
+        assert_eq!(name(viewer::KEEP, cx), "Stop keeping");
+        assert!(is_kept(&f, &shot));
+        press("ctrl-d", cx);
+        assert_eq!(name(viewer::KEEP, cx), "Keep");
+        assert!(!is_kept(&f, &shot));
+    }
+
+    #[gpui_kit::test]
+    fn a_star_in_the_player_that_could_not_be_written_turns_back(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let file = f.put("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        // Gone behind the page's back: the mark has no file to be for.
+        fs::remove_file(&file).unwrap();
+
+        click(player::KEEP, cx);
+
+        assert_eq!(name(player::KEEP, cx), "Keep");
     }
 }

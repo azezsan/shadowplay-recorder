@@ -106,7 +106,7 @@ pub fn file(
 
 /// Renames `from` to `to`, failing with `AlreadyExists` when something is
 /// at `to`. A plain rename would replace it, on Windows too.
-fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     // A hard link is refused by the file system itself when the name is
     // taken, so nothing can slip in between a check and the move.
     match fs::hard_link(from, to) {
