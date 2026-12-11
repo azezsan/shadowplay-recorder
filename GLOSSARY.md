@@ -492,7 +492,7 @@ The piece of the picture a blur hides, in shares of the picture's width and heig
 _Avoid_: Mask, region, rectangle
 
 **Chip**:
-What shows a blur on the timeline, under the parts: as wide as the time the blur hides for. It is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
+What shows a blur or an added sound on the timeline, under the parts: as wide as the time it lasts. A blur's chip is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
 _Avoid_: Bar, clip, block
 
 **Transition**:
@@ -502,6 +502,22 @@ _Avoid_: Effect, dissolve, crossfade
 **Still**:
 The one picture of a part that stands in for it during half of a transition: the first picture of the part that starts, before the cut, and the last of the part that ended, after it.
 _Avoid_: Freeze frame, hold (a hold is a part made to stand still)
+
+**Level**:
+How loud one recorded sound track is in an edit, from nothing to 200%, or muted. The whole video has one for each track, and a part can have its own in their place. The full mix's level is the level of everything; once another track's level is changed, what is heard is made from the tracks themselves and the recorded full mix is left out.
+_Avoid_: Volume, gain
+
+**Fade**:
+The whole edit's sound coming in from nothing at its start, or going out to nothing at its end, over up to ten seconds.
+_Avoid_: Ramp, envelope
+
+**Added sound**:
+A sound file heard over an edit from a time in it, mixed with the recorded sound. It stays at that time when parts before it are removed.
+_Avoid_: Music track, audio overlay
+
+**Joined video**:
+Another video put at the end of an edit with Add clip. Its parts are parts like any other, cut and removed the same way.
+_Avoid_: Appended clip, second source
 
 **Export**:
 The video file written from an edit.
