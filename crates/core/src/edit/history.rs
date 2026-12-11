@@ -44,6 +44,21 @@ impl History {
         true
     }
 
+    // Speed, reverse and hold (#64).
+    /// Changes the edit with `change` as part of the step before it: what
+    /// a slider does while it is dragged, so that the whole drag is one
+    /// undo step. With no step before it, this is a step of its own.
+    /// Returns whether the edit changed.
+    pub fn change_on(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+        if self.before.is_empty() {
+            return self.change(change);
+        }
+        let before = self.edit.clone();
+        change(&mut self.edit);
+        self.undone.clear();
+        self.edit != before
+    }
+
     /// Takes the last change back. Returns whether there was one.
     pub fn undo(&mut self) -> bool {
         let Some(before) = self.before.pop() else {
@@ -153,5 +168,32 @@ mod tests {
 
         assert_eq!(undone, 499);
         assert_eq!(history.edit().parts.len(), 1);
+    }
+
+    // Speed, reverse and hold (#64).
+    #[test]
+    fn a_change_that_goes_on_from_the_last_is_one_step_with_it() {
+        let mut history = history();
+        let untouched = history.edit().clone();
+
+        // A slider dragged from 1 through 1.5 to 2 times the speed.
+        assert!(history.change(|edit| _ = edit.set_speed(&[], 1.5)));
+        assert!(history.change_on(|edit| _ = edit.set_speed(&[], 2.0)));
+        assert_eq!(history.edit().parts[0].speed, 2.0);
+
+        assert!(history.undo());
+        assert_eq!(history.edit(), &untouched);
+        assert!(!history.can_undo());
+        assert!(history.redo());
+        assert_eq!(history.edit().parts[0].speed, 2.0);
+    }
+
+    #[test]
+    fn with_no_step_before_it_a_change_that_goes_on_is_its_own_step() {
+        let mut history = history();
+
+        assert!(history.change_on(|edit| _ = edit.set_speed(&[], 2.0)));
+
+        assert!(history.can_undo());
     }
 }

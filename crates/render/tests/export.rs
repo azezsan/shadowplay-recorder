@@ -42,7 +42,7 @@ fn keeping(video: &Path, kept: &[(f64, f64)]) -> Edit {
     let mut edit = whole(video);
     edit.parts = kept
         .iter()
-        .map(|&(start, end)| recorder_core::edit::Part { start, end })
+        .map(|&(start, end)| recorder_core::edit::Part::new(start, end))
         .collect();
     edit
 }

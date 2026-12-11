@@ -46,6 +46,11 @@ pub fn plan(
     source_length: f64,
     key_frame_before: impl Fn(f64) -> Option<f64>,
 ) -> Plan {
+    // Speed, reverse and hold (#64): a part that does not play as it was
+    // recorded has pictures and sound the source does not hold.
+    if !edit.plays_as_recorded() {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)
@@ -163,6 +168,23 @@ mod tests {
         edit.delete(&[0]);
 
         assert_eq!(plan(&edit, 10.0, |_| None), Plan::Encode);
+    }
+
+    // Speed, reverse and hold (#64).
+    #[test]
+    fn a_part_that_does_not_play_as_recorded_is_encoded() {
+        let mut faster = ten_seconds();
+        faster.set_speed(&[], 2.0);
+        assert_eq!(plan(&faster, 10.0, key_frame_before), Plan::Encode);
+
+        let mut held = ten_seconds();
+        held.hold(4.0);
+        assert_eq!(plan(&held, 10.0, key_frame_before), Plan::Encode);
+
+        let mut backwards = ten_seconds();
+        backwards.split(4.0);
+        backwards.reverse(&[0], 16.0);
+        assert_eq!(plan(&backwards, 10.0, key_frame_before), Plan::Encode);
     }
 
     #[test]
