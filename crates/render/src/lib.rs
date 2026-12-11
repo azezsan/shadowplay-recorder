@@ -41,6 +41,8 @@ pub use edit_frames::EditFrames;
 pub use export::{Exported, export};
 // Export options (#63).
 pub use export::{export_with, is_copyable, source_of};
+// Sound and joined clips (#70).
+pub use export::sound_plan;
 pub use renderer::Renderer;
 
 /// Why a frame could not be drawn.

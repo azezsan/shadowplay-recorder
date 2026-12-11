@@ -54,8 +54,8 @@ impl EditFrames {
         };
         // The parts as one video: every time from here on is a time in
         // the edit.
-        let parts = edit.parts.iter().map(edit::Part::range).collect();
-        let decoder = PartsDecoder::open(&edit.source, options, parts)?;
+        // Joined clips (#70): a part can be of another video.
+        let decoder = PartsDecoder::open_files(edit.pictures(), options)?;
         Ok(Self {
             canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,
