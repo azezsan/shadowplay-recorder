@@ -54,7 +54,7 @@ pub use text::match_text;
 pub use thumbnails::{THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, THUMBNAILS_HELD, Thumbnails};
 pub use watch::{QUIET, Watcher, watch};
 // The hover preview (#43).
-pub use hover::{HOVER_PREVIEW_WIDTH, HoverPreview, REST, Rest};
+pub use hover::{HOVER_PREVIEW_WIDTH, HoverPreview, REST, Rest, plays_a_hover_preview};
 
 /// What a library item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
