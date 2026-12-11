@@ -14,26 +14,26 @@ Read on 2026-12-11 from the script Streamable's public page loads (`https://stre
 
 ## What a guest may upload
 
-| Limit           | Value                  | From                                                                    |
-| --------------- | ---------------------- | ----------------------------------------------------------------------- |
-| Longest video   | 10 minutes             | The page's script: "free for videos up to 10 min or 250 MB"             |
-| Largest file    | 250 MB                 | The same                                                                |
-| Picture         | 1080 on the short side | The sharing reference                                                   |
-| Frames a second | 60                     | The sharing reference                                                   |
+| Limit           | Value                  | From                                                                     |
+| --------------- | ---------------------- | ------------------------------------------------------------------------ |
+| Longest video   | 10 minutes             | The page's script: "free for videos up to 10 min or 250 MB"              |
+| Largest file    | 250 MB                 | The same                                                                 |
+| Picture         | 1080 on the short side | The sharing reference                                                    |
+| Frames a second | 60                     | The sharing reference                                                    |
 | Format          | MP4, H.264 with AAC    | The sharing reference's recipe; Streamable takes more, this always plays |
-| Kept for        | 2 days                 | The page's banner for a guest: "Videos expire after 2 days."            |
+| Kept for        | 2 days                 | The page's banner for a guest: "Videos expire after 2 days."             |
 
 The part is prepared as a copy for a site is (`posting::copy::plan` with these limits): a video that is already all of this goes up as it is, anything else is re-encoded first. The copy is kept in `<data folder>/posting` and deleted three days later.
 
 ## The page flow
 
-| Step             | What the app does                                                                    | What it relies on                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| open the page    | Goes to `https://streamable.com/`                                                    | A visitor who is not signed in is a guest and may upload                                    |
-| attach the video | Attaches the file to the first `input[type="file"]`                                  | The page's hidden file input; giving it a file starts the upload, with no button to press   |
-| upload started   | Waits up to 60 seconds for `a#video-url-input` (or `.video-url a[href]`)             | The page shows the video's link, beside "Copy Link", as soon as the upload starts           |
+| Step             | What the app does                                                                                       | What it relies on                                                                                                 |
+| ---------------- | ------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| open the page    | Goes to `https://streamable.com/`                                                                       | A visitor who is not signed in is a guest and may upload                                                          |
+| attach the video | Attaches the file to the first `input[type="file"]`                                                     | The page's hidden file input; giving it a file starts the upload, with no button to press                         |
+| upload started   | Waits up to 60 seconds for `a#video-url-input` (or `.video-url a[href]`)                                | The page shows the video's link, beside "Copy Link", as soon as the upload starts                                 |
 | upload           | Waits up to 15 minutes until the page shows none of "Upload queued", "Uploading...", "Still working..." | The words the page puts over a video that is not all there yet. "Processing..." comes after and is not waited for |
-| read the link    | Reads the address of the same link element                                           | Its `href` is `https://streamable.com/<id>`                                                 |
+| read the link    | Reads the address of the same link element                                                              | Its `href` is `https://streamable.com/<id>`                                                                       |
 
 - **Nothing is typed or pressed** in Streamable's page, and its window never comes up by itself, except for a captcha or a sign-in page, which the driver knows as on any site.
 - **The link counts only if it is a video's**: exactly `https://streamable.com/<id>`, the id letters and digits, and not one of Streamable's own pages (`share::link::address`). Anything else the page showed is never copied, shown or kept, and the upload ends as "No link was made".
