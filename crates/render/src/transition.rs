@@ -209,6 +209,10 @@ struct Key {
     width: u32,
 }
 
+/// The longest a frame waits for a transition's still. A still takes a
+/// fraction of a second to decode; one that takes this long never comes.
+const STILL_WITHIN: Duration = Duration::from_secs(60);
+
 /// A still that was asked for.
 enum Slot {
     /// Being decoded on its thread.
@@ -239,10 +243,17 @@ impl Stills {
         // smooth; its stills are decoded so too.
         let lowered = recorder_core::platform::is_below_normal();
         let decode = move || {
-            let slot = match decoded(&key.source, key.at, key.width, lowered) {
-                Ok(picture) => Slot::Here(Arc::new(picture)),
-                Err(e) => {
+            // A decode that panics is one that failed: whoever waits for
+            // the still is told so.
+            let decoding = || decoded(&key.source, key.at, key.width, lowered);
+            let slot = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(decoding)) {
+                Ok(Ok(picture)) => Slot::Here(Arc::new(picture)),
+                Ok(Err(e)) => {
                     log::warn!("a transition is left out: {e}");
+                    Slot::Failed
+                }
+                Err(_) => {
+                    log::warn!("a transition is left out: decoding its still failed");
                     Slot::Failed
                 }
             };
@@ -263,17 +274,29 @@ impl Stills {
         }
     }
 
-    /// The still, waited for if it is still being decoded. `None` when
-    /// it could not be decoded.
+    /// The still, waited for if it is still being decoded, for at most
+    /// [`STILL_WITHIN`]. `None` when it could not be decoded in that time.
     fn get(&self, key: &Key) -> Option<Arc<Picture>> {
         self.want(key.clone());
         let (slots, arrived) = &*self.0;
         let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = std::time::Instant::now() + STILL_WITHIN;
         loop {
             match slots.get(key) {
                 Some(Slot::Here(picture)) => return Some(picture.clone()),
                 Some(Slot::Coming) => {
-                    slots = arrived.wait(slots).unwrap_or_else(PoisonError::into_inner);
+                    let left = until.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        log::warn!(
+                            "a transition is left out: its still was not decoded within {} s",
+                            STILL_WITHIN.as_secs()
+                        );
+                        return None;
+                    }
+                    slots = arrived
+                        .wait_timeout(slots, left)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
                 }
                 Some(Slot::Failed) | None => return None,
             }
