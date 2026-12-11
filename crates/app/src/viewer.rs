@@ -417,6 +417,11 @@ fn copy(file: &Path) -> Result<Copied, String> {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
+    if cfg!(test) {
+        // A test never writes the PC's clipboard: it reads what was copied
+        // from the test window's.
+        return Ok(Copied::ForTheWindow(png));
+    }
     match platform::copy_picture(file, width, height, &pixels, &png) {
         Ok(()) => Ok(Copied::Done),
         Err(e) if e.kind() == std::io::ErrorKind::Unsupported => Ok(Copied::ForTheWindow(png)),
