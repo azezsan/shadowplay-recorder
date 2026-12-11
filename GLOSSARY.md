@@ -334,12 +334,16 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
 
 **Action**:
-Something the player asks for with a hotkey or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
+Something the player asks for with a hotkey, a controller combination or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
 _Avoid_: Command, shortcut
 
 **Hotkey**:
 The key, with what is held with it, that does an action while a game is in front. Each action has one or none.
 _Avoid_: Shortcut, keybind, binding
+
+**Controller combination**:
+The controller buttons that do an action when all of them are down on one controller, while a game is in front. Each action has one or none, beside its hotkey. A single button is allowed and warned against.
+_Avoid_: Gamepad shortcut, button binding, chord
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.
