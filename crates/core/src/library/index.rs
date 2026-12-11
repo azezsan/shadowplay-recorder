@@ -98,7 +98,7 @@ struct Row {
     facts: Option<Facts>,
     made_as: Option<Kind>,
     kept: bool,
-    // #44
+    // Match id search (#44).
     match_id: Option<String>,
 }
 
@@ -334,7 +334,7 @@ impl Index {
         if let Err(e) = moved {
             log::warn!("the library's index could not be written: {e}");
         }
-        // #58
+        // The temporary link (#58).
         self.links_moved(from, to);
     }
 

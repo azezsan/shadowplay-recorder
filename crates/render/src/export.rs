@@ -3,7 +3,8 @@
 //! [`export`] is the whole of it. The core says how (`edit::export::plan`):
 //! an edit that only trims on key frames is copied by the media crate with
 //! nothing decoded; any other is drawn frame by frame by [`EditFrames`],
-//! the same code the preview is drawn with, and encoded as H.264 with AAC.
+//! the same code the preview is drawn with, and encoded as its options
+//! say: H.264, HEVC or AV1 with AAC, or a GIF.
 //! Either way the file holds every sound track of the source, cut as the
 //! picture is: the full mix and each track beside it.
 //!

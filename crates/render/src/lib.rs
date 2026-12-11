@@ -18,7 +18,13 @@
 //!   picture with an [`EditCanvas`], as the preview does.
 //! - [`export`] writes an edit to a file beside its source: copied when
 //!   the edit only trims on key frames, and otherwise every frame drawn
-//!   by [`EditFrames`] and encoded.
+//!   by [`EditFrames`] and encoded. [`export_with`] writes it as an
+//!   export's options say.
+//! - An edit's texts are set in the renderer's own fonts and laid over
+//!   the frame (`text.rs`).
+//! - A [`PictureCanvas`] draws a screenshot's edit: cropped, with its
+//!   marks filled in on the processor (`marks.rs`) and laid over it, and
+//!   its texts, blurs and colours drawn as a video's are.
 //!
 //! There is one way to draw and it always draws off screen: a frame comes
 //! back as BGRA bytes in memory, which is all the window can show and what

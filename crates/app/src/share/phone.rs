@@ -586,7 +586,7 @@ impl Render for PhoneView {
                 },
             ),
             Stage::Failed(why) => (why.clone(), cx.theme().danger),
-            // #58
+            // The temporary link (#58).
             Stage::Link { video, cut, shown } => Self::link_said(video, *cut, shown, cx),
         };
         let code = match &card.stage {

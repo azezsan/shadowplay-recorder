@@ -80,7 +80,7 @@ use recorder_core::library::{
 
 use crate::library::{LibraryFiles, Made, thumbnail};
 use crate::player::{self, ItemRequest, PlayerEvent};
-// #43
+// The hover preview (#43).
 use crate::player::Playback;
 use crate::settings::SettingsStore;
 use crate::share::drag;
@@ -729,7 +729,6 @@ impl LibraryPage {
         if self.hovered.as_ref().is_some_and(|f| !listed.contains(f)) {
             self.hovered = None;
         }
-        // #43
         // #43: a file that is gone, or that its provider has since freed,
         // stops previewing. The next draw closes its video.
         let previewing = self.hover_preview.playing();
@@ -1532,7 +1531,7 @@ impl LibraryPage {
                     } else if page.hovered.as_ref() == Some(&file) {
                         page.hovered = None;
                     }
-                    // #43
+                    // The hover preview (#43).
                     if !*hovered {
                         page.hover_preview.pointer_left(&file);
                         page.follow_the_hover_preview(cx);
@@ -1666,7 +1665,7 @@ impl LibraryPage {
                     .on_click(cx.listener(|page, _, _, cx| page.select_all(cx))),
             )
             .child(games)
-            // #44
+            // Match id search (#44).
             .child(
                 div().w(px(SEARCH_WIDTH)).child(
                     Input::new(&search)

@@ -393,7 +393,7 @@ impl ShareView {
         let Some(open) = self.open.take() else {
             return;
         };
-        // #58
+        // The temporary link (#58).
         link::panel_is_open(false, cx);
         // Dropping the job cancels it.
         drop(open.job);

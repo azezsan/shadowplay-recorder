@@ -435,7 +435,7 @@ mod tests {
         );
     }
 
-    // #43
+    // The hover preview (#43).
     #[gpui_kit::test]
     fn a_hover_preview_s_pictures_are_no_wider_than_asked(cx: &mut gpui_kit::TestAppContext) {
         let file = TestVideo {

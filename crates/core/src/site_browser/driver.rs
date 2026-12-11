@@ -240,7 +240,7 @@ fn attempt(
             }
             Attempt::NotYet
         }
-        // #58
+        // The temporary link (#58).
         Action::WaitUntilGone(texts) => {
             for text in texts {
                 if page.has_text(text)? {
@@ -804,7 +804,7 @@ mod tests {
         }
     }
 
-    // #58
+    // The temporary link (#58).
     #[test]
     fn a_step_can_wait_until_the_page_no_longer_shows_a_text() {
         let world = World::default();
