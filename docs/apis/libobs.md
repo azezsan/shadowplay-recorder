@@ -149,6 +149,30 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 - **Intel**: OBS stores bitrates as 16-bit numbers of kilobits, so the recorder never sends more than 65,000. `ICQ` is not offered before Haswell; the schema then refuses it and the encoder stays on its default (`CBR` at `bitrate`). In `CBR` and `VBR` OBS's default latency (`normal`) turns Intel's look-ahead on; `ICQ` does not.
 - **B-frames**: an encoder without the setting (AMD's AV1) gets it reported in the log as a name it does not have, and both of its attempts are then the same.
 - **Two quality scales.** OBS lets NVIDIA's `target_quality` and the `cqp` settings run from 1 to 63 for AV1 and 1 to 51 for H.264 and HEVC; Intel's `icq_quality` and x264's `crf` stop at 51 for every codec. The levels' quality values (22 to 34) and Custom's (12 to 45) are on AV1's scale, as the reference's table is for AV1. For an encoder that counts to 51 the recorder sends the value × 51 ÷ 63, rounded: Balanced's 30 is 24 for H.264. **This conversion is the project's own reading**, not something the reference states; a recorded match shows whether it lands where the comparison did.
+- **Lighter settings**, for a game that makes recording fall behind (#85): the encoder's own speed setting, one notch or more towards less work. Names and values **read** from OBS 32.1.0's source on 2026-12-11 (`nvenc-properties.c`, `texture-amf.cpp`, `obs-qsv11.c`, `obs-x264.c`), none tried on a card. `encoder::lighter` holds them.
+
+| Card      | Setting        | Usual                  | Lighter     |
+| --------- | -------------- | ---------------------- | ----------- |
+| NVIDIA    | `preset`       | `p5`                   | `p3`        |
+| AMD       | `preset`       | `quality` (OBS's own)  | `speed`     |
+| Intel     | `target_usage` | `TU4` (OBS's own)      | `TU7`       |
+| Processor | `preset`       | `veryfast` (OBS's own) | `superfast` |
+
+## Frame counters
+
+What the app watches to tell that a game makes recording fall behind (`recorder_core::lighter`). They are the numbers OBS Studio's Stats window shows. The bindings' `status_snapshot` has none of them (its dropped frames are a stream's network drops), so `capture.rs` reads the raw calls through `libobs_wrapper::sys`. **None has been read from a real engine.**
+
+| Count      | Call                                               | What OBS counts                                                                 |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `rendered` | `obs_get_total_frames()`                           | pictures its drawing thread was due to draw                                     |
+| `lagged`   | `obs_get_lagged_frames()`                          | those it did not draw in time ("frames missed due to rendering lag")            |
+| `encoded`  | `video_output_get_total_frames(obs_get_video())`   | pictures due to go to the encoders                                              |
+| `skipped`  | `video_output_get_skipped_frames(obs_get_video())` | those the encoders were too slow to take ("skipped frames due to encoding lag") |
+
+- All four are OBS's own, not one output's, and are kept in atomics, so they are read from the recorder process's own thread.
+- They start from nothing when OBS's video is reset (a new size or frame rate, a rebuild). The app only ever uses how much they grew between two readings, and starts its watch over when one goes down.
+- They are sent as the `frame_counts` event after each `progress` while a recording runs.
+- A game that takes the whole graphics card shows as `lagged`; an encoder that cannot keep up shows as `skipped`. Whether the two stay near zero in a game that runs well is what a real match must show before the tenth that counts as falling behind can be trusted.
 
 ## Screenshots
 
@@ -168,6 +192,31 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 5. **With a chosen app in front**: the PNG is that window's content at the window's size.
 6. **The colours** match what the screen showed: not washed out and not too dark, which would mean the sRGB handling differs from OBS Studio's.
 7. **The tray's "Take a screenshot"** and the Status page's button do the same as the key.
+
+## HDR recordings
+
+Read from OBS 32.1.0's source (`libobs/obs.c`, `plugins/obs-nvenc/nvenc.c`, `plugins/obs-ffmpeg/texture-amf.cpp`, `plugins/obs-qsv11/obs-qsv11.c`, `plugins/win-capture/game-capture.c`, `plugins/obs-outputs/mp4-mux.c`) on 2026-12-11. **None of it has run on an HDR screen.**
+
+- **HDR belongs to OBS's video, not to an encoder.** An HDR recording sets `obs_video_info` to `VIDEO_FORMAT_P010`, `VIDEO_CS_2100_PQ` and `VIDEO_RANGE_PARTIAL` through the same `reset_video` a change of size uses, so it only happens between recordings. A normal recording sets `VIDEO_FORMAT_NV12` and `VIDEO_CS_709` again. `crates/recorder/src/encoder.rs` (`Picture`) holds the choice; `capture.rs` (`Obs::set_video`) applies it.
+- **The two brightness levels** are set with `obs_set_video_levels(sdr_white, hdr_peak)`, which the bindings call only when OBS starts, so the recorder calls it after each reset to HDR. Normal white is what Windows draws it at on the HDR screen ("SDR content brightness": `DISPLAYCONFIG_SDR_WHITE_LEVEL`, in thousandths of 80 nits), read by `recorder_core::platform::main_screen_hdr`. It is where OBS puts whatever is not HDR itself: the desktop, a game that does not use HDR. The peak is 1000 nits (`encoder::HDR_PEAK_NITS`), OBS's own default.
+- **The file says it is HDR10.** For a PQ video `mp4_output` writes a `colr` box with BT.2020 and PQ, and `clli` and `mdcv` boxes from the peak level. FFmpeg then reports the transfer curve `smpte2084`, which is how the app recognises an HDR recording (`docs/apis/ffmpeg.md`).
+- **Encoders go by the picture's format.** With P010 active NVIDIA's HEVC forces the Main 10 profile, AMD's HEVC and every AV1 encoder encode ten bits, and Intel's HEVC forces Main 10. The recorder names `profile` = `main10` for NVIDIA's and Intel's HEVC so OBS does not warn. NVIDIA refuses with "10bitUnsupported" on a card that cannot encode ten bits, and Intel's H.264 refuses P010; either makes the start fail, and the plan's next attempt is the same encoder without HDR.
+- **H.264 is never asked for HDR.** The plan gives it no HDR attempt (`recorder_core::encoders`), and `encoder::records_hdr` ignores one that names it.
+- **The screen capture** reads an HDR screen as HDR by itself, with either method.
+- **The game capture** reads a game that draws in sixteen bits (scRGB) rightly by itself. A game that draws in ten bits (`R10G10B10A2`) is taken for normal brightness unless the capture's `rgb10a2_space` is `2100pq`; the recorder sets that while OBS's video is HDR and `srgb` otherwise. **A game that draws ten bits without HDR on an HDR screen would then be read wrongly**; none is known, and only a real game can show it.
+- **The look at the recorded picture** (`Looker`) reads P010's first plane: two bytes a pixel, the ten bits at the top, so the high byte is the pixel on the eight-bit scale. Black is 16 on both. A dim HDR picture is "lit" at a lower real brightness than a normal one, because PQ gives dark tones more of the scale; that only makes a black picture harder to claim.
+
+### What the owner's check (#90) must show for HDR
+
+On a PC with an HDR screen, HEVC or AV1 chosen and HDR on:
+
+1. **Windows HDR on**: the activity says `recording at W×H, N frames a second, in HDR10`, `HDR10: normal white at N nits`, and `the recording is HDR10`. The file is ten-bit HEVC or AV1 and a player on the HDR screen shows it as bright as the game was (`ffprobe` says `yuv420p10le`, `bt2020nc`, `smpte2084`).
+2. **The normal-white number** is the "SDR content brightness" slider's: at its lowest 80, at its highest 480. The desktop in an HDR recording is as bright as on the screen, not dimmer or blown out.
+3. **Windows HDR off** (same settings): the recording is a normal eight-bit one and the Status page says the screen is not in Windows HDR. This proves `main_screen_hdr` reads the real screen.
+4. **H.264 chosen**: the recording is normal and the Status page and the Quality page say H.264 cannot hold HDR.
+5. **A normal recording after an HDR one**, and the other way round, with the app left running: each file is what was asked for. This is `reset_video` changing the format with encoders already made.
+6. **An HDR game through the game capture** (not the screen): its colours and brightness match the game. Washed out means `rgb10a2_space` is wrong for that game.
+7. **A black-picture check still works in HDR**: nothing in the activity says `frames cannot be looked at`.
 
 ## What a first run must show
 
@@ -191,6 +240,8 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - What a quality level averages in real play. The top bitrate is a ceiling; the comparison's 16 Mbps at 1080p60 should fall under Balanced's 24 Mbps, and only a recorded match can say where.
 - Whether `reset_video` to a smaller output size or another frame rate between recordings works with the scene and the encoders already made.
 - How long OBS takes to come up on a real PC. The app waits 30 s.
+- Whether the frame counters under "Frame counters" read as described, and whether each lighter setting under "Video encoders" is taken (the log says `<encoder>: preset = "p3"` or `refused`).
+- Everything under "HDR recordings": whether OBS's video resets to P010 and back between recordings, whether each maker's encoder takes it, and what the file's boxes say.
 - Whether the game capture attaches to a real game from the recorder process, and how long that takes. A try is 7 s.
 - Whether a look gets a frame. If three in a row get none the recorder stops looking and says so in its log; a black picture then goes unnoticed.
 - Whether duplication gives a picture once the process is made DPI aware after OBS's video is set up. If it is black the rules change to Windows Graphics Capture after about 8 s.

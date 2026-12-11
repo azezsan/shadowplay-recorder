@@ -326,3 +326,89 @@ impl crate::hotkeys::Keyboard for Keys {
 pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
     imp::copy_file_to_clipboard(file)
 }
+
+// HDR recordings (#88).
+
+/// A screen in Windows HDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HdrScreen {
+    /// How bright Windows draws normal white on it, in nits: the "SDR
+    /// content brightness" slider.
+    pub sdr_white_nits: u32,
+}
+
+/// What Windows takes for normal white on an HDR screen when it does not
+/// say, in nits: the slider's lowest.
+pub const SDR_WHITE_NITS: u32 = 80;
+
+/// The main screen's HDR, or `None` when it is not in Windows HDR ("Use
+/// HDR" is off, or the screen cannot show it) or Windows does not say.
+pub fn main_screen_hdr() -> Option<HdrScreen> {
+    imp::main_screen_hdr()
+}
+
+/// Whether what Windows says about a screen's colours means it is in HDR.
+/// `active_mode` is the newer answer (Windows 11 24H2): 0 normal, 1 wide
+/// colours, 2 HDR. `flags` is the older one, whose second bit says advanced
+/// colour is on and whose fourth that it is forced off. The older one is on
+/// for wide colours too, so the newer one is believed when there is one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn colours_mean_hdr(active_mode: Option<u32>, flags: u32) -> bool {
+    const ENABLED: u32 = 1 << 1;
+    const FORCED_OFF: u32 = 1 << 3;
+    match active_mode {
+        Some(mode) => mode == 2,
+        None => flags & ENABLED != 0 && flags & FORCED_OFF == 0,
+    }
+}
+
+/// Windows's number for normal white on an HDR screen, in nits: it counts
+/// in thousandths of 80 nits.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn sdr_white_nits(level: u32) -> u32 {
+    match level {
+        0 => SDR_WHITE_NITS,
+        level => (u64::from(level) * 80 / 1000).clamp(80, 480) as u32,
+    }
+}
+
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_is_in_hdr_when_windows_says_its_colour_mode_is_hdr() {
+        // (the newer answer, the older flags, in HDR)
+        let table = [
+            (Some(2), 0b0011, true),
+            // Wide colours on a normal screen switch the older flag on too.
+            (Some(1), 0b0011, false),
+            (Some(0), 0b0001, false),
+            // An older Windows: supported and on.
+            (None, 0b0011, true),
+            // Supported and off, as most HDR screens are left.
+            (None, 0b0001, false),
+            (None, 0b0000, false),
+            // On and forced off.
+            (None, 0b1011, false),
+        ];
+        for (active_mode, flags, in_hdr) in table {
+            assert_eq!(
+                colours_mean_hdr(active_mode, flags),
+                in_hdr,
+                "{active_mode:?} {flags:#06b}"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_white_is_counted_in_thousandths_of_80_nits() {
+        assert_eq!(sdr_white_nits(1000), 80);
+        assert_eq!(sdr_white_nits(2500), 200);
+        assert_eq!(sdr_white_nits(6000), 480);
+        // Not said, and out of the slider's range.
+        assert_eq!(sdr_white_nits(0), 80);
+        assert_eq!(sdr_white_nits(500), 80);
+        assert_eq!(sdr_white_nits(90_000), 480);
+    }
+}

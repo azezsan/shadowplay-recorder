@@ -207,3 +207,9 @@ pub fn copy_file_to_clipboard(file: &std::path::Path) -> std::io::Result<()> {
         ))
     }
 }
+
+// HDR recordings (#88).
+
+pub fn main_screen_hdr() -> Option<super::HdrScreen> {
+    None
+}
