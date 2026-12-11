@@ -218,6 +218,10 @@ impl Page for Fake {
     fn type_text(&mut self, _: &str) -> Result<(), PageError> {
         panic!("the app typed in X's page");
     }
+
+    fn leave_field(&mut self) -> Result<(), PageError> {
+        panic!("the app left a field in X's page");
+    }
 }
 
 /// The app with a recordings folder and a data folder in a temp folder,
