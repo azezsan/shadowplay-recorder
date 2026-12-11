@@ -52,6 +52,9 @@ mod editor;
 // The renderer (#60).
 mod renderer;
 
+// Posting to sites and their accounts (#53).
+mod posting;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;
@@ -227,6 +230,9 @@ fn main() -> ExitCode {
                 // engine writes marks to.
                 let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
                 player::marks::keep_in(marks_file, cx);
+                // Posting (#53): what it remembers and the copies it makes.
+                // Before the window, which holds on to it.
+                posting::init(&folder.join(DATA_FOLDER), cx);
             }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,

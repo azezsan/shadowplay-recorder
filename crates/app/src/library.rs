@@ -20,11 +20,13 @@ use std::time::Duration;
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
 use recorder_core::cloud::{self, Pc};
+use recorder_core::edit::drafts::Drafts;
 use recorder_core::library::{self, Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
 const THUMBNAIL_FOLDER: &str = "thumbnails";
+const DRAFT_FOLDER: &str = "drafts";
 
 /// A thumbnail shows the picture a tenth of the way into a video, where a
 /// game is on screen more often than at the very start, and no later than
@@ -39,6 +41,8 @@ pub struct LibraryFiles {
     pub bin: Arc<dyn Bin>,
     /// What is asked about cloud folders (#47).
     pub cloud: Arc<dyn Pc>,
+    /// The editor's drafts (#62), in a folder beside the thumbnails.
+    pub drafts: Drafts,
     /// The PC a test's library asks: one with no cloud provider until the
     /// test gives it one. A test never asks the real PC.
     #[cfg(test)]
@@ -73,6 +77,7 @@ impl LibraryFiles {
     fn of(index: Index, thumbnails: std::path::PathBuf, bin: Arc<dyn Bin>) -> Self {
         Self {
             index: Arc::new(Mutex::new(index)),
+            drafts: Drafts::in_folder(&thumbnails.with_file_name(DRAFT_FOLDER)),
             thumbnails: Thumbnails::new(thumbnails),
             bin,
             cloud: Arc::new(cloud::SystemPc),
@@ -84,6 +89,7 @@ impl LibraryFiles {
         let pc = cloud::testing::FakePc::new();
         Self {
             index: Arc::new(Mutex::new(index)),
+            drafts: Drafts::in_folder(&thumbnails.with_file_name(DRAFT_FOLDER)),
             thumbnails: Thumbnails::new(thumbnails),
             bin,
             cloud: Arc::new(pc.clone()),

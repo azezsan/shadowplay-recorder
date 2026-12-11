@@ -79,7 +79,11 @@ impl Default for SystemDrag {
 
 /// Hands `file` to the system's drag, on a later turn of the event loop.
 /// `failed` is told why when the system could not drag it.
-fn hand_over(file: PathBuf, failed: impl FnOnce(String, &mut App) + 'static, cx: &mut App) {
+pub(crate) fn hand_over(
+    file: PathBuf,
+    failed: impl FnOnce(String, &mut App) + 'static,
+    cx: &mut App,
+) {
     let drag = cx.default_global::<SystemDrag>().clone();
     cx.spawn(async move |cx| {
         // Not inside an update: see the module's doc comment.

@@ -58,3 +58,6 @@ pub mod edit;
 pub mod pictures;
 pub mod seek_bar;
 pub mod sound_choice;
+
+// Posting to sites (#53 and the tickets that add a site).
+pub mod posting;

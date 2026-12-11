@@ -14,6 +14,8 @@
 //! - `export` says how an edit is written to a file (copied or encoded) and
 //!   under which name.
 //! - `keys` is what each key asks of the editor.
+//! - `drafts` keeps the edit of each video that was not exported, to be
+//!   offered again when the video is reopened.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -23,6 +25,8 @@
 pub mod export;
 mod history;
 pub mod keys;
+// Drafts (#62).
+pub mod drafts;
 // Speed, reverse and hold (#64).
 pub mod pace;
 

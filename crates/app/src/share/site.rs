@@ -1,0 +1,264 @@
+//! The share panel's tiles for sites, the caption box and the main button.
+//!
+//! A tile is drawn for every site the core lists
+//! (`recorder_core::site_browser::sites::ALL`). Choosing one sets the cut
+//! to what the site takes and turns the main button into "Post to X".
+//! The post itself is `crate::posting`'s: it goes on when the panel
+//! closes, and a line across the bottom of the panel follows it.
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{AnyElement, Context, ElementId, Entity, Focusable, Window, div};
+use recorder_core::posting::{caption, copy};
+use recorder_core::site_browser::sites::{self, Listed};
+use recorder_media::Codec;
+
+use super::{Drag, ShareView};
+use crate::posting::line::{self, PostLine};
+use crate::posting::{self, Order, posting};
+
+/// The box the caption and hashtags are written in.
+pub const CAPTION: &str = "share-caption";
+/// The main button: "Choose where to share", then "Post to X".
+pub const POST: &str = "share-post-button";
+pub const CHOOSE_WHERE: &str = "Choose where to share";
+
+/// The tile of the site with this name.
+pub fn site_id(name: &str) -> ElementId {
+    ElementId::Name(format!("share-site-{name}").into())
+}
+
+/// What the panel holds for posting, for the video that is open.
+#[derive(Default)]
+pub(super) struct Choice {
+    /// The site whose tile is chosen.
+    chosen: Option<&'static Listed>,
+    /// The user moved the cut themselves.
+    touched: bool,
+    /// The caption box, once a site was chosen.
+    caption: Option<Entity<InputState>>,
+    /// Whether the video is already what every site plays: H.264 with
+    /// AAC sound or none, at normal brightness.
+    plays_everywhere: Option<bool>,
+    line: Option<Entity<PostLine>>,
+}
+
+impl Choice {
+    /// Another video was opened: nothing is chosen for it yet.
+    pub(super) fn opened(&mut self) {
+        *self = Self {
+            line: self.line.take(),
+            ..Self::default()
+        };
+    }
+
+    /// The user moved the cut.
+    pub(super) fn cut_moved(&mut self) {
+        self.touched = true;
+    }
+
+    /// The caption box has the keyboard: a space is a space there.
+    pub(super) fn is_typing(&self, window: &Window, cx: &gpui_kit::App) -> bool {
+        self.caption
+            .as_ref()
+            .is_some_and(|caption| caption.focus_handle(cx).is_focused(window))
+    }
+}
+
+impl ShareView {
+    /// The cut a drag asks for, held to what the chosen site takes.
+    pub(super) fn held_to_the_site(
+        &self,
+        cut: recorder_core::share::Cut,
+        drag: Drag,
+        cx: &mut Context<Self>,
+    ) -> recorder_core::share::Cut {
+        let Some(listed) = self.site.chosen else {
+            return cut;
+        };
+        let moved = match drag {
+            Drag::Start => copy::Moved::Start,
+            Drag::End => copy::Moved::End,
+            // The whole cut moves; its length stays.
+            Drag::Middle { .. } => return cut,
+        };
+        copy::held_to(cut, posting::limits(listed, cx).longest, moved)
+    }
+
+    /// A site's tile was pressed: it is chosen, or let go of.
+    fn choose_site(&mut self, listed: &'static Listed, cx: &mut Context<Self>) {
+        if self
+            .site
+            .chosen
+            .is_some_and(|chosen| chosen.name == listed.name)
+        {
+            self.site.chosen = None;
+            cx.notify();
+            return;
+        }
+        self.site.chosen = Some(listed);
+        let longest = posting::limits(listed, cx).longest;
+        if let Some(open) = &mut self.open
+            && let Some(source) = open.source
+        {
+            let cut = copy::cut_for(open.cut, self.site.touched, source.length, longest);
+            if cut != open.cut {
+                open.cut = cut;
+                open.said = None;
+                if let Some(playback) = &open.playback {
+                    playback.player().pause();
+                    playback.player().seek(cut.start);
+                }
+            }
+            if self.site.plays_everywhere.is_none() {
+                self.site.plays_everywhere = Some(plays_everywhere(&open.video));
+            }
+        }
+        cx.notify();
+    }
+
+    /// The main button was pressed with a site chosen.
+    fn post(&mut self, cx: &mut Context<Self>) {
+        let (Some(listed), Some(open)) = (self.site.chosen, &self.open) else {
+            return;
+        };
+        let Some(source) = open.source else {
+            return;
+        };
+        let caption = self
+            .site
+            .caption
+            .as_ref()
+            .map(|caption| caption.read(cx).value().to_string())
+            .unwrap_or_default();
+        let plays_everywhere = self.site.plays_everywhere.unwrap_or(false);
+        let limits = posting::limits(listed, cx);
+        let order = Order {
+            listed,
+            video: open.video.clone(),
+            source,
+            plan: copy::plan(&source, plays_everywhere, open.cut, &limits),
+            caption,
+            game: self.game(cx),
+        };
+        posting(cx).update(cx, |posting, cx| posting.start(order, cx));
+        cx.notify();
+    }
+
+    /// The game the open video is of.
+    fn game(&self, cx: &Context<Self>) -> Option<String> {
+        let open = self.open.as_ref()?;
+        let folder = self.settings.read(cx).recordings_folder();
+        caption::game_of(&open.video, folder.as_deref())
+    }
+
+    /// The sites' tiles, and under them the caption box, the main button
+    /// and the line that follows a post.
+    pub(super) fn site_tiles(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let posting = posting(cx);
+        let chosen = self.site.chosen;
+        if chosen.is_some() && self.site.caption.is_none() {
+            let filled = caption::filled(self.game(cx).as_deref(), posting.read(cx).hashtags());
+            self.site.caption = Some(cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder("Caption and hashtags")
+                    .default_value(filled)
+            }));
+        }
+        if self.site.line.is_none() {
+            self.site.line = Some(cx.new(|cx| PostLine::new(line::IN_PANEL, cx)));
+        }
+        // A post changes what the main button offers.
+        let busy = posting.read(cx).busy();
+        let can_post = self.open.as_ref().is_some_and(|open| open.source.is_some());
+
+        let tiles = sites::ALL
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(place, listed)| {
+                let is_chosen = chosen.is_some_and(|chosen| chosen.name == listed.name);
+                div()
+                    .id(site_id(listed.name))
+                    .role(gpui_kit::Role::RadioButton)
+                    .aria_label(listed.label)
+                    .aria_selected(is_chosen)
+                    .test_support()
+                    .child(
+                        Button::new(("share-site-button", place))
+                            .small()
+                            .label(listed.label)
+                            .selected(is_chosen)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_site(listed, cx)),
+                            ),
+                    )
+            });
+        let caption = chosen.and(self.site.caption.as_ref()).map(|caption| {
+            v_flex()
+                .gap_1()
+                .child(
+                    Label::new("Caption and hashtags")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .child(Input::new(caption).id(CAPTION).small())
+        });
+        let note = chosen.map(|listed| {
+            Label::new(format!(
+                "The video is put in {}'s own page. You press Post there.",
+                listed.label
+            ))
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+        });
+        let label = match chosen {
+            Some(listed) => format!("Post to {}", listed.label),
+            None => CHOOSE_WHERE.to_string(),
+        };
+        v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_md()
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(h_flex().gap_1().flex_wrap().children(tiles))
+            .children(caption)
+            .child(
+                Button::new(POST)
+                    .primary()
+                    .label(label)
+                    .disabled(chosen.is_none() || busy || !can_post)
+                    .on_click(cx.listener(|this, _, _, cx| this.post(cx))),
+            )
+            .children(note)
+            .into_any_element()
+    }
+
+    /// The line that follows a post, across the bottom of the panel.
+    pub(super) fn post_line(&self, cx: &mut Context<Self>) -> Option<Entity<PostLine>> {
+        let line = self.site.line.clone()?;
+        posting(cx).read(cx).line(cx).is_some().then_some(line)
+    }
+}
+
+/// Whether `video` is already what every site plays.
+fn plays_everywhere(video: &std::path::Path) -> bool {
+    let Ok(media) = recorder_media::open(video) else {
+        return false;
+    };
+    let facts = media.facts();
+    let picture = facts
+        .picture
+        .as_ref()
+        .is_some_and(|picture| picture.codec == Codec::H264 && !picture.hdr);
+    let sound = facts
+        .sound_tracks
+        .first()
+        .is_none_or(|sound| sound.codec == Codec::Aac);
+    picture && sound
+}
