@@ -273,8 +273,10 @@ fn a_gif_of_many_colours_stays_close_to_them() {
     // it was: 256 colours and a dither, not eight colours.
     let off: u64 = picture
         .bgra
-        .chunks_exact(4)
-        .zip(ramp.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(ramp.as_chunks::<4>().0)
         .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
         .sum();
     let mean = off as f64 / (320. * 240. * 3.);

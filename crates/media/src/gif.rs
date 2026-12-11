@@ -126,7 +126,7 @@ impl GifEncoder {
         for (y, row) in bgra.chunks_exact(width * 4).enumerate() {
             let pattern = PATTERN[y % 4];
             let line = &mut indices[y * stride..y * stride + width];
-            for (x, (pixel, index)) in row.chunks_exact(4).zip(line).enumerate() {
+            for (x, (pixel, index)) in row.as_chunks::<4>().0.iter().zip(line).enumerate() {
                 // From -DITHER to +DITHER over the pattern's sixteen steps.
                 let nudge = (pattern[x % 4] * 2 - 15) * DITHER / 15;
                 let five = |value: u8| ((i32::from(value) + nudge).clamp(0, 255) >> 3) as usize;
@@ -180,7 +180,7 @@ struct Bin {
 fn palette(pictures: &[&[u8]]) -> Vec<[u8; 3]> {
     let mut bins = vec![Bin::default(); BINS];
     for picture in pictures {
-        for pixel in picture.chunks_exact(4) {
+        for pixel in picture.as_chunks::<4>().0 {
             let (red, green, blue) = (pixel[2], pixel[1], pixel[0]);
             let place =
                 usize::from(red >> 3) << 10 | usize::from(green >> 3) << 5 | usize::from(blue >> 3);

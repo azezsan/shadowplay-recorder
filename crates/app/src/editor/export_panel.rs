@@ -553,32 +553,34 @@ impl EditorView {
                     .child(Label::new(name).text_sm().text_color(muted)),
             )
         };
-        let choice =
-            |row: Row, number: usize, label: String, chosen: bool, off: bool, choice: Choice| {
-                // The button draws the choice; the element around it says it,
-                // because a button's selected look is not told to a screen
-                // reader.
-                div()
-                    .id((row.0, number))
-                    .role(gpui_kit::Role::RadioButton)
-                    .aria_label(label.clone())
-                    .aria_selected(chosen)
-                    .test_support()
-                    .child(
-                        Button::new((row.1, number))
-                            .label(label)
-                            .selected(chosen)
-                            .disabled(off)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.choose_option(choice, cx)),
-                            ),
-                    )
-            };
+        let choice = |ids: (ElementId, ElementId),
+                      label: String,
+                      chosen: bool,
+                      off: bool,
+                      choice: Choice| {
+            // The button draws the choice; the element around it says it,
+            // because a button's selected look is not told to a screen
+            // reader.
+            div()
+                .id(ids.0)
+                .role(gpui_kit::Role::RadioButton)
+                .aria_label(label.clone())
+                .aria_selected(chosen)
+                .test_support()
+                .child(
+                    Button::new(ids.1)
+                        .label(label)
+                        .selected(chosen)
+                        .disabled(off)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.choose_option(choice, cx)),
+                        ),
+                )
+        };
 
         let formats = Format::ALL.map(|format| {
             choice(
-                FORMATS,
-                format_number(format),
+                (format_id(format), (FORMATS.1, format_number(format)).into()),
                 format.label().to_string(),
                 options.format == format,
                 false,
@@ -591,8 +593,7 @@ impl EditorView {
             .map(|height| {
                 let label = height.map_or("Source".to_string(), |height| format!("{height}p"));
                 choice(
-                    HEIGHTS,
-                    height.unwrap_or(0) as usize,
+                    (height_id(height), height_button_id(height)),
                     label,
                     options.height == height,
                     gif,
@@ -604,8 +605,7 @@ impl EditorView {
             .map(|rate| {
                 let label = rate.map_or("Source".to_string(), |rate| format!("{rate} fps"));
                 choice(
-                    RATES,
-                    rate.unwrap_or(0) as usize,
+                    (rate_id(rate), rate_button_id(rate)),
                     label,
                     options.frame_rate == rate,
                     gif,
@@ -624,8 +624,7 @@ impl EditorView {
         );
         let sizes = sizes.map(|(place, label, size)| {
             choice(
-                SIZE_CHOICES,
-                place.map_or(0, |place| place + 1),
+                (size_id(place), size_button_id(place)),
                 label,
                 options.size == size,
                 gif,
