@@ -132,6 +132,20 @@ impl Shown {
         [self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]]
     }
 
+    /// Whether a line of `colour` runs through a place: a line is two
+    /// pixels thick here, so the pixels around the place are looked at
+    /// too.
+    fn line_at(&self, (x, y): (f32, f32), colour: [u8; 3]) -> bool {
+        let (x, y) = ((self.width as f32 * x) as i32, (self.height as f32 * y) as i32);
+        (-1..=1).any(|dx| {
+            (-1..=1).any(|dy| {
+                let (x, y) = ((x + dx).clamp(0, self.width as i32 - 1), (y + dy).clamp(0, self.height as i32 - 1));
+                let at = ((y as u32 * self.width + x as u32) * 4) as usize;
+                near([self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]], colour)
+            })
+        })
+    }
+
     /// How much there is to see in a stretch: the mean step in brightness
     /// from each pixel to the next along its row, in levels of 255.
     fn detail(&self, ((left, top), (right, bottom)): ((f32, f32), (f32, f32))) -> f64 {
@@ -438,4 +452,116 @@ fn colours_change_the_whole_picture_and_reset_takes_them_back(cx: &mut TestAppCo
     until_drawn(cx);
     assert!(near(shown_picture(cx).at((0.1, 0.9)), BLUE));
     assert!(is_disabled(SAVE, cx));
+}
+
+// ---- Drawing: a pen, and shapes ----
+
+/// The red the pen and the shapes start in.
+const MARK: [u8; 3] = [255, 59, 48];
+
+#[gpui_kit::test]
+fn a_drag_with_the_pen_draws_a_line(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+
+    click(DRAW, cx);
+    assert_eq!(shown(HINT, cx), "Drag over the picture to draw");
+    drag_over_the_picture((0.55, 0.75), (0.95, 0.75), cx);
+    until_drawn(cx);
+
+    let shown = shown_picture(cx);
+    assert!(shown.line_at((0.75, 0.75), MARK));
+    // Off the line the picture is as it was.
+    assert!(near(shown.at((0.75, 0.85)), WHITE));
+    assert!(!is_disabled(SAVE, cx));
+
+    // Another colour for the next line.
+    click(colour_id(7), cx);
+    drag_over_the_picture((0.55, 0.9), (0.95, 0.9), cx);
+    until_drawn(cx);
+    assert!(shown_picture(cx).line_at((0.75, 0.9), [10, 132, 255]));
+}
+
+#[gpui_kit::test]
+fn shapes_are_drawn_from_one_corner_of_a_drag_to_the_other(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(SHAPES, cx);
+
+    // A rectangle around the bottom right quarter's middle.
+    click(mark_shape_id(ShapeMark::Rectangle), cx);
+    drag_over_the_picture((0.6, 0.6), (0.9, 0.9), cx);
+    until_drawn(cx);
+    let shown = shown_picture(cx);
+    assert!(shown.line_at((0.75, 0.6), MARK), "its top edge");
+    assert!(shown.line_at((0.6, 0.75), MARK), "its left edge");
+    assert!(near(shown.at((0.75, 0.75)), WHITE), "inside it");
+
+    // A circle in the top right quarter.
+    click(mark_shape_id(ShapeMark::Circle), cx);
+    drag_over_the_picture((0.6, 0.1), (0.9, 0.4), cx);
+    until_drawn(cx);
+    let shown = shown_picture(cx);
+    assert!(shown.line_at((0.75, 0.1), MARK), "its top");
+    assert!(near(shown.at((0.61, 0.11)), GREEN), "not its corner");
+
+    // An arrow across the bottom left quarter.
+    click(mark_shape_id(ShapeMark::Arrow), cx);
+    drag_over_the_picture((0.1, 0.9), (0.4, 0.6), cx);
+    until_drawn(cx);
+    let shown = shown_picture(cx);
+    assert!(shown.line_at((0.25, 0.75), MARK), "its middle");
+    assert!(near(shown.at((0.25, 0.65)), BLUE), "beside it");
+
+    // Each is one undo step.
+    click(UNDO, cx);
+    until_drawn(cx);
+    assert!(!shown_picture(cx).line_at((0.25, 0.75), MARK));
+    assert!(shown_picture(cx).line_at((0.75, 0.6), MARK));
+}
+
+#[gpui_kit::test]
+fn a_click_draws_no_shape_and_escape_lets_go_of_the_tool(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(SHAPES, cx);
+
+    drag_over_the_picture((0.5, 0.5), (0.501, 0.501), cx);
+    assert!(is_disabled(SAVE, cx));
+
+    press("escape", cx);
+    assert!(!is_shown(PANEL, cx));
+    // A drag with no tool does nothing.
+    drag_over_the_picture((0.1, 0.1), (0.9, 0.9), cx);
+    assert!(is_disabled(SAVE, cx));
+    // Escape never leaves.
+    press("escape", cx);
+    assert!(is_shown(EDITOR, cx));
+}
+
+#[gpui_kit::test]
+fn marks_are_drawn_on_the_picture_where_it_is_cropped(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    // Only the bottom right quarter is kept.
+    click(CROP, cx);
+    drag_over_the_picture((0.5, 0.5), (1.0, 1.0), cx);
+    click(CROP, cx);
+    until_shown_at(160, 120, cx);
+
+    click(DRAW, cx);
+    drag_over_the_picture((0.1, 0.5), (0.9, 0.5), cx);
+    until_drawn(cx);
+    assert!(shown_picture(cx).line_at((0.5, 0.5), MARK));
+
+    // On the whole picture it is in the bottom right quarter.
+    click(CROP, cx);
+    until_shown_at(320, 240, cx);
+    let shown = shown_picture(cx);
+    assert!(shown.line_at((0.75, 0.75), MARK));
+    assert!(near(shown.at((0.25, 0.75)), BLUE));
 }
