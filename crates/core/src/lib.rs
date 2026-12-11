@@ -11,6 +11,7 @@
 
 pub mod activity;
 pub mod built_in;
+pub mod cloud;
 pub mod detector;
 pub mod encoders;
 pub mod engine;

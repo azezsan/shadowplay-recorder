@@ -181,3 +181,30 @@ pub fn unregister_hotkey(_id: i32) {}
 pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
+
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    Vec::new()
+}
+
+pub fn cloud_presence(_file: &Path) -> crate::cloud::Presence {
+    crate::cloud::Presence::Here
+}
+
+pub fn free_up_cloud_file(_file: &Path) -> io::Result<()> {
+    Err(no_cloud_files())
+}
+
+pub fn keep_cloud_file_here(_file: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn no_cloud_files() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "freeing a cloud file's local copy is only available on Windows",
+    )
+}

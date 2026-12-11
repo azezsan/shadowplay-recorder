@@ -363,6 +363,7 @@ mod tests {
             made_by_the_app: false,
             kept: false,
             match_id: None,
+            presence: crate::cloud::Presence::Here,
             path,
         }
     }

@@ -8,7 +8,8 @@
 //! windows that are open, the time of day where the PC is, the keys that
 //! are down with the hotkeys Windows reports, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
-//! a window.
+//! a window, and what it knows about cloud folders: OneDrive's accounts,
+//! the built-in disks' names, and whether a file's content is on the PC.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -315,4 +316,35 @@ impl crate::hotkeys::Keyboard for Keys {
     fn pressed(&mut self) -> Vec<i32> {
         imp::pressed_hotkeys()
     }
+}
+
+// Cloud folders (#47). See `docs/apis/cloud-folders.md`.
+
+/// The folders of the accounts OneDrive is signed into, as its registry
+/// key lists them. Empty off Windows.
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    imp::onedrive_account_folders()
+}
+
+/// The built-in disks with the names they were given. Empty off Windows.
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    imp::fixed_drives()
+}
+
+/// Where the content of a file in a cloud folder is, from its attributes.
+/// The file is not opened. Off Windows every file is here.
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    imp::cloud_presence(file)
+}
+
+/// Asks the cloud provider to free `file`'s local copy once it is
+/// uploaded, as Explorer's "Free up space" does.
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    imp::free_up_cloud_file(file)
+}
+
+/// Takes back [`free_up_cloud_file`], so that a file about to be
+/// downloaded is not freed again at once.
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    imp::keep_cloud_file_here(file)
 }
