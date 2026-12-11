@@ -118,7 +118,12 @@ fn evenly_apart(pictures: &[Picture], from: Duration, apart: Duration) {
 
 /// How many times a second the left channel swings upwards through zero.
 fn pitch(samples: &[f32]) -> f64 {
-    let left: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect();
+    let left: Vec<f32> = samples
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|frame| frame[0])
+        .collect();
     let crossings = left
         .windows(2)
         .filter(|pair| pair[0] <= 0.0 && pair[1] > 0.0)

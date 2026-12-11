@@ -283,8 +283,19 @@ mod tests {
         let result = stretched(&original, stereo, 2.0);
 
         assert_eq!(result.len(), original.len() / 2);
-        assert!(result.as_chunks::<2>().0.iter().all(|frame| frame[1] == 0.0));
-        let left: Vec<f32> = result.as_chunks::<2>().0.iter().map(|frame| frame[0]).collect();
+        assert!(
+            result
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|frame| frame[1] == 0.0)
+        );
+        let left: Vec<f32> = result
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|frame| frame[0])
+            .collect();
         assert!((pitch(&left[2000..20_000]) - 440.0).abs() < 6.0);
     }
 
