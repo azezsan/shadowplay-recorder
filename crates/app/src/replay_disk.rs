@@ -160,7 +160,9 @@ mod tests {
             };
             writer.push(&packet, now).unwrap();
         }
-        writer.seal(1_800_000_000_000 + u64::from(seconds) * 1000).unwrap();
+        writer
+            .seal(1_800_000_000_000 + u64::from(seconds) * 1000)
+            .unwrap();
         (ring, packets.len())
     }
 
@@ -177,7 +179,11 @@ mod tests {
         let picture = facts.picture.as_ref().expect("a picture");
         assert_eq!((picture.width, picture.height), (320, 240));
         assert_eq!(facts.sound_tracks.len(), 2);
-        assert!((facts.length.as_secs_f64() - 3.).abs() < 0.2, "{:?}", facts.length);
+        assert!(
+            (facts.length.as_secs_f64() - 3.).abs() < 0.2,
+            "{:?}",
+            facts.length
+        );
         // It decodes.
         assert!(media.still(std::time::Duration::from_secs(1), 320).is_ok());
     }
@@ -204,7 +210,8 @@ mod tests {
             })
             .expect("a block");
         assert!(4096 + (blocks + 1) * 8 * 1024 <= length);
-        file.seek(SeekFrom::Start(4096 + blocks * 8 * 1024 + 64)).unwrap();
+        file.seek(SeekFrom::Start(4096 + blocks * 8 * 1024 + 64))
+            .unwrap();
         file.write_all(&[0xAB; 32]).unwrap();
         drop(file);
         let clip = folder.path().join("clip.mp4");

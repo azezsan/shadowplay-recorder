@@ -13,6 +13,7 @@
 //! at its next start.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use recorder_core::platform;
@@ -35,7 +36,7 @@ pub struct RingKeeper {
     feed: Option<Feed>,
     file: PathBuf,
     /// The files stay when this is dropped.
-    left: bool,
+    left: AtomicBool,
 }
 
 impl RingKeeper {
@@ -64,7 +65,7 @@ impl RingKeeper {
             Ok(feed) => Ok(Self {
                 feed: Some(feed),
                 file: ask.file.clone(),
-                left: false,
+                left: AtomicBool::new(false),
             }),
             Err(why) => {
                 remove(&ask.file);
@@ -74,7 +75,9 @@ impl RingKeeper {
     }
 
     fn feed(&self) -> &Feed {
-        self.feed.as_ref().expect("the feed lives as long as the keeper")
+        self.feed
+            .as_ref()
+            .expect("the feed lives as long as the keeper")
     }
 
     /// Hands a packet over. Never waits for the disk.
@@ -98,8 +101,8 @@ impl RingKeeper {
     }
 
     /// Leaves the ring and its key on disk when this is dropped.
-    pub fn leave(&mut self) {
-        self.left = true;
+    pub fn leave(&self) {
+        self.left.store(true, Ordering::Relaxed);
     }
 }
 
@@ -107,7 +110,7 @@ impl Drop for RingKeeper {
     fn drop(&mut self) {
         // The writer's thread ends first, so the file is closed.
         self.feed = None;
-        if !self.left {
+        if !self.left.load(Ordering::Relaxed) {
             remove(&self.file);
         }
     }
@@ -151,7 +154,10 @@ mod tests {
         }
         keeper.seal().unwrap();
 
-        assert_eq!(std::fs::metadata(&ask.file).unwrap().len(), 4096 + 8 * 1024 * 1024);
+        assert_eq!(
+            std::fs::metadata(&ask.file).unwrap().len(),
+            4096 + 8 * 1024 * 1024
+        );
         let key = Key::of(&ask.file, &guard).unwrap();
         let (_, read) = Ring::open(&ask.file, &key).unwrap().last(300).unwrap();
         assert_eq!(read.collect::<Vec<_>>(), written);
@@ -165,8 +171,7 @@ mod tests {
     fn a_ring_that_is_left_stays_with_its_key() {
         let folder = tempfile::tempdir().unwrap();
         let ask = ask(folder.path());
-        let mut keeper =
-            RingKeeper::start(&ask, 300, &streams(), &FakeGuard::default()).unwrap();
+        let keeper = RingKeeper::start(&ask, 300, &streams(), &FakeGuard::default()).unwrap();
 
         keeper.leave();
         drop(keeper);
@@ -195,7 +200,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let ask = ask(folder.path());
         let guard = FakeGuard::default();
-        let mut keeper = RingKeeper::start(&ask, 300, &streams(), &guard).unwrap();
+        let keeper = RingKeeper::start(&ask, 300, &streams(), &guard).unwrap();
         keeper.leave();
         drop(keeper);
 

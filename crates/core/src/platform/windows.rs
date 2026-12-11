@@ -1575,7 +1575,11 @@ pub fn is_ssd(root: &Path) -> Option<bool> {
 
     const FILE_SHARE_READ_WRITE: u32 = 3;
     // `C:\` is asked as the volume `\\.\C:`.
-    let letter = root.to_str()?.chars().next().filter(char::is_ascii_alphabetic)?;
+    let letter = root
+        .to_str()?
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)?;
     let volume = std::fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ_WRITE)

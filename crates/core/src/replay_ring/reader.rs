@@ -244,9 +244,7 @@ impl Packets {
         if !self.started {
             let in_time = self.from.is_none_or(|from| packet.dts >= from);
             let begins = match &self.video {
-                Some(video) => {
-                    packet.key && video.get(usize::from(packet.stream)) == Some(&true)
-                }
+                Some(video) => packet.key && video.get(usize::from(packet.stream)) == Some(&true),
                 None => true,
             };
             if !(in_time && begins) {
@@ -262,7 +260,9 @@ impl Packets {
         let Some(block) = self.blocks.next() else {
             return false;
         };
-        let follows = self.last_number.is_some_and(|last| last + 1 == block.number);
+        let follows = self
+            .last_number
+            .is_some_and(|last| last + 1 == block.number);
         let Some(opened) = self.ring.opened(block) else {
             self.gap();
             return true;
@@ -273,15 +273,15 @@ impl Packets {
         self.last_number = Some(block.number);
 
         let rest = &opened.rest;
-        match self.partial.take() {
-            Some(mut partial) => {
-                partial.packet.data.extend_from_slice(&rest[..opened.carried]);
-                match partial.packet.data.len() >= partial.length {
-                    true => self.take(partial.packet),
-                    false => self.partial = Some(partial),
-                }
+        if let Some(mut partial) = self.partial.take() {
+            partial
+                .packet
+                .data
+                .extend_from_slice(&rest[..opened.carried]);
+            match partial.packet.data.len() >= partial.length {
+                true => self.take(partial.packet),
+                false => self.partial = Some(partial),
             }
-            None => {}
         }
         let mut at = opened.carried;
         while let Some(header) = rest.get(at..at + PACKET_HEADER) {
@@ -540,7 +540,11 @@ mod tests {
         assert!(!read.is_empty());
         assert_eq!(read, written[..read.len()]);
         // Only the cut-off block's packets are missing.
-        assert!(written.len() - read.len() <= 8, "{} lost", written.len() - read.len());
+        assert!(
+            written.len() - read.len() <= 8,
+            "{} lost",
+            written.len() - read.len()
+        );
     }
 
     #[test]
@@ -594,11 +598,17 @@ mod tests {
         ring.push(&packets(0, 3, 300));
         ring.seal();
         // The second block's bytes copied over the third's.
-        let mut file = OpenOptions::new().read(true).write(true).open(&ring.path).unwrap();
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&ring.path)
+            .unwrap();
         let mut block = vec![0u8; BLOCK as usize];
-        file.seek(SeekFrom::Start(HEADER + u64::from(BLOCK))).unwrap();
+        file.seek(SeekFrom::Start(HEADER + u64::from(BLOCK)))
+            .unwrap();
         file.read_exact(&mut block).unwrap();
-        file.seek(SeekFrom::Start(HEADER + 2 * u64::from(BLOCK))).unwrap();
+        file.seek(SeekFrom::Start(HEADER + 2 * u64::from(BLOCK)))
+            .unwrap();
         file.write_all(&block).unwrap();
         drop(file);
 

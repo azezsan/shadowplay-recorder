@@ -633,7 +633,10 @@ mod tests {
             "{line}"
         );
         assert_eq!(decode::<Command>(&line), Some(keep));
-        assert_eq!(encode(&Command::SealReplay), "{\"command\":\"seal_replay\"}\n");
+        assert_eq!(
+            encode(&Command::SealReplay),
+            "{\"command\":\"seal_replay\"}\n"
+        );
         assert_eq!(
             decode::<Event>("{\"event\":\"replay_ring_failed\",\"reason\":\"the disk is full\"}"),
             Some(Event::ReplayRingFailed {

@@ -158,7 +158,8 @@ fn write_into(
 fn add_track(output: &mut format::context::Output, track: &Track) -> Result<(), Error> {
     let id = codec_id(&track.codec)
         .ok_or_else(|| refused(&format!("the codec {} is not known", track.codec)))?;
-    let size = c_int::try_from(track.extradata.len()).map_err(|_| refused("a header is too large"))?;
+    let size =
+        c_int::try_from(track.extradata.len()).map_err(|_| refused("a header is too large"))?;
     let mut stream = output
         .add_stream(encoder::find(codec::Id::None))
         .map_err(written)?;
@@ -377,12 +378,20 @@ mod tests {
         assert_eq!(picture.codec, Codec::H264);
         assert_eq!((picture.width, picture.height), (was.width, was.height));
         assert_eq!(facts.sound_tracks.len(), 2);
-        assert!((facts.length.as_secs_f64() - 3.).abs() < 0.2, "{:?}", facts.length);
+        assert!(
+            (facts.length.as_secs_f64() - 3.).abs() < 0.2,
+            "{:?}",
+            facts.length
+        );
         // Nothing was encoded again: the packets are the ones put in.
         let (_, again) = read(&clip).unwrap();
         assert_eq!(again.len(), packets.len());
         let data = |packets: &[Packet]| -> Vec<Vec<u8>> {
-            packets.iter().filter(|p| p.track == 0).map(|p| p.data.clone()).collect()
+            packets
+                .iter()
+                .filter(|p| p.track == 0)
+                .map(|p| p.data.clone())
+                .collect()
         };
         assert_eq!(data(&again), data(&packets));
         std::fs::remove_file(clip).unwrap();

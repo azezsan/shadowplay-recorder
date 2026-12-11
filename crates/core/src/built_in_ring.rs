@@ -137,7 +137,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
 
     /// Instant replay cannot be kept on disk in this run of the app.
     fn ring_trouble(&mut self, why: String) {
-        log::warn!("instant replay is kept in memory: {}", why.trim_end_matches('.'));
+        log::warn!(
+            "instant replay is kept in memory: {}",
+            why.trim_end_matches('.')
+        );
         self.on_disk.failed = Some(why);
     }
 
@@ -229,9 +232,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     pub(super) fn save_from_ring(&mut self, file: &Path, quick: bool) -> Result<(), String> {
         let lengths = self.replay_wanted.ok_or("Instant replay is off.")?;
         let seconds = match quick {
-            true => lengths
-                .quick_seconds
-                .ok_or("The quick clip is not kept.")?,
+            true => lengths.quick_seconds.ok_or("The quick clip is not kept.")?,
             false => lengths.seconds,
         };
         self.link
@@ -278,7 +279,11 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         }
         let in_use = |ring: &PathBuf| {
             self.on_disk.ring.as_ref() == Some(ring)
-                || self.on_disk.recovering.as_ref().is_some_and(|r| &r.ring == ring)
+                || self
+                    .on_disk
+                    .recovering
+                    .as_ref()
+                    .is_some_and(|r| &r.ring == ring)
         };
         rings
             .into_iter()

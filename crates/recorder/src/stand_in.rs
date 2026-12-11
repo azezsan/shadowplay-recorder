@@ -128,7 +128,7 @@ impl Engine for StandIn {
     }
 
     fn drop_replay(&mut self) {
-        if let Some(mut ring) = self.ring.take()
+        if let Some(ring) = self.ring.take()
             && self.leaves_ring
         {
             ring.leave();

@@ -5014,7 +5014,8 @@ mod tests {
             seconds,
         };
         let streams = replay_ring::testing::streams();
-        let mut writer = replay_ring::Writer::create(file, &key, plan, &streams, 1_000_600).unwrap();
+        let mut writer =
+            replay_ring::Writer::create(file, &key, plan, &streams, 1_000_600).unwrap();
         for packet in replay_ring::testing::packets(0, 20, 100) {
             let now = 1_000_600_000 + (packet.dts / 1000) as u64;
             writer.push(&packet, now).unwrap();
@@ -5105,7 +5106,10 @@ mod tests {
         assert_eq!(ring.file.extension().unwrap(), "ring");
         // The shorter save is read from the same ring.
         assert_eq!(keep.quick, None);
-        assert!(matches!(f.recorder.replay_state(), ReplayState::Keeping { .. }));
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
         assert!(!f.in_memory_notice());
     }
 
@@ -5136,7 +5140,10 @@ mod tests {
 
         let asked = f.replay_commands();
         assert!(matches!(asked.as_slice(), [Some(keep)] if keep.ring.is_none()));
-        assert!(matches!(f.recorder.replay_state(), ReplayState::Keeping { .. }));
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
         assert!(f.in_memory_notice());
     }
 
@@ -5153,7 +5160,10 @@ mod tests {
             panic!("asked {asked:?}");
         };
         assert!(first.ring.is_some() && second.ring.is_none());
-        assert!(matches!(f.recorder.replay_state(), ReplayState::Keeping { .. }));
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
         assert!(f.in_memory_notice());
         assert_eq!(rings_in(&[f.rings()]), [] as [PathBuf; 0]);
 
@@ -5161,7 +5171,15 @@ mod tests {
         f.recorder.keep_replay(None, f.now);
         f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
         f.run_replay(2);
-        assert!(f.replay_commands().last().unwrap().as_ref().unwrap().ring.is_none());
+        assert!(
+            f.replay_commands()
+                .last()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ring
+                .is_none()
+        );
     }
 
     #[test]
@@ -5183,7 +5201,10 @@ mod tests {
 
         let asked = f.replay_commands();
         assert!(asked.last().unwrap().as_ref().unwrap().ring.is_none());
-        assert!(matches!(f.recorder.replay_state(), ReplayState::Keeping { .. }));
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
         assert!(f.in_memory_notice());
     }
 
@@ -5199,7 +5220,15 @@ mod tests {
         f.keep_in(KeptIn::Disk);
         f.run_replay(3);
 
-        assert!(f.replay_commands().last().unwrap().as_ref().unwrap().ring.is_some());
+        assert!(
+            f.replay_commands()
+                .last()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .ring
+                .is_some()
+        );
         assert!(!f.in_memory_notice());
     }
 
@@ -5333,7 +5362,12 @@ mod tests {
 
         f.keep();
 
-        assert!(f.replay_commands().iter().flatten().all(|keep| keep.ring.is_none()));
+        assert!(
+            f.replay_commands()
+                .iter()
+                .flatten()
+                .all(|keep| keep.ring.is_none())
+        );
         assert!(!f.in_memory_notice());
         assert_eq!(f.recorder.leftover_replays(), []);
     }

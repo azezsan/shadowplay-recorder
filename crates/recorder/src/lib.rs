@@ -458,7 +458,10 @@ impl Replay {
         said.retain(|event| !matches!(event, Event::ReplayEnded { .. }));
         said.push(match engine.keep_replay(&keep) {
             // On disk (#82): a ring that could not be made is no start.
-            Ok(()) if keep.ring.is_some() && let Some(reason) = engine.ring_failed() => {
+            Ok(())
+                if keep.ring.is_some()
+                    && let Some(reason) = engine.ring_failed() =>
+            {
                 engine.drop_replay();
                 Event::ReplayRingFailed { reason }
             }
@@ -474,7 +477,9 @@ impl Replay {
     // Instant replay on disk (#82).
     /// Whether instant replay is kept in a ring file.
     fn in_a_ring(&self) -> bool {
-        self.keeping.as_ref().is_some_and(|keep| keep.ring.is_some())
+        self.keeping
+            .as_ref()
+            .is_some_and(|keep| keep.ring.is_some())
     }
 
     /// Seals the ring for a save the app reads out of it. A ring that
@@ -827,7 +832,10 @@ mod tests {
 
     /// Instant replay asked for in a ring file (#82).
     fn keep_in_a_ring(seconds: u32) -> Command {
-        let Command::Replay { keep: Some(mut keep) } = keep(seconds, None) else {
+        let Command::Replay {
+            keep: Some(mut keep),
+        } = keep(seconds, None)
+        else {
             unreachable!()
         };
         keep.ring = Some(protocol::RingAsk {
@@ -1822,7 +1830,12 @@ mod tests {
         assert_eq!(events[1..3], [Event::ReplayStarted, Event::ReplaySealed]);
         assert_eq!(
             *asked.borrow(),
-            ["keep 300 s in a ring of 2011 MB", "seal", "leave the ring", "drop"]
+            [
+                "keep 300 s in a ring of 2011 MB",
+                "seal",
+                "leave the ring",
+                "drop"
+            ]
         );
     }
 
@@ -1844,10 +1857,7 @@ mod tests {
             ]
         );
         // Nothing is kept, so nothing is left behind.
-        assert_eq!(
-            *asked.borrow(),
-            ["keep 300 s in a ring of 2011 MB", "drop"]
-        );
+        assert_eq!(*asked.borrow(), ["keep 300 s in a ring of 2011 MB", "drop"]);
     }
 
     #[test]
@@ -1855,10 +1865,13 @@ mod tests {
         let mut engine = FakeEngine::default();
         let mut replay = Replay::default();
         assert_eq!(
-            replay.keep(&mut engine, match keep_in_a_ring(300) {
-                Command::Replay { keep: Some(keep) } => keep,
-                _ => unreachable!(),
-            }),
+            replay.keep(
+                &mut engine,
+                match keep_in_a_ring(300) {
+                    Command::Replay { keep: Some(keep) } => keep,
+                    _ => unreachable!(),
+                }
+            ),
             [Event::ReplayStarted]
         );
         assert_eq!(replay.look(&mut engine), []);
@@ -1923,6 +1936,10 @@ mod tests {
         let events = served(engine, &[keep(300, None), Command::Progress]);
 
         assert_eq!(events[1], Event::ReplayStarted);
-        assert!(!events.iter().any(|e| matches!(e, Event::ReplayRingFailed { .. })));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::ReplayRingFailed { .. }))
+        );
     }
 }

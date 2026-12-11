@@ -55,7 +55,10 @@ impl Shared {
     }
 
     fn failure(&self) -> Option<String> {
-        self.failed.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.failed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -269,7 +272,10 @@ mod tests {
         go.send(()).unwrap();
 
         let failed = feed.seal(SOON).unwrap_err();
-        assert_eq!(failed, "the ring file could not be written: the disk is gone");
+        assert_eq!(
+            failed,
+            "the ring file could not be written: the disk is gone"
+        );
         assert_eq!(feed.failure(), Some(failed));
     }
 }

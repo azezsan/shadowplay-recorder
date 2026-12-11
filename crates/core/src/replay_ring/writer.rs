@@ -48,7 +48,8 @@ impl Plan {
     /// sealed as it is, in milliseconds. Never so short that blocks sealed
     /// by the clock alone would wrap the ring before its seconds are over.
     pub fn seal_after_ms(&self) -> u64 {
-        let a_slot = u64::from(self.seconds) * 1000 / u64::from(self.slots.saturating_sub(2).max(1));
+        let a_slot =
+            u64::from(self.seconds) * 1000 / u64::from(self.slots.saturating_sub(2).max(1));
         a_slot.max(SEAL_AFTER_AT_LEAST_MS)
     }
 }

@@ -351,7 +351,10 @@ mod tests {
     #[test]
     fn instant_replay_is_kept_on_disk_until_changed() {
         assert_eq!(KeptIn::default(), KeptIn::Disk);
-        assert_eq!(serde_json::to_string(&KeptIn::Memory).unwrap(), "\"memory\"");
+        assert_eq!(
+            serde_json::to_string(&KeptIn::Memory).unwrap(),
+            "\"memory\""
+        );
     }
 
     #[test]
@@ -444,7 +447,11 @@ mod tests {
     fn rings_go_to_the_local_data_folder_or_a_hidden_folder_of_the_account_s() {
         let drives = ["C:/".into(), "D:/".into(), "E:/".into()];
 
-        let folders = ring_folders(Path::new("c:/Users/ann/AppData/Local/recorder-app"), &drives, "ann");
+        let folders = ring_folders(
+            Path::new("c:/Users/ann/AppData/Local/recorder-app"),
+            &drives,
+            "ann",
+        );
 
         assert_eq!(
             folders,
@@ -496,7 +503,7 @@ mod tests {
         fs::write(folder.path().join("notes.txt"), b"other").unwrap();
         let folders = [folder.path().to_path_buf(), folder.path().join("missing")];
 
-        assert_eq!(rings_in(&folders), [ring.clone()]);
+        assert_eq!(rings_in(&folders), std::slice::from_ref(&ring));
         // The next ring gets another name.
         assert_ne!(new_ring(folder.path(), 1_800_000_000), ring);
 
