@@ -24,7 +24,9 @@ use gpui_kit::{App, Global};
 use recorder_core::share::{self, Checked, CopySize, Plan, SoundPlan, Source, Work};
 use recorder_media::Picture;
 use recorder_media::copy::{self, CopySound, Outcome, Part, Recipe};
-use recorder_render::Size;
+use recorder_core::edit::Edit;
+use recorder_core::edit::vertical::Vertical;
+use recorder_render::{EditCanvas, ShownEdit, Size};
 
 /// What putting a file on the clipboard does. The default is the
 /// system's clipboard; a test build has none unless the test gives one.
@@ -99,6 +101,17 @@ pub struct Order {
 /// Makes the copy `order` asks for, or finds the one made before.
 /// `progress` is given how far along it is, in percent.
 pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<Made, String> {
+    make_with(order, None, progress, cancel)
+}
+
+/// As [`make`], and with `vertical` (#67) every picture of a re-encode
+/// drawn by the editor's renderer into a 9:16 frame of the plan's size.
+pub fn make_with(
+    order: &Order,
+    vertical: Option<Vertical>,
+    progress: &AtomicU32,
+    cancel: &AtomicBool,
+) -> Result<Made, String> {
     let Order {
         video,
         source,
@@ -136,7 +149,13 @@ pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<
                 let mut report = |done: f32| {
                     progress.store((done * 100.) as u32, Ordering::Relaxed);
                 };
-                encode_drawn(video, part, &recipe, to, &mut report, cancel)
+                match vertical {
+                    // Vertical 9:16 (#67).
+                    Some(vertical) => {
+                        encode_upright(video, part, &recipe, vertical, to, &mut report, cancel)
+                    }
+                    None => encode_drawn(video, part, &recipe, to, &mut report, cancel),
+                }
             }
         }?;
         let encoder = match outcome {
@@ -183,6 +202,11 @@ pub struct Job {
 impl Job {
     /// Starts making the copy.
     pub fn start(order: Order) -> Self {
+        Self::start_with(order, None)
+    }
+
+    /// Starts making the copy, made vertical as `vertical` says (#67).
+    pub fn start_with(order: Order, vertical: Option<Vertical>) -> Self {
         let job = Self {
             cancel: Arc::default(),
             progress: Arc::default(),
@@ -191,7 +215,7 @@ impl Job {
         let (cancel, progress, result) =
             (job.cancel.clone(), job.progress.clone(), job.result.clone());
         let work = move || {
-            let made = make(&order, &progress, &cancel);
+            let made = make_with(&order, vertical, &progress, &cancel);
             *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
         };
         if let Err(e) = std::thread::Builder::new()
@@ -267,6 +291,64 @@ fn encode_drawn(
     };
     let outcome = copy::encode_through(video, part, recipe, to, &mut finish, progress, cancel)
         .map_err(|e| e.to_string())?;
+    match failed {
+        None => Ok(outcome),
+        Some(why) => {
+            let _ = fs::remove_file(to);
+            Err(format!("the renderer could not draw its pictures: {why}"))
+        }
+    }
+}
+
+/// Re-encodes a copy with every picture drawn by the renderer into a 9:16
+/// frame as the editor draws a vertical edit (#67): through an
+/// [`EditCanvas`], so the share panel and the editor cannot differ. The
+/// pictures are decoded at their own size, so that a crop has all their
+/// pixels to take from.
+fn encode_upright(
+    video: &Path,
+    part: Part,
+    recipe: &Recipe,
+    vertical: Vertical,
+    to: &Path,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Outcome, String> {
+    let renderer = crate::renderer::shared()
+        .ok_or("a 9:16 copy is drawn by the graphics card, and none could be used")?;
+    let length = recorder_media::open(video)
+        .map_err(|e| e.to_string())?
+        .facts()
+        .length;
+    let mut edit = Edit::of(video, length);
+    edit.set_vertical(Some(vertical));
+    let mut canvas = EditCanvas::new(&renderer, ShownEdit::new(edit));
+    let size = Size::new(recipe.width, recipe.height);
+    let mut failed = None;
+    let mut finish = |picture: Picture| match canvas.draw(&picture, size) {
+        Ok(drawn) => drawn,
+        Err(e) => {
+            failed.get_or_insert(e.to_string());
+            Picture {
+                width: size.width,
+                height: size.height,
+                bgra: [0, 0, 0, 255].repeat((size.width * size.height) as usize),
+                hdr: None,
+                ..picture
+            }
+        }
+    };
+    let outcome = copy::encode_through_at(
+        video,
+        part,
+        recipe,
+        u32::MAX,
+        to,
+        &mut finish,
+        progress,
+        cancel,
+    )
+    .map_err(|e| e.to_string())?;
     match failed {
         None => Ok(outcome),
         Some(why) => {

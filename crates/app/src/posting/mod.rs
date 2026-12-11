@@ -32,6 +32,8 @@ pub mod browser;
 pub mod line;
 // #58: the temporary link, an upload to Streamable as a guest.
 pub mod link;
+// Vertical 9:16 (#67).
+pub mod vertical;
 #[cfg(test)]
 mod tests;
 
@@ -322,7 +324,12 @@ impl Posting {
         link: Option<link::Upload>,
         cx: &mut Context<Self>,
     ) {
-        let to = copy::copy_file(&self.copies, &video, &plan, listed.name);
+        // Vertical 9:16 (#67): the site's form decides the copy, which is
+        // named for it.
+        let (vertical, plan, caption) =
+            self.made_vertical(listed, &source, plan, caption, link.is_some(), cx);
+        let to = copy::copy_file(&self.copies, &video, &plan, listed.name)
+            .map(|to| vertical.map_or_else(|| to.clone(), |v| copy::vertical_file(&to, v)));
         let mut post = Post {
             listed,
             stage: Stage::Preparing { percent: 0 },
@@ -340,13 +347,16 @@ impl Posting {
         match to {
             Some(to) => {
                 let limit = Some(limits(listed, cx).largest);
-                post.copy = Some(Job::start(CopyOrder {
-                    video,
-                    source,
-                    plan,
-                    limit,
-                    to,
-                }));
+                post.copy = Some(Job::start_with(
+                    CopyOrder {
+                        video,
+                        source,
+                        plan,
+                        limit,
+                        to,
+                    },
+                    vertical,
+                ));
             }
             // The video's own file is what is posted.
             None => drive(&mut post, cx),

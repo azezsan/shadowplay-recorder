@@ -49,6 +49,8 @@ pub(super) struct Choice {
     line: Option<Entity<PostLine>>,
     // #58: the temporary link of the open video.
     pub(super) link: super::link::Held,
+    // Vertical 9:16 (#67): the row's position slider.
+    pub(super) vertical: super::vertical::Held,
 }
 
 // #58: what the Temporary link tile reads of the choice.
@@ -101,7 +103,8 @@ impl ShareView {
             // The whole cut moves; its length stays.
             Drag::Middle { .. } => return cut,
         };
-        copy::held_to(cut, posting::limits(listed, cx).longest, moved)
+        // Vertical 9:16 (#67): a Short is shorter.
+        copy::held_to(cut, posting::vertical::post_limits(listed, cx).longest, moved)
     }
 
     /// A site's tile was pressed: it is chosen, or let go of.
@@ -116,7 +119,8 @@ impl ShareView {
             return;
         }
         self.site.chosen = Some(listed);
-        let longest = posting::limits(listed, cx).longest;
+        // Vertical 9:16 (#67): a Short is shorter.
+        let longest = posting::vertical::post_limits(listed, cx).longest;
         if let Some(open) = &mut self.open
             && let Some(source) = open.source
         {

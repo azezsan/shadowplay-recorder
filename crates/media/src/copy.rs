@@ -173,7 +173,7 @@ pub fn encode(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
-    encode_with(video, part, recipe, to, None, progress, cancel)
+    encode_with(video, part, recipe, recipe.width, to, None, progress, cancel)
 }
 
 /// As [`encode`], with every picture handed to `finish` on its way to the
@@ -190,20 +190,40 @@ pub fn encode_through(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
-    encode_with(video, part, recipe, to, Some(finish), progress, cancel)
+    encode_with(video, part, recipe, recipe.width, to, Some(finish), progress, cancel)
 }
 
+/// As [`encode_through`], with the pictures decoded up to `widest` pixels
+/// wide rather than at the copy's width: for a `finish` that draws a frame
+/// of another shape from them, such as a vertical 9:16 copy (#67), whose
+/// 1080 pixels across are a piece of a wider picture.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_through_at(
+    video: &Path,
+    part: Part,
+    recipe: &Recipe,
+    widest: u32,
+    to: &Path,
+    finish: &mut dyn FnMut(Picture) -> Picture,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Outcome, Error> {
+    encode_with(video, part, recipe, widest, to, Some(finish), progress, cancel)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn encode_with(
     video: &Path,
     part: Part,
     recipe: &Recipe,
+    widest: u32,
     to: &Path,
     finish: Option<&mut dyn FnMut(Picture) -> Picture>,
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
     let file = PartFile::new(to)?;
-    match write_encoded(video, part, recipe, &file.path, finish, progress, cancel)? {
+    match write_encoded(video, part, recipe, widest, &file.path, finish, progress, cancel)? {
         Some(encoder) => {
             file.keep(to)?;
             Ok(Outcome::Made {
@@ -406,10 +426,12 @@ fn write_cut(video: &Path, part: Part, file: &Path, cancel: &AtomicBool) -> Resu
 
 /// Writes the re-encoded copy. Returns the name of the encoder that made
 /// the picture, or `None` if it was cancelled.
+#[allow(clippy::too_many_arguments)]
 fn write_encoded(
     video: &Path,
     part: Part,
     recipe: &Recipe,
+    widest: u32,
     file: &Path,
     mut finish: Option<&mut dyn FnMut(Picture) -> Picture>,
     progress: &mut dyn FnMut(f32),
@@ -417,7 +439,7 @@ fn write_encoded(
 ) -> Result<Option<&'static str>, Error> {
     let media = open(video)?;
     let mut decoder = media.decoder(DecodeOptions {
-        max_width: recipe.width,
+        max_width: widest,
         sound: matches!(recipe.sound, CopySound::Aac(_)).then_some(SOUND),
         // Only a finish can bring a kept HDR signal down.
         keep_hdr: finish.is_some(),
