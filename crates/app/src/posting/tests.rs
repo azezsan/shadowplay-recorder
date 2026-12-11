@@ -405,7 +405,10 @@ fn type_into(id: &'static str, text: &str, cx: &mut TestAppContext) {
 fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     let started = Instant::now();
     while !done(cx) {
-        assert!(started.elapsed() < Duration::from_secs(20), "never {what}");
+        assert!(
+            started.elapsed() < crate::window::testing::REAL_WORK_WITHIN,
+            "never {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
         cx.executor().advance_clock(LOOK_EVERY);
         cx.run_until_parked();
@@ -421,7 +424,7 @@ fn until_line(prefix: &'static str, wanted: &str, cx: &mut TestAppContext) {
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(20),
+            started.elapsed() < crate::window::testing::REAL_WORK_WITHIN,
             "the line never said {wanted:?}; it says {last:?}"
         );
         std::thread::sleep(Duration::from_millis(5));

@@ -384,7 +384,15 @@ pub(crate) mod testing {
     use gpui_kit::test::{TestEventExt, TestWindowExt};
     use gpui_kit::{App, MouseButton, Window};
 
+    use std::time::Duration;
+
     use super::PAGES;
+
+    /// How long a test waits for work done on threads in real time (a
+    /// decode, an export, a copy, a post) before it fails. Only a failing
+    /// test waits this long; it is wide because Windows CI draws in
+    /// software, and a 1080×1920 export there takes tens of seconds.
+    pub(crate) const REAL_WORK_WITHIN: Duration = Duration::from_secs(120);
 
     /// Clicks the sidebar's entry named `page` and draws the window.
     pub(crate) fn open_page(page: &str, window: &mut Window, cx: &mut App) {

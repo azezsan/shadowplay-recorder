@@ -157,7 +157,10 @@ fn drag_from(id: impl Into<ElementId>, across: f32, cx: &mut TestAppContext) {
 fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     let started = Instant::now();
     while !done(cx) {
-        assert!(started.elapsed() < Duration::from_secs(30), "never {what}");
+        assert!(
+            started.elapsed() < crate::window::testing::REAL_WORK_WITHIN,
+            "never {what}"
+        );
         std::thread::sleep(Duration::from_millis(5));
         cx.executor().advance_clock(LOOK_EVERY);
         cx.run_until_parked();
