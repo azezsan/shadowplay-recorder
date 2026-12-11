@@ -35,9 +35,13 @@ fn drag_slider(area: &'static str, from: f32, to: f32, cx: &mut TestAppContext) 
         window.pointer_move(from, None, cx);
         window.pointer_down(from, MouseButton::Left, cx);
     });
-    in_window(cx, |window, cx| {
-        window.pointer_move(to, Some(MouseButton::Left), cx);
-    });
+    // The first move with the button held starts the drag; the slider
+    // follows the moves after it.
+    for _ in 0..2 {
+        in_window(cx, |window, cx| {
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+        });
+    }
     in_window(cx, |window, cx| {
         window.pointer_up(to, MouseButton::Left, cx);
     });
@@ -136,14 +140,15 @@ fn a_chosen_part_is_played_backwards_and_forwards_again(cx: &mut TestAppContext)
         parts(cx),
         ["Part 1 of 2, 0:02.0 · backwards", "Part 2 of 2, 0:02.0"]
     );
-    assert_eq!(shown(TIME, cx), "0:00.0 / 0:04.0");
+    // The playhead was on the cut, which is the start of the other part.
+    assert_eq!(shown(TIME, cx), "0:02.0 / 0:04.0");
     // It can no longer be cut.
     press("home", cx);
     press("right", cx);
     click(SPLIT, cx);
     assert_eq!(parts(cx).len(), 2);
 
-    click(part_id(0), cx);
+    // It is still the chosen part.
     click(REVERSE, cx);
     assert!(!is_checked(REVERSE, cx));
     assert_eq!(parts(cx), ["Part 1 of 2, 0:02.0", "Part 2 of 2, 0:02.0"]);
@@ -318,4 +323,26 @@ fn an_edit_s_speeds_are_in_its_draft(cx: &mut TestAppContext) {
     assert_eq!(draft.parts[1].speed, 0.5);
     assert!(draft.parts[1].reversed);
     assert_eq!(draft.lengths(), [2.0, 4.0]);
+}
+
+#[gpui_kit::test]
+fn one_sheet_is_beside_the_picture_at_a_time(cx: &mut TestAppContext) {
+    use crate::editor::zoom::{SHEET as ZOOM_SHEET, TILE as ZOOM};
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 4);
+    f.edit(&video, cx);
+
+    click(ZOOM, cx);
+    click(SPEED, cx);
+    assert!(is_shown(SHEET, cx));
+    assert!(!is_shown(ZOOM_SHEET, cx));
+
+    click(ZOOM, cx);
+    assert!(is_shown(ZOOM_SHEET, cx));
+    assert!(!is_shown(SHEET, cx));
+
+    // Adding a hold opens the speed sheet on it.
+    click(HOLD, cx);
+    assert!(is_shown(SHEET, cx));
+    assert!(!is_shown(ZOOM_SHEET, cx));
 }

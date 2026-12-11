@@ -396,6 +396,26 @@ impl Edit {
         changes
     }
 
+    /// Where in this edit the playhead belongs when it was at `at` in
+    /// `before`, an edit of the same parts that plays them another way:
+    /// as far through the part it was in. A part that has turned round
+    /// is counted from its other end, which keeps the picture.
+    pub fn time_kept(&self, before: &Edit, at: f64) -> f64 {
+        let place = before.part_at(at);
+        let (Some(was), Some(is)) = (before.parts.get(place), self.parts.get(place)) else {
+            return at.min(self.length());
+        };
+        let (was_at, was_long) = (before.starts()[place], before.lengths()[place]);
+        let mut share = match was_long > 0.0 {
+            true => ((at - was_at) / was_long).clamp(0.0, 1.0),
+            false => 0.0,
+        };
+        if was.reversed != is.reversed {
+            share = 1.0 - share;
+        }
+        self.starts()[place] + share * self.lengths()[place]
+    }
+
     /// Makes the speed of the parts at `places` ease into a neighbour's
     /// that plays at another, or stops it doing so. Returns whether
     /// anything changed.
@@ -817,5 +837,41 @@ mod tests {
         let stored = serde_json::to_string(&edit).unwrap();
         assert_eq!(serde_json::from_str::<Edit>(&stored).unwrap(), edit);
         assert!(stored.contains(r#""speed":0.5"#) && stored.contains(r#""hold":2.0"#));
+    }
+
+    #[test]
+    fn the_playhead_stays_as_far_through_its_part_when_the_part_plays_another_way() {
+        let mut before = Edit::of(Path::new("a.mp4"), Duration::from_secs(4));
+        before.split(2.0);
+        before.hold(2.0);
+        // Two seconds, a hold of two, two seconds.
+        let mut longer = before.clone();
+        longer.set_hold(1, 5.0);
+        assert_eq!(longer.time_kept(&before, 2.0), 2.0);
+        assert_eq!(longer.time_kept(&before, 3.0), 4.5);
+        assert_eq!(longer.time_kept(&before, 5.0), 8.0);
+
+        let mut faster = before.clone();
+        faster.set_speed(&[0], 2.0);
+        assert_eq!(faster.time_kept(&before, 1.0), 0.5);
+        assert_eq!(faster.time_kept(&before, 5.0), 4.0);
+
+        let mut backwards = before.clone();
+        backwards.reverse(&[0], 16.0);
+        assert_eq!(backwards.time_kept(&before, 0.5), 1.5);
+    }
+
+    #[test]
+    fn a_zoom_eases_in_and_out_over_the_time_its_part_plays_for() {
+        let mut edit = Edit::of(Path::new("a.mp4"), Duration::from_secs(4));
+        edit.parts[0].zoom = Some(crate::edit::Area::times(2.0));
+        edit.set_speed(&[], 2.0);
+        // Four seconds of footage in two: all of the picture at both
+        // ends, and the same way in as out.
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        assert_eq!(edit.shown_area(1.0), crate::edit::Area::times(2.0));
+        let (start, end) = (edit.shown_area(0.1), edit.shown_area(1.9));
+        assert!(near(start.enlarged(), end.enlarged()), "{start:?} {end:?}");
+        assert!(start.enlarged() < 2.0);
     }
 }

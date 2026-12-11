@@ -90,6 +90,11 @@ pub(super) struct Sliders {
     /// A slider is being dragged: what it asks for goes on from what it
     /// asked for last, as one undo step, and it must not follow the edit.
     dragging: bool,
+    /// The speed and the hold's length the sliders were last brought up
+    /// to. They follow the edit when it differs from this, and not at
+    /// every draw: a slider that has just been pressed is drawn once
+    /// before the edit hears of it.
+    followed: Option<(Option<f64>, Option<f64>)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -110,6 +115,10 @@ impl Sliders {
                 let value = (f64::from(value.end()) * 100.0).round() / 100.0;
                 this.ask(request(value), cx);
                 this.sliders.dragging = matches!(event, SliderEvent::Change(_));
+                if !this.sliders.dragging {
+                    // Let go: the sliders say what the edit took.
+                    this.sliders.followed = None;
+                }
             }
         };
         let subscriptions = [
@@ -120,6 +129,7 @@ impl Sliders {
             speed,
             hold,
             dragging: false,
+            followed: None,
             _subscriptions: subscriptions,
         }
     }
@@ -201,6 +211,7 @@ impl EditorView {
         let places = open.places();
         let before = open.history.edit().clone();
         let here = open.cut_here().as_secs_f64();
+        let playhead = open.position().as_secs_f64();
         let longest = open.pacing.longest_reverse;
         let mut said = None;
         if request == Request::Reverse && before.too_long_to_reverse(&places, longest) {
@@ -243,8 +254,13 @@ impl EditorView {
         }
         open.pacing.said = said;
         if request != Request::Hold {
-            // The parts are where they were: the same ones stay chosen.
+            // The parts are where they were: the same ones stay chosen,
+            // and the playhead stays as far through its part.
             open.chosen = chosen;
+            let to = edit::time(after.time_kept(&before, playhead));
+            if let Some(playback) = &open.playback {
+                playback.player().seek(to);
+            }
             return;
         }
         // The new hold is chosen and the playhead is where it starts, with
@@ -282,6 +298,10 @@ impl EditorView {
         }
         let speed = open.paced().find(|part| !part.is_hold()).map(|part| part.speed);
         let hold = open.chosen_hold().map(|(_, part)| part.hold);
+        if self.sliders.followed == Some((speed, hold)) {
+            return;
+        }
+        self.sliders.followed = Some((speed, hold));
         if let Some(speed) = speed {
             self.sliders
                 .speed
@@ -389,7 +409,13 @@ impl EditorView {
                         .child(div().id(SPEED_SLIDER).test_support().flex_1().child(
                             Slider::new(&self.sliders.speed).accessibility_label("Speed"),
                         ))
-                        .child(Label::new(speed_text(speed)).id(SPEED_VALUE).text_sm()),
+                        // As wide as its widest, so that the slider does not
+                        // move under the pointer that drags it.
+                        .child(
+                            h_flex().flex_none().w(px(44.)).justify_end().child(
+                                Label::new(speed_text(speed)).id(SPEED_VALUE).text_sm(),
+                            ),
+                        ),
                 );
             // What only a chosen part has: a direction, and neighbours
             // to ease into.
