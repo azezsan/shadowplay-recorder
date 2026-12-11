@@ -463,6 +463,14 @@ _Avoid_: Crop, magnify, punch-in
 The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
 _Avoid_: Region, rectangle, viewport
 
+**Transition**:
+What a cut has when it is not a jump: a fade, a fade through black, a wipe or a slide from the part that ends to the part that starts, over a length around the cut. It changes no time; the edit is as long with it as without.
+_Avoid_: Effect, dissolve, crossfade
+
+**Still**:
+The one picture of a part that stands in for it during half of a transition: the first picture of the part that starts, before the cut, and the last of the part that ended, after it.
+_Avoid_: Freeze frame, hold (a hold is a part made to stand still)
+
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output

@@ -505,6 +505,24 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_keeps_its_transitions() {
+        use std::time::UNIX_EPOCH;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let video = dir.path().join("a.mp4");
+        std::fs::write(&video, b"a video").unwrap();
+        let drafts = crate::edit::drafts::Drafts::in_folder(&dir.path().join("drafts"));
+        let mut edit = Edit::of(&video, Duration::from_secs(10));
+        edit.split(4.0);
+        edit.split(7.0);
+        edit.transit(&[1], Some(Transition::new(Kind::Slide).lasting(1.2)));
+
+        drafts.save(&edit, UNIX_EPOCH).unwrap();
+
+        assert_eq!(drafts.of(&video, Duration::from_secs(10)), Some(edit));
+    }
+
+    #[test]
     fn a_kind_this_version_does_not_know_is_not_read_as_another() {
         let stored = r#"{"start":4.0,"end":10.0,"transition":{"kind":"spin","length":0.6}}"#;
 
