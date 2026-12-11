@@ -98,9 +98,11 @@ impl CopySize {
         }
     }
 
-    fn budget(self) -> Option<f64> {
-        self.limit().map(|limit| limit as f64 * BUDGET)
-    }
+}
+
+/// The bytes a copy is planned to have under a limit.
+fn budget(limit: u64) -> f64 {
+    limit as f64 * BUDGET
 }
 
 /// The part of a video that is shared.
@@ -132,7 +134,7 @@ impl Cut {
     /// [`SHORTEST`] before the end.
     pub fn with_start(self, to: Duration) -> Self {
         Self {
-            start: tenths(to.min(self.end.saturating_sub(SHORTEST))),
+            start: nearest_tenth(to).min(self.end.saturating_sub(SHORTEST)),
             ..self
         }
     }
@@ -142,7 +144,7 @@ impl Cut {
     pub fn with_end(self, to: Duration, length: Duration) -> Self {
         let length = tenths(length);
         Self {
-            end: tenths(to).clamp((self.start + SHORTEST).min(length), length),
+            end: nearest_tenth(to).clamp((self.start + SHORTEST).min(length), length),
             ..self
         }
     }
@@ -151,7 +153,7 @@ impl Cut {
     /// keeps its length and stops at either end of the video.
     pub fn moved_to(self, start: Duration, length: Duration) -> Self {
         let own = self.length();
-        let start = tenths(start).min(tenths(length).saturating_sub(own));
+        let start = nearest_tenth(start).min(tenths(length).saturating_sub(own));
         Self {
             start,
             end: start + own,
@@ -181,6 +183,12 @@ impl Cut {
 /// A time rounded down to a tenth of a second.
 fn tenths(time: Duration) -> Duration {
     Duration::from_millis((time.as_millis() / 100 * 100) as u64)
+}
+
+/// A time rounded to the nearest tenth of a second, which is where a
+/// handle stops.
+fn nearest_tenth(time: Duration) -> Duration {
+    Duration::from_millis(((time.as_millis() + 50) / 100 * 100) as u64)
 }
 
 /// A time in tenths of a second: `0:05.0`, `1:02:03.4`.
@@ -298,17 +306,19 @@ fn sound_bits(sound: SoundPlan, source: &Source) -> u64 {
     }
 }
 
-/// How to make a copy of `cut` that fits `size`.
-pub fn plan(source: &Source, cut: Cut, size: CopySize) -> Plan {
+/// How to make a copy of `cut` of at most `limit` bytes, which is the
+/// chosen size's [`CopySize::limit`]. `None` is the original.
+pub fn plan(source: &Source, cut: Cut, limit: Option<u64>) -> Plan {
     let whole = cut.is_whole(source.length);
     let untouched = |work| Plan {
         cut,
         work,
         only_the_last: None,
     };
-    let (Some(limit), Some(budget)) = (size.limit(), size.budget()) else {
+    let Some(limit) = limit else {
         return untouched(if whole { Work::AsIs } else { Work::CutOut });
     };
+    let budget = budget(limit);
     // A video that already fits is not re-encoded. The whole file's size
     // is known; a cut's is a guess, so it gets the budget's margin.
     if whole && source.bytes <= limit {
@@ -414,11 +424,12 @@ pub enum Checked {
     TooLong { fits: Duration },
 }
 
-/// Looks at a copy of `made` bytes, made with `plan` to fit `size`.
-pub fn check(source: &Source, plan: &Plan, size: CopySize, made: u64) -> Checked {
-    let (Some(limit), Some(budget)) = (size.limit(), size.budget()) else {
+/// Looks at a copy of `made` bytes, made with `plan` to fit `limit`.
+pub fn check(source: &Source, plan: &Plan, limit: Option<u64>, made: u64) -> Checked {
+    let Some(limit) = limit else {
         return Checked::Fits;
     };
+    let budget = budget(limit);
     if made <= limit {
         return Checked::Fits;
     }
@@ -691,7 +702,7 @@ mod tests {
         ];
 
         for (what, source, asked, size, copied, work) in table {
-            let plan = plan(&source, asked, size);
+            let plan = plan(&source, asked, size.limit());
 
             assert_eq!(plan.cut, copied, "{what}");
             assert_eq!(plan.work, work, "{what}");
@@ -702,13 +713,13 @@ mod tests {
 
     #[test]
     fn a_plan_that_keeps_only_the_end_says_how_much() {
-        let plan = plan(&ten_minutes(), cut(0., 600.), CopySize::Mb20);
+        let plan = plan(&ten_minutes(), cut(0., 600.), CopySize::Mb20.limit());
 
         assert_eq!(
             plan.only_the_end_text(CopySize::Mb20).as_deref(),
             Some("Only the last 298 s fit in 20 MB.")
         );
-        let fits = super::plan(&a_minute(), cut(0., 60.), CopySize::Mb20);
+        let fits = super::plan(&a_minute(), cut(0., 60.), CopySize::Mb20.limit());
         assert_eq!(fits.only_the_end_text(CopySize::Mb20), None);
     }
 
@@ -716,7 +727,7 @@ mod tests {
     fn the_estimate_is_the_file_the_cut_s_share_or_the_planned_bits() {
         let source = a_minute();
         let estimate =
-            |asked: Cut, size: CopySize| plan(&source, asked, size).estimate(&source);
+            |asked: Cut, size: CopySize| plan(&source, asked, size.limit()).estimate(&source);
 
         assert_eq!(estimate(cut(0., 60.), CopySize::Original), 90_000_000);
         assert_eq!(estimate(cut(10., 20.), CopySize::Original), 15_000_000);
@@ -727,15 +738,16 @@ mod tests {
     #[test]
     fn a_copy_over_the_size_is_made_once_more_stricter_and_then_given_up() {
         let source = a_minute();
-        let first = plan(&source, cut(0., 60.), CopySize::Mb20);
+        let mb20 = CopySize::Mb20.limit();
+        let first = plan(&source, cut(0., 60.), mb20);
 
         assert_eq!(
-            check(&source, &first, CopySize::Mb20, 20_000_000),
+            check(&source, &first, mb20, 20_000_000),
             Checked::Fits
         );
         // 23 MB against a budget of 18.4 MB: the picture gets 0.8 of the
         // bits it had, less a tenth.
-        let Checked::Again(second) = check(&source, &first, CopySize::Mb20, 23_000_000) else {
+        let Checked::Again(second) = check(&source, &first, mb20, 23_000_000) else {
             panic!("the first miss is tried again");
         };
         assert_eq!(second.cut, first.cut);
@@ -752,13 +764,13 @@ mod tests {
         );
         // Still over: 18.4 / 21 of a minute, less a tenth, would fit.
         assert_eq!(
-            check(&source, &second, CopySize::Mb20, 21_000_000),
+            check(&source, &second, mb20, 21_000_000),
             Checked::TooLong {
                 fits: seconds(47.314285714)
             }
         );
         assert_eq!(
-            check(&source, &second, CopySize::Mb20, 19_999_999),
+            check(&source, &second, mb20, 19_999_999),
             Checked::Fits
         );
     }
@@ -766,10 +778,11 @@ mod tests {
     #[test]
     fn a_cut_copied_out_that_came_out_over_the_size_is_re_encoded() {
         let source = a_minute();
-        let cut_out = plan(&source, cut(0., 5.), CopySize::Mb20);
+        let mb20 = CopySize::Mb20.limit();
+        let cut_out = plan(&source, cut(0., 5.), mb20);
         assert_eq!(cut_out.work, Work::CutOut);
 
-        let Checked::Again(again) = check(&source, &cut_out, CopySize::Mb20, 20_000_001) else {
+        let Checked::Again(again) = check(&source, &cut_out, mb20, 20_000_001) else {
             panic!("a cut over the size is tried again");
         };
 
@@ -783,10 +796,10 @@ mod tests {
     #[test]
     fn the_original_is_never_checked_against_a_size() {
         let source = a_minute();
-        let original = plan(&source, cut(0., 5.), CopySize::Original);
+        let original = plan(&source, cut(0., 5.), None);
 
         assert_eq!(
-            check(&source, &original, CopySize::Original, u64::MAX),
+            check(&source, &original, None, u64::MAX),
             Checked::Fits
         );
     }
@@ -800,7 +813,8 @@ mod tests {
 
         assert_eq!(whole.with_start(seconds(12.34)), cut(12.3, 60.));
         assert_eq!(whole.with_start(seconds(59.8)), cut(59., 60.));
-        assert_eq!(whole.with_end(seconds(30.06), length), cut(0., 30.));
+        assert_eq!(whole.with_end(seconds(30.06), length), cut(0., 30.1));
+        assert_eq!(whole.with_end(seconds(29.9999), length), cut(0., 30.));
         assert_eq!(whole.with_end(seconds(0.2), length), cut(0., 1.));
         assert_eq!(whole.with_end(seconds(90.), length), cut(0., 60.));
         assert!(!cut(0., 59.9).is_whole(length));
@@ -854,7 +868,7 @@ mod tests {
         let recordings = Path::new("recordings");
         let video = Path::new("recordings/Deadlock/Deadlock 2026-12-10 21-03-11 match 42.mp4");
         let named = |asked: Cut, size: CopySize| {
-            let plan = plan(&source, asked, size);
+            let plan = plan(&source, asked, size.limit());
             copy_file(recordings, video, &source, &plan, size)
         };
         let shared = |name: &str| Some(recordings.join("Shared").join(name));
