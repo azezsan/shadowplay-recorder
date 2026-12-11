@@ -1177,6 +1177,7 @@ pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
 }
 
 const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
 const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
 const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
 const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
@@ -1187,8 +1188,8 @@ pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
     let path = wide(file);
     let mut found = WIN32_FIND_DATAW::default();
     // The attributes come from the folder's listing, not from the file:
-    // Windows only promises the recall attribute there, and listing never
-    // downloads anything.
+    // one of the recall attributes shows only there, and the file itself
+    // is never opened.
     // SAFETY: `path` is NUL-terminated and outlives the call, `found` is
     // writable, and the search is closed as soon as it is opened.
     let listed = unsafe {
@@ -1200,7 +1201,10 @@ pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
         return Presence::Here;
     }
     let attributes = found.dwFileAttributes;
-    if attributes & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE) != 0 {
+    const NOT_HERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_OFFLINE;
+    if attributes & NOT_HERE != 0 {
         Presence::OnlineOnly
     } else if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
         Presence::Leaving

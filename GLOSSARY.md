@@ -173,7 +173,7 @@ How long recording continues after a match ends, to capture the post-match scree
 The folder that holds one folder per game, each with that game's recordings. It is the library's root, and the retention rule applies to the recordings in every game's folder. In today's app it is instead the one folder ShadowPlay is set to save a game's recordings in; the new app moves such a setting up to that folder's parent the first time it runs.
 
 **Retention rule**:
-How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
+How the app decides when to delete the oldest recordings: either the size cap or fill the disk. In a cloud folder a rule never deletes: in OneDrive and Dropbox it frees the oldest local copies, and in Google Drive it does nothing.
 _Avoid_: Mode, policy
 
 **Size cap**:
@@ -237,6 +237,25 @@ _Avoid_: Pinned, favourite, protected
 **Shared copy**:
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
+
+**Cloud folder**:
+A recordings folder inside the folder of OneDrive, Dropbox or Google Drive. The provider's own program uploads what is in it; the app never uploads.
+_Avoid_: Synced folder, backup folder
+
+**Provider**:
+OneDrive, Dropbox or Google Drive, as the owner of a cloud folder.
+_Avoid_: Cloud service, sync client
+
+**Local copy**:
+The content of a file in a cloud folder, as far as it is on the PC's disk.
+
+**Online only**:
+Said of a file in a cloud folder whose content is in the cloud and not on the PC. It is listed with the thumbnail cached while it was here, and is downloaded before it is played or edited.
+_Avoid_: Dehydrated, placeholder, offline
+
+**Free up space**:
+Asking the provider to make a file online only once it is uploaded. The setting of that name does it after each save. In OneDrive and Dropbox a retention rule does it to the oldest local copies in place of deleting.
+_Avoid_: Dehydrate, unpin, evict
 
 ### Playing
 
