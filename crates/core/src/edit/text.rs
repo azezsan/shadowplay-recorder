@@ -369,6 +369,26 @@ impl Edit {
         shown
     }
 
+    /// The row of the timeline each text's chip goes in, counted from the
+    /// top, with at most `rows` rows. A chip goes in the first row where
+    /// it overlaps none before it; with every row taken it shares the
+    /// last. `None` for a text that shows nowhere.
+    pub fn text_rows(&self, rows: usize) -> Vec<Option<usize>> {
+        let mut ends: Vec<Vec<(f64, f64)>> = vec![Vec::new(); rows.max(1)];
+        (0..self.texts.len())
+            .map(|place| {
+                let (start, end) = self.text_span(place)?;
+                let free = ends.iter().position(|row| {
+                    row.iter()
+                        .all(|&(from, to)| end <= from + 1e-9 || to <= start + 1e-9)
+                });
+                let row = free.unwrap_or(ends.len() - 1);
+                ends[row].push((start, end));
+                Some(row)
+            })
+            .collect()
+    }
+
     /// Sets when the text at `place` shows, from edit times.
     fn put_text(&mut self, place: usize, start: f64, end: f64) -> bool {
         let (start, end) = (self.source_time(start), self.source_end(end));
@@ -527,6 +547,21 @@ mod tests {
 
         assert_eq!(edit.texts[0].end, 10.0);
         assert_eq!(edit.text_span(0), Some((4.0, 10.0)));
+    }
+
+    #[test]
+    fn chips_that_overlap_go_in_rows_of_their_own_up_to_three() {
+        let mut edit = twenty_seconds();
+        for at in [0.0, 2.0, 4.0, 4.5, 5.0, 12.0] {
+            edit.add_text(at);
+        }
+
+        // The fourth overlaps all three rows and shares the last; the
+        // fifth fits after the first, and the sixth after everything.
+        let rows = edit.text_rows(3);
+
+        let expected = [Some(0), Some(1), Some(2), Some(2), Some(0), Some(0)];
+        assert_eq!(rows, expected);
     }
 
     #[test]
