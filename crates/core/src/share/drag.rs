@@ -3,49 +3,25 @@
 //!
 //! - A drag hands over a file that already exists, as a copy: the app it
 //!   is dropped on gets its own, and the library keeps the video.
-//! - A video that is H.264 at normal brightness plays wherever it is
-//!   dropped, so a drag follows the plan Copy follows
-//!   ([`plan`](super::plan)): the video's own file, a part cut out, or a
-//!   re-encode to fit a size.
-//! - Any other video (HEVC, AV1, HDR) is never handed over as it is. Where
-//!   Copy's plan would not re-encode it, it is re-encoded to H.264 all the
-//!   same, at the reference's quality or inside the size. Such a copy has
-//!   [`CONVERTED`] in its name, so that it is not taken for the part Copy
-//!   cut out of the same video without re-encoding.
+//! - A drag hands over the copy Copy makes ([`copied`](super::copied)):
+//!   the video's own file, a part cut out, or a re-encode to fit a size,
+//!   and never a video that is not H.264 at normal brightness as it is.
 //! - A copy that is not there yet is made first; the drag that asked for
 //!   it hands nothing over, and the next one hands the copy over
 //!   ([`Dragged::ready`]).
 
 use std::path::{Path, PathBuf};
 
-use super::{CopySize, Cut, Plan, Source, Work, budget, can_reuse, copy_file, encode};
+pub use super::{CONVERTED, Picture};
+use super::{CopySize, Cut, Plan, Source, can_reuse, copied};
 
 /// How far the mouse moves with its button down before the press is a
 /// drag and no longer a click, in pixels.
 pub const DRAG_AFTER: f32 = 6.;
-/// What a copy's name ends with when it was re-encoded only because the
-/// video would not play where it is dropped.
-pub const CONVERTED: &str = " H.264";
 
 /// Whether a press that has moved this far, in pixels, is a drag.
 pub fn is_drag(across: f32, down: f32) -> bool {
     across.hypot(down) >= DRAG_AFTER
-}
-
-/// What decides whether a video plays wherever it is dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Picture {
-    /// The picture is H.264.
-    pub h264: bool,
-    pub hdr: bool,
-}
-
-impl Picture {
-    /// H.264 at normal brightness: what Discord, a browser and a phone
-    /// all play.
-    pub fn plays_anywhere(self) -> bool {
-        self.h264 && !self.hdr
-    }
 }
 
 /// What a drag hands over.
@@ -69,8 +45,9 @@ impl Dragged {
     }
 }
 
-/// What dragging `cut` of `video` at `size` hands over. `limit` is the
-/// size's limit in bytes, as for [`plan`](super::plan).
+/// What dragging `cut` of `video` at `size` hands over: the copy Copy
+/// makes ([`copied`]). `limit` is the size's limit in bytes, as for
+/// [`plan`](super::plan).
 pub fn dragged(
     recordings_folder: &Path,
     video: &Path,
@@ -80,23 +57,7 @@ pub fn dragged(
     size: CopySize,
     limit: Option<u64>,
 ) -> Dragged {
-    let planned = super::plan(source, cut, limit);
-    let converted = !picture.plays_anywhere() && !matches!(planned.work, Work::Encode(_));
-    if !converted {
-        return Dragged {
-            copy: copy_file(recordings_folder, video, source, &planned, size),
-            plan: planned,
-        };
-    }
-    // With no size to fit there is room for the reference's quality.
-    let room = limit.map_or(f64::INFINITY, budget);
-    let plan = encode(source, cut, room);
-    let copy = copy_file(recordings_folder, video, source, &plan, size).map(|file| {
-        let mut name = file.file_stem().unwrap_or_default().to_os_string();
-        name.push(CONVERTED);
-        name.push(".mp4");
-        file.with_file_name(name)
-    });
+    let (plan, copy) = copied(recordings_folder, video, source, picture, cut, size, limit);
     Dragged { plan, copy }
 }
 
@@ -107,7 +68,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::super::{Encode, FOLDER, SoundPlan, SourceSound};
+    use super::super::{Encode, FOLDER, SoundPlan, SourceSound, Work};
     use super::*;
 
     const H264: Picture = Picture {

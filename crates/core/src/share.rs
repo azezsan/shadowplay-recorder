@@ -486,6 +486,65 @@ pub fn copy_file(
     Some(recordings_folder.join(FOLDER).join(name + ".mp4"))
 }
 
+/// What decides whether a video plays wherever it is pasted or dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// The picture is H.264.
+    pub h264: bool,
+    pub hdr: bool,
+}
+
+impl Picture {
+    /// H.264 at normal brightness: what Discord, a browser and a phone
+    /// all play.
+    pub fn plays_anywhere(self) -> bool {
+        self.h264 && !self.hdr
+    }
+}
+
+
+/// What a copy's name ends with when it was re-encoded only because the
+/// video would not play everywhere as it is.
+pub const CONVERTED: &str = " H.264";
+
+/// How Copy and a drag make a copy of `cut` of `video` at `size`, and the
+/// file it is kept in (`None` when the video's own file is the copy).
+/// `limit` is the size's limit in bytes, as for [`plan`].
+///
+/// A copy is H.264 with AAC. A video that is H.264 at normal brightness
+/// follows [`plan`]: its own file, a part cut out, or a re-encode to fit
+/// the size. Any other video (HEVC, AV1, HDR) is never handed over as it
+/// is: where [`plan`] would not re-encode it, it is re-encoded to H.264
+/// all the same, at the reference's quality or inside the size. Such a
+/// copy has [`CONVERTED`] in its name, so that it is not taken for a part
+/// cut out of the same video without re-encoding.
+pub fn copied(
+    recordings_folder: &Path,
+    video: &Path,
+    source: &Source,
+    picture: Picture,
+    cut: Cut,
+    size: CopySize,
+    limit: Option<u64>,
+) -> (Plan, Option<PathBuf>) {
+    let planned = plan(source, cut, limit);
+    let converted = !picture.plays_anywhere() && !matches!(planned.work, Work::Encode(_));
+    if !converted {
+        let copy = copy_file(recordings_folder, video, source, &planned, size);
+        return (planned, copy);
+    }
+    // With no size to fit there is room for the reference's quality.
+    let room = limit.map_or(f64::INFINITY, budget);
+    let plan = encode(source, cut, room);
+    let copy = copy_file(recordings_folder, video, source, &plan, size).map(|file| {
+        let mut name = file.file_stem().unwrap_or_default().to_os_string();
+        name.push(CONVERTED);
+        name.push(".mp4");
+        file.with_file_name(name)
+    });
+    (plan, copy)
+}
+
 /// Whether `copy` can stand in for a new copy of `video`: it exists, has
 /// something in it and was made after the video last changed.
 pub fn can_reuse(copy: &Path, video: &Path) -> bool {

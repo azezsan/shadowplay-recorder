@@ -34,12 +34,11 @@ use gpui_kit::{
     App, Context, DispatchPhase, ElementId, Entity, Global, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas,
 };
-use recorder_core::share::drag::{self as rules, Picture};
+use recorder_core::share::drag as rules;
 use recorder_core::share::{CopySize, Cut};
-use recorder_media::Codec;
 
 use super::copy::{self, Job, Made, Order};
-use super::{Open, Said, ShareView, read_source, remembered};
+use super::{Open, Said, ShareView, picture_of, read_source, remembered};
 
 /// The share panel's handle: what is dragged to drag the copy out.
 pub const HANDLE: &str = "share-drag";
@@ -181,15 +180,6 @@ pub fn follow_mouse<V: 'static>(
     .inset_0()
 }
 
-/// What decides whether `video` plays wherever it is dropped.
-fn picture_of(video: &Path) -> Result<Picture, String> {
-    let media = recorder_media::open(video).map_err(|e| e.to_string())?;
-    let picture = media.facts().picture.as_ref().ok_or("it has no picture")?;
-    Ok(Picture {
-        h264: picture.codec == Codec::H264,
-        hdr: picture.hdr,
-    })
-}
 
 /// The copies being made for cards that were dragged, and what went
 /// wrong with the last drag. The library page watches it.

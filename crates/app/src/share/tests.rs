@@ -537,6 +537,26 @@ fn the_original_is_copied_whatever_its_size(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn copy_of_an_hevc_video_puts_an_h264_copy_on_the_clipboard(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put("Deadlock/a.mp4", &TestVideo::new(TestCodec::Hevc), HOUR);
+    f.share(&video, cx);
+
+    // It fits every size whole, and is still not handed over as it is.
+    click(size_id(CopySize::Original), cx);
+    click(COPY, cx);
+    until("copied the video", cx, |cx| {
+        try_shown(COPY_STATE, cx).as_deref() == Some(COPIED)
+    });
+
+    assert_eq!(f.shared(), ["a H.264.mp4"]);
+    let copy = f.folder().join("Shared").join("a H.264.mp4");
+    assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
+    let facts = recorder_media::open(&copy).unwrap().facts().clone();
+    assert_eq!(facts.picture.unwrap().codec, Codec::H264);
+}
+
+#[gpui_kit::test]
 fn a_part_too_long_for_the_size_says_how_much_fits_and_trims_to_it(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 12);

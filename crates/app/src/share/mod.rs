@@ -54,9 +54,10 @@ use gpui_kit::{
 };
 use recorder_core::library::{scan, size_text};
 use recorder_core::share::{
-    self, COPIED_STAYS, CopySize, Cut, Plan, Remembered, STRIP_THUMBNAILS, Source, SourceSound,
-    Work,
+    self, COPIED_STAYS, CopySize, Cut, Picture, Plan, Remembered, STRIP_THUMBNAILS, Source,
+    SourceSound, Work,
 };
+use recorder_media::Codec;
 
 #[cfg(test)]
 pub use copy::{Clipboard, Limits};
@@ -247,6 +248,8 @@ struct Open {
     title: String,
     /// `None` when the file could not be read: `error` says why.
     source: Option<Source>,
+    /// Whether it plays everywhere as it is; read with `source`.
+    picture: Option<Picture>,
     error: Option<String>,
     playback: Option<Playback>,
     cut: Cut,
@@ -320,11 +323,12 @@ impl ShareView {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let (source, error) = match read_source(&video) {
-            Ok(source) => (Some(source), None),
+        let read = read_source(&video).and_then(|source| Ok((source, picture_of(&video)?)));
+        let (source, picture, error) = match read {
+            Ok((source, picture)) => (Some(source), Some(picture), None),
             Err(e) => {
                 log::warn!("{e}");
-                (None, Some(e))
+                (None, None, Some(e))
             }
         };
         let playback = source.and_then(|_| {
@@ -340,6 +344,7 @@ impl ShareView {
             video,
             title,
             source,
+            picture,
             error,
             playback,
             thumbnails: vec![None; STRIP_THUMBNAILS],
@@ -409,13 +414,22 @@ impl ShareView {
         cx.notify();
     }
 
-    /// The plan for a copy of the cut at the remembered size.
-    fn plan(&self, cx: &mut App) -> Option<(Source, Plan, CopySize)> {
+    /// The plan for a copy of the cut at the remembered size, and the
+    /// file it is kept in (`None` when the video's own file is the copy).
+    fn plan(&self, cx: &mut App) -> Option<(Source, Plan, CopySize, Option<PathBuf>)> {
         let open = self.open.as_ref()?;
-        let source = open.source?;
+        let (source, picture) = (open.source?, open.picture?);
         let size = remembered(cx).size;
-        let plan = share::plan(&source, open.cut, copy::limit(size, cx));
-        Some((source, plan, size))
+        let folder = self
+            .settings
+            .read(cx)
+            .recordings_folder()
+            .or_else(|| open.video.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let limit = copy::limit(size, cx);
+        let (plan, file) =
+            share::copied(&folder, &open.video, &source, picture, open.cut, size, limit);
+        Some((source, plan, size, file))
     }
 
     fn choose(&mut self, size: CopySize, cx: &mut Context<Self>) {
@@ -452,7 +466,7 @@ impl ShareView {
         let cut = match open.said {
             Some(Said::TooLong { fits }) => open.cut.last(fits),
             _ => match self.plan(cx) {
-                Some((_, plan, _)) => plan.cut,
+                Some((_, plan, _, _)) => plan.cut,
                 None => return,
             },
         };
@@ -492,16 +506,10 @@ impl ShareView {
         }
         open.said = None;
         let video = open.video.clone();
-        let Some((source, plan, size)) = self.plan(cx) else {
+        let Some((source, plan, size, file)) = self.plan(cx) else {
             return;
         };
-        let folder = self
-            .settings
-            .read(cx)
-            .recordings_folder()
-            .or_else(|| video.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
-        match share::copy_file(&folder, &video, &source, &plan, size) {
+        match file {
             // The video's own file is the copy.
             None => self.put_on_clipboard(&video, cx),
             Some(to) => {
@@ -817,6 +825,16 @@ impl ShareView {
 }
 
 /// What the plan needs to know of `video`, read from the file.
+/// What decides whether `video` plays everywhere as it is.
+fn picture_of(video: &Path) -> Result<Picture, String> {
+    let media = recorder_media::open(video).map_err(|e| e.to_string())?;
+    let picture = media.facts().picture.as_ref().ok_or("it has no picture")?;
+    Ok(Picture {
+        h264: picture.codec == Codec::H264,
+        hdr: picture.hdr,
+    })
+}
+
 fn read_source(video: &Path) -> Result<Source, String> {
     let media = recorder_media::open(video).map_err(|e| e.to_string())?;
     let facts = media.facts();
@@ -935,7 +953,7 @@ impl Render for ShareView {
 
         // Beside the strip: the cut, the estimate, and what to do when
         // the part is too long for the size.
-        let under_strip = planned.as_ref().map(|(source, plan, size)| {
+        let under_strip = planned.as_ref().map(|(source, plan, size, _)| {
             let note = match &open.said {
                 Some(Said::TooLong { .. }) => Some(share::TOO_LONG.to_string()),
                 _ => plan.only_the_end_text(*size),
@@ -974,7 +992,7 @@ impl Render for ShareView {
         });
         let strip = planned
             .as_ref()
-            .map(|(source, _, _)| self.strip(open, source, cx));
+            .map(|(source, _, _, _)| self.strip(open, source, cx));
 
         // The one tile there is. A size is chosen in it, and Copy acts at
         // once.
@@ -1002,7 +1020,7 @@ impl Render for ShareView {
         };
         let re_encodes = planned
             .as_ref()
-            .is_some_and(|(_, plan, _)| matches!(plan.work, Work::Encode(_)));
+            .is_some_and(|(_, plan, _, _)| matches!(plan.work, Work::Encode(_)));
         let copy_help = if re_encodes {
             "Makes a smaller copy and puts it on the clipboard."
         } else {
