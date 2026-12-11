@@ -17,6 +17,8 @@
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //! - [`copy`] makes the copies of a video that are shared: a part cut out
 //!   as it is, or re-encoded to fit a size.
+//! - [`Decoder::follow`] and [`Player::follow`] read a recording while it
+//!   is still being written (`growing`).
 //! - [`packets`] writes encoded packets into an MP4 as they are: a clip
 //!   from what instant replay kept on disk.
 //!
@@ -56,6 +58,9 @@ pub use sound_out::SoundOut;
 // The renderer's side of decoding (#60).
 pub use decoder::HdrSignal;
 pub use player::PictureFinish;
+
+// Look back (#89): a recording read while it is still being written.
+mod growing;
 
 // The editor's side (#61): the parts of a video as one.
 pub use parts::{Decoding, PartsDecoder};

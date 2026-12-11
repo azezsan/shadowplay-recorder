@@ -223,6 +223,21 @@ pub trait Recorder {
         Vec::new()
     }
 
+    // Look back (#89).
+    /// The file the recording in progress is being written to, for a
+    /// recorder whose file can be read while it grows. `None` while nothing
+    /// records, and always for a recorder whose file cannot be read yet.
+    fn recording_file(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether the app's own sounds are being recorded just now, so that
+    /// the look-back window must stay silent. May wait a moment for the
+    /// recorder's answer. A recorder that cannot tell says they are.
+    fn hears_the_app(&mut self) -> bool {
+        true
+    }
+
     // Instant replay on disk (#82).
     /// The instant replay files nothing uses that still hold something:
     /// those an earlier run of the app left when it crashed, told at the
@@ -422,6 +437,10 @@ pub(crate) mod testing {
         pub slow_save: bool,
         /// What a saved clip holds.
         pub clip: Vec<u8>,
+        /// Look back (#89): the app's own sounds are being recorded.
+        pub hears_the_app: bool,
+        /// Look back (#89): the recording's file can be read as it grows.
+        pub readable_while_recording: bool,
         keeping: Option<ReplayLengths>,
         saving: Option<PathBuf>,
         saved: Option<Result<PathBuf, String>>,
@@ -466,6 +485,8 @@ pub(crate) mod testing {
                 save_failure: None,
                 slow_save: false,
                 clip: vec![b'c'; 2048],
+                hears_the_app: false,
+                readable_while_recording: true,
                 keeping: None,
                 saving: None,
                 saved: None,
@@ -672,6 +693,15 @@ pub(crate) mod testing {
 
         fn shots(&mut self) -> Vec<Shot> {
             std::mem::take(&mut self.shots)
+        }
+
+        fn recording_file(&self) -> Option<PathBuf> {
+            let running = self.state == StartState::Started && self.readable_while_recording;
+            self.in_progress.clone().filter(|_| running)
+        }
+
+        fn hears_the_app(&mut self) -> bool {
+            self.hears_the_app
         }
 
         fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError> {

@@ -285,6 +285,8 @@ impl RecorderProcess {
                     | Event::ReplaySealed
                     | Event::ReplayRingFailed { .. },
                 )) => {}
+                // Look back (#89): an answer to a question of its own.
+                Some(Notice::Event(Event::AppSound { .. })) => {}
                 Some(Notice::Event(event)) => return Ok(event),
                 Some(Notice::Exited(code)) => return Err(exited(code)),
                 None => {

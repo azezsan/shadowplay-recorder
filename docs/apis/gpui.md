@@ -64,6 +64,16 @@ How a playback (`crates/app/src/player/playback.rs`) puts decoded pictures on sc
 - **No refresh arrives while the window cannot be seen** (minimized, covered, or the screen locked, on macOS at least). Nothing that must keep going may hang on a draw: the player's clock runs on sound, not on draws.
 - **`App::prompt_for_paths`** shows the system's file chooser. It cannot filter by file type; a chooser that can needs `rfd`.
 
+## A window over a game
+
+What the look-back window (`crates/app/src/look_back/`) relies on. **None of it has run on Windows**; the owner's check of the recorder (#90) is its first real run.
+
+- **`WindowKind::PopUp`** opens a window above all others. On Windows GPUI gives it `WS_EX_TOPMOST` and `WS_EX_TOOLWINDOW`: always on top, and no button on the taskbar. With `titlebar: None` it has no title bar of the system's, so the window draws its own close button.
+- **The window's own handle** comes from `Window`'s `HasWindowHandle` (`raw-window-handle` 0.6): `RawWindowHandle::Win32` holds the `HWND` the core's `platform` module needs to keep the window out of captures (`windows-look-back.md`). On macOS the handle is another kind and nothing is done.
+- **`Window::remove_window`** closes a window from inside its own update; from outside, `AnyWindowHandle::update` reaches it. `App::on_window_closed` hears a window that went any other way (Alt+F4).
+- **A slider's press and release are two events**, and its `Change` is delivered after the event is handled, before the next draw. A test that sends both inside one `update_window` draws in between and loses the press; send them in two.
+- **A view's timer** (`cx.background_executor().timer`) runs on the test clock, so a test moves it with `advance_clock`.
+
 ## The player's keys, mouse and full screen
 
 What the player (`crates/app/src/player/mod.rs`) leans on:

@@ -493,6 +493,31 @@ impl crate::controller::Pads for Controllers {
     }
 }
 
+// Look back (#89).
+
+/// A window on the screen, as Windows names it (its `HWND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenWindow(pub isize);
+
+/// Whether the app in front fills the screen in exclusive full screen,
+/// where no other window can show over it. Windows says so itself
+/// (`SHQueryUserNotificationState`). Never off Windows.
+pub fn exclusive_full_screen() -> bool {
+    imp::exclusive_full_screen()
+}
+
+/// The window that has the keyboard now. `None` when none has, and off
+/// Windows.
+pub fn window_in_front() -> Option<ScreenWindow> {
+    imp::window_in_front()
+}
+
+/// Hands the keyboard and mouse to `window` and brings it to the front.
+/// Returns whether it is in front afterwards.
+pub fn bring_to_front(window: ScreenWindow) -> bool {
+    imp::bring_to_front(window)
+}
+
 // Sharing: a file dragged into another app (#50).
 
 /// Starts the system's drag of `file`, with the mouse button that is

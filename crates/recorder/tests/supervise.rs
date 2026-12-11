@@ -425,3 +425,16 @@ fn the_stand_in_keeps_instant_replay_in_name_and_saves_no_clip() {
         }
     );
 }
+
+// Look back (#89).
+#[test]
+fn the_stand_in_says_the_app_s_own_sounds_are_not_recorded() {
+    let mut process = started_and_ready();
+
+    process.send(&Command::AppSound).unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::AppSound { recorded: false }
+    );
+}

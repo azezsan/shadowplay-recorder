@@ -180,6 +180,10 @@ const REPLAY_AGAIN_AFTER: Duration = Duration::from_secs(15);
 const BEHIND_AFTER: Duration = Duration::from_secs(3);
 /// How long the recorder process may take to write a clip.
 const CLIP_WITHIN: Duration = Duration::from_secs(120);
+/// Look back (#89): how long the recorder process may take to say whether
+/// the app's own sounds are being recorded. The look-back window waits for
+/// it before it opens.
+const APP_SOUND_WITHIN: Duration = Duration::from_millis(300);
 
 /// The recorder process, as far as the built-in recorder needs it. A fake
 /// stands in for it in tests, saying what OBS's engine would.
@@ -500,6 +504,9 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     clip: Option<Clip>,
     /// How the last clip went, until the engine asks.
     clip_done: Option<Result<PathBuf, String>>,
+    /// Look back (#89): the recorder process's last answer about the app's
+    /// own sounds, until it is taken.
+    app_sound_recorded: Option<bool>,
     /// The bitrate instant replay was last asked for at its most, in
     /// kilobits a second: what a clip's size is estimated from.
     replay_kbps: u32,
@@ -605,6 +612,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             replay_stops_awaited: 0,
             clip: None,
             clip_done: None,
+            app_sound_recorded: None,
             replay_kbps: 0,
 
             on_disk: ring::OnDisk::default(),
@@ -1477,6 +1485,10 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     )));
                 }
             }
+            // Look back (#89).
+            Notice::Event(Event::AppSound { recorded }) => {
+                self.app_sound_recorded = Some(recorded);
+            }
             // Instant replay on disk (#82).
             Notice::Event(Event::ReplaySealed) => self.hear_ring_sealed(),
             Notice::Event(Event::ReplayRingFailed { reason }) => self.hear_ring_failed(reason),
@@ -2017,6 +2029,35 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         std::mem::take(&mut self.shots)
     }
 
+    // Look back (#89).
+    /// OBS writes a recording in pieces, so its file can be read while it
+    /// grows.
+    fn recording_file(&self) -> Option<PathBuf> {
+        match &self.recording {
+            Recording::Running { file, .. } => Some(file.clone()),
+            _ => None,
+        }
+    }
+
+    /// Asks the recorder process and waits a moment for its answer. With
+    /// no answer the app's sounds are taken as recorded: a silent look
+    /// back is better than one heard in the recording.
+    fn hears_the_app(&mut self) -> bool {
+        self.app_sound_recorded = None;
+        if self.link.send(&Command::AppSound).is_err() {
+            return true;
+        }
+        let asked = Instant::now();
+        while self.app_sound_recorded.is_none() {
+            let left = APP_SOUND_WITHIN.saturating_sub(asked.elapsed());
+            match self.link.next(left) {
+                Some(notice) => self.hear(notice),
+                None => break,
+            }
+        }
+        self.app_sound_recorded.take().unwrap_or(true)
+    }
+
     fn setup_checks(&self) -> &'static [RecorderCheck] {
         &[RecorderCheck::BuiltIn]
     }
@@ -2233,6 +2274,9 @@ mod tests {
         /// progress while it keeps one.
         replay_frames: Option<u64>,
         on_save: OnSave,
+        /// Look back (#89): what it says of the app's own sounds. `None`
+        /// is no answer.
+        app_sound: Option<bool>,
 
         // Instant replay on disk (#82).
         /// Why it cannot keep a ring file, if it cannot.
@@ -2440,6 +2484,7 @@ mod tests {
                     false => Event::Paused { paused: *paused },
                 }),
                 Command::Sound { .. } => None,
+                Command::AppSound => wire.app_sound.map(|recorded| Event::AppSound { recorded }),
                 Command::Screenshot { file } => wire.on_screenshot.map(|taken| match taken {
                     Ok(silent) => {
                         fs::write(file, b"a picture").unwrap();
@@ -2595,6 +2640,7 @@ mod tests {
                 answers_replay: true,
                 replay_frames: Some(0),
                 on_save: OnSave::Saves,
+                app_sound: Some(false),
                 ring_fails: None,
                 ring: None,
                 answers_seal: true,
@@ -4997,6 +5043,48 @@ mod tests {
         assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
     }
 
+    // Look back (#89).
+
+    #[test]
+    fn the_file_of_a_recording_in_progress_is_known_while_it_runs() {
+        let mut f = Fixture::new();
+        f.run(1);
+        assert_eq!(f.recorder.recording_file(), None);
+
+        f.record();
+
+        let file = f.recorder.recording_file().expect("a recording runs");
+        assert_eq!(f.files(), std::slice::from_ref(&file));
+        assert!(mp4::facts(&file).unwrap().fragmented, "written in pieces");
+
+        f.recorder.stop();
+        assert_eq!(f.recorder.recording_file(), None);
+    }
+
+    #[test]
+    fn whether_the_app_is_heard_in_the_recording_is_the_recorder_process_s_answer() {
+        let mut f = Fixture::new();
+        f.record();
+
+        assert!(!f.recorder.hears_the_app());
+        f.wire.borrow_mut().app_sound = Some(true);
+        assert!(f.recorder.hears_the_app());
+
+        assert_eq!(f.sent(&Command::AppSound), 2);
+        // Asking changed nothing about the recording.
+        assert_eq!(f.recorder.start_state(f.now), StartState::Started);
+        assert_eq!(f.sent(&Command::Stop), 0);
+    }
+
+    #[test]
+    fn a_recorder_process_that_does_not_answer_is_taken_to_hear_the_app() {
+        let mut f = Fixture::new();
+        f.record();
+        f.wire.borrow_mut().app_sound = None;
+
+        assert!(f.recorder.hears_the_app());
+    }
+
     // Instant replay on disk (#82).
 
     use crate::replay_disk::testing::FakeRingPc;
@@ -5370,5 +5458,52 @@ mod tests {
         );
         assert!(!f.in_memory_notice());
         assert_eq!(f.recorder.leftover_replays(), []);
+    }
+
+    // Look back (#89) beside instant replay on disk (#82): what the
+    // look-back window shows is fetched as a clip is, in either mode.
+
+    #[test]
+    fn what_look_back_fetches_from_memory_is_written_by_the_recorder_process() {
+        let mut f = Fixture::new();
+        f.keep_in(KeptIn::Memory);
+        f.keep();
+        let file = f.folder.path().join("look-back-1-1.mp4");
+
+        assert_eq!(f.recorder.save_replay(&file, false), Ok(()));
+
+        let save = Command::SaveReplay {
+            file: file.clone(),
+            quick: false,
+        };
+        assert_eq!(f.sent(&save), 1);
+        assert_eq!(f.sent(&Command::SealReplay), 0);
+        assert_eq!(f.clip_done(), Ok(file));
+    }
+
+    #[test]
+    fn what_look_back_fetches_from_disk_is_read_out_of_the_ring_which_goes_on() {
+        let mut f = Fixture::on_disk();
+        f.keep();
+        let rings = rings_in(&[f.rings()]);
+        assert_eq!(rings.len(), 1);
+        let file = f.folder.path().join("look-back-1-1.mp4");
+
+        assert_eq!(f.recorder.save_replay(&file, false), Ok(()));
+
+        assert_eq!(f.sent(&Command::SealReplay), 1);
+        assert_eq!(f.clip_done(), Ok(file.clone()));
+        assert!(fs::metadata(&file).unwrap().len() > 0);
+        // The recorder process was never asked to write the file itself,
+        // and the ring is kept on: looking back is no save.
+        let saves = f
+            .wire
+            .borrow()
+            .sent
+            .iter()
+            .any(|sent| matches!(sent, Command::SaveReplay { .. }));
+        assert!(!saves);
+        assert_eq!(rings_in(&[f.rings()]), rings);
+        assert!(!f.in_memory_notice());
     }
 }
