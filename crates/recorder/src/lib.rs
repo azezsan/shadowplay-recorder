@@ -17,6 +17,7 @@
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //! - `sound` holds the rules for recording sound: which capture feeds
 //!   which sound row and track, and what stands in for one that fails.
+//! - `screenshot` writes a still of the picture as a PNG.
 //!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
@@ -30,6 +31,7 @@ mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+pub mod screenshot;
 pub mod sound;
 pub mod stand_in;
 
@@ -43,6 +45,8 @@ use recorder_core::recorder_process::protocol::{
     self, Command, EngineKind, Event, FollowedGame, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
+
+pub use crate::screenshot::Picture;
 
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
@@ -107,6 +111,19 @@ pub trait Engine {
     /// file. Returns once that is so.
     fn pause(&mut self, _paused: bool) -> Result<(), String> {
         Err("this engine cannot pause a recording".into())
+    }
+
+    // Screenshots (#83).
+    /// The picture as it is now, from whichever capture gives it and at
+    /// that capture's own size, recording or not. It must not change what
+    /// is captured: a game is never attached to for it.
+    fn picture(&mut self) -> Result<Picture, String> {
+        Err("this engine takes no screenshots".into())
+    }
+    /// Whether the app's own sounds are being recorded just now, so that a
+    /// shutter sound would be heard in a recording.
+    fn hears_the_app(&self) -> bool {
+        false
     }
 }
 
@@ -269,6 +286,20 @@ pub fn serve<E: Engine>(
             }),
 
             Command::Sound { sound, game } => engine.sound(sound, game),
+
+            // Screenshots (#83).
+            Command::Screenshot { file } => {
+                let saved = engine
+                    .picture()
+                    .and_then(|picture| screenshot::save(&picture, &file));
+                say(match saved {
+                    Ok(()) => Event::Screenshot {
+                        file,
+                        silent: engine.hears_the_app(),
+                    },
+                    Err(reason) => Event::ScreenshotFailed { file, reason },
+                });
+            }
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -326,6 +357,10 @@ mod tests {
         lost_its_device: bool,
         /// The encoders it says the last start could not start.
         failed: Vec<(String, String)>,
+        /// The picture a screenshot gets; none is an engine with no picture.
+        picture: Option<Picture>,
+        /// The app's own sounds are being recorded.
+        hears_the_app: bool,
     }
 
     impl Engine for FakeEngine {
@@ -407,6 +442,15 @@ mod tests {
         fn pause(&mut self, paused: bool) -> Result<(), String> {
             self.asked.borrow_mut().push(format!("pause {paused}"));
             Ok(())
+        }
+
+        fn picture(&mut self) -> Result<Picture, String> {
+            self.asked.borrow_mut().push("picture".into());
+            self.picture.clone().ok_or("there is no picture".into())
+        }
+
+        fn hears_the_app(&self) -> bool {
+            self.hears_the_app
         }
     }
 
@@ -837,5 +881,130 @@ mod tests {
         );
         // Not answered, and the recording went on.
         assert_eq!(events.len(), 3);
+    }
+
+    // Screenshots (#83).
+
+    /// Three pixels by two: red, green, blue over black, white, grey.
+    fn six_pixels() -> Picture {
+        Picture {
+            width: 3,
+            height: 2,
+            rgb: vec![
+                255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 128, 128, 128,
+            ],
+        }
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_screenshot_is_the_engine_s_picture_as_a_png_at_its_own_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert_eq!(
+            events[1..],
+            [Event::Screenshot {
+                file: file.clone(),
+                silent: false
+            }]
+        );
+        let png = std::fs::read(&file).unwrap();
+        assert_eq!(png[..8], [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(screenshot::read(&file).unwrap(), six_pixels());
+        // Nothing is left of the name it was written under.
+        assert_eq!(names_in(folder.path()), ["shot.png"]);
+    }
+
+    #[test]
+    fn a_screenshot_is_taken_while_nothing_records_and_while_something_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let shot = |name: &str| Command::Screenshot {
+            file: folder.path().join(name),
+        };
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[shot("a.png"), start("a.mp4"), shot("b.png"), Command::Stop],
+        );
+
+        assert_eq!(names_in(folder.path()), ["a.png", "b.png"]);
+        // The recording went on around the second one.
+        assert_eq!(
+            *asked.borrow(),
+            ["picture", "start a.mp4 in 0 ways", "picture", "stop"]
+        );
+        assert_eq!(events.len(), 5);
+    }
+
+    #[test]
+    fn a_screenshot_with_no_picture_fails_and_leaves_no_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+
+        let events = served(
+            FakeEngine::default(),
+            &[Command::Screenshot { file: file.clone() }],
+        );
+
+        assert_eq!(
+            events[1..],
+            [Event::ScreenshotFailed {
+                file,
+                reason: "there is no picture".into()
+            }]
+        );
+        assert_eq!(names_in(folder.path()), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_screenshot_never_replaces_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        std::fs::write(&file, b"mine").unwrap();
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert!(matches!(&events[1], Event::ScreenshotFailed { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        assert_eq!(names_in(folder.path()), ["shot.png"]);
+    }
+
+    #[test]
+    fn a_screenshot_says_when_the_shutter_sound_would_be_recorded() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            hears_the_app: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert_eq!(events[1..], [Event::Screenshot { file, silent: true }]);
     }
 }

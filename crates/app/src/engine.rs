@@ -7,6 +7,10 @@
 //! It also notes each recording the engine saved in the library's index as
 //! one the app made.
 //!
+//! A screenshot that was taken is answered here with the shutter sound.
+//! While one is being taken the engine is stepped many times a second, so
+//! the sound follows the press and not the next whole second.
+//!
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
 
@@ -40,6 +44,8 @@ use crate::pages::test_recording;
 const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 /// How often other recorders are looked for. A look lists every process.
 const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the engine is stepped while a screenshot is being taken.
+const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
 pub enum EngineRequest {
@@ -138,6 +144,14 @@ fn run(
             sent = status.clone();
             let _ = events.send_blocking(AppEvent::Status(status));
         }
+        for screenshot in engine.take_screenshots() {
+            library.index(|index| index.made(&screenshot.file, Kind::Screenshot));
+            // Kept out of a recording: the recorder process records no
+            // sound of the app's, and says when it cannot help it.
+            if !screenshot.silent {
+                recorder_media::shutter::play();
+            }
+        }
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
@@ -167,7 +181,11 @@ fn run(
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Wait for the next step, or for a request, whichever is first.
-        match requests.recv_timeout(STEP_INTERVAL) {
+        let wait = match engine.is_taking_screenshot() {
+            true => SCREENSHOT_STEP,
+            false => STEP_INTERVAL,
+        };
+        match requests.recv_timeout(wait) {
             Ok(EngineRequest::ApplySettings(saved)) => {
                 engine.apply_settings(saved.clone());
                 settings = saved;
