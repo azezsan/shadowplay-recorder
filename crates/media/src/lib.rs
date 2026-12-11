@@ -12,6 +12,8 @@
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //! - [`copy`] makes the copies of a video that are shared: a part cut out
 //!   as it is, or re-encoded to fit a size.
+//! - [`packets`] writes encoded packets into an MP4 as they are: a clip
+//!   from what instant replay kept on disk.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
@@ -25,6 +27,8 @@ pub mod shutter;
 mod sound_out;
 #[cfg(feature = "test-support")]
 pub mod testing;
+// Clips from instant replay kept on disk (#82).
+pub mod packets;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,7 +91,8 @@ pub fn open(path: &Path) -> Result<Media, Error> {
     })
 }
 
-pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
+/// Sets FFmpeg up, once.
+pub(crate) fn set_up() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         // Registers nothing in a current FFmpeg, but is the library's
@@ -96,5 +101,9 @@ pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, 
         let _ = ffmpeg::init();
         ffmpeg::log::set_level(ffmpeg::log::Level::Fatal);
     });
+}
+
+pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
+    set_up();
     ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
 }
