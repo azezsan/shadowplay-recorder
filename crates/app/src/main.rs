@@ -46,6 +46,8 @@ mod update;
 // The picture viewer (#41).
 mod viewer;
 mod window;
+// The editor (#61).
+mod editor;
 
 // The renderer (#60).
 mod renderer;

@@ -22,7 +22,7 @@
 //! ([`LibraryPage::asked_in_the_player`]).
 //!
 //! A card under the pointer shows its controls: a checkbox, Edit and Share
-//! (both off until the app can do them), the star that keeps the item,
+//! (a video's; a screenshot's are off), the star that keeps the item,
 //! Show in folder and Move to Recycle Bin. A right click opens a menu of
 //! the same. F2, a double click on the title, or the menu renames an item
 //! where its title is. Checkboxes, Ctrl+click and Select all build a
@@ -141,7 +141,7 @@ pub fn heading_id(row: usize) -> ElementId {
 pub fn select_id(place: usize) -> ElementId {
     ("library-select", place).into()
 }
-/// Off until the app can edit and share.
+/// Off on a screenshot.
 pub fn edit_id(place: usize) -> ElementId {
     ("library-edit", place).into()
 }
@@ -193,7 +193,8 @@ pub const MENU_LET_GO: &str = "Stop keeping";
 pub const MENU_SHOW_IN_FOLDER: &str = "Show in folder";
 pub const MENU_RECYCLE: &str = "Move to Recycle Bin";
 
-/// What Edit and Share say while the app cannot do either.
+/// What Edit and Share say on a screenshot, which the app cannot edit or
+/// share.
 const NOT_YET: &str = "not in this version yet";
 
 // #44: the match id and the search.
@@ -275,6 +276,8 @@ pub struct LibraryPage {
     press: drag::Press<PathBuf>,
     /// The online-only video being downloaded to be played (#47).
     downloading: Option<PathBuf>,
+    /// The video being downloaded is to be edited, not played (#61).
+    edit_the_download: bool,
     /// #43: which card previews, and the video it plays.
     hover_preview: library::HoverPreview,
     preview: Option<Playback>,
@@ -406,6 +409,7 @@ impl LibraryPage {
             search: None,
             press: drag::Press::default(),
             downloading: None,
+            edit_the_download: false,
             hover_preview: library::HoverPreview::default(),
             preview: None,
             resting: None,
@@ -561,7 +565,7 @@ impl LibraryPage {
                 })
                 .detach();
             }
-            // Edit and share are not built yet.
+            // Edit and share are the window's to pass on.
             ItemRequest::Edit | ItemRequest::Share => {}
         }
     }
@@ -609,6 +613,7 @@ impl LibraryPage {
         // screenshot in the viewer.
         if item.kind.is_video() && item.is_online_only() {
             let (file, title) = (item.path.clone(), item.title.clone());
+            self.edit_the_download = false;
             self.download_and_play(file, title, cx);
         } else if item.kind.is_video() {
             viewer::close(cx);
@@ -673,7 +678,11 @@ impl LibraryPage {
                         page.listing.downloaded(&file);
                         let place = page.listing.items().iter().position(|i| i.path == file);
                         if let (true, Some(place)) = (asked_for, place) {
-                            page.open(place, cx);
+                            if std::mem::take(&mut page.edit_the_download) {
+                                crate::editor::open(file.clone(), cx);
+                            } else {
+                                page.open(place, cx);
+                            }
                         }
                     }
                     Err(e) => {
@@ -684,6 +693,22 @@ impl LibraryPage {
             });
         })
         .detach();
+    }
+
+    /// Opens the editor on the video `file` (#61). An online-only one is
+    /// downloaded first, as it is before it plays: the editor reads its
+    /// video at every step.
+    fn edit(&mut self, file: PathBuf, cx: &mut Context<Self>) {
+        let Some(item) = self.item(&file).filter(|item| item.kind.is_video()) else {
+            return;
+        };
+        if item.is_online_only() {
+            let title = item.title.clone();
+            self.edit_the_download = true;
+            self.download_and_play(file, title, cx);
+        } else {
+            crate::editor::open(file, cx);
+        }
     }
 
     /// Drops what the page held about files that are no longer listed.
@@ -1199,9 +1224,9 @@ impl LibraryPage {
                     },
                 ))
         });
-        // Edit is shown so that its place is known, and is off: nothing
-        // happens on a click. So is Share on a screenshot; a video's
-        // opens the share panel (#49).
+        // A video's Edit opens the editor (#61) and its Share the share
+        // panel (#49). A screenshot's are shown so that their place is
+        // known, and are off: nothing happens on a click.
         let is_video = item.kind.is_video();
         let not_yet = hovered.then(|| {
             let off = |id: ElementId, icon: IconName, name: &str| {
@@ -1216,7 +1241,15 @@ impl LibraryPage {
                 .top_1()
                 .right_1()
                 .gap_1()
-                .child(off(edit_id(place), IconName::Scissors, "Edit"))
+                .child(if is_video {
+                    Button::new(edit_id(place))
+                        .icon(IconName::Scissors)
+                        .xsmall()
+                        .tooltip(MENU_EDIT)
+                        .on_click(on_file!(|page, file, cx| page.edit(file, cx)))
+                } else {
+                    off(edit_id(place), IconName::Scissors, "Edit")
+                })
                 .child(if is_video {
                     Button::new(share_id(place))
                         .icon(IconName::Share2)
@@ -1328,7 +1361,11 @@ impl LibraryPage {
                 } else {
                     off(MENU_SHARE)
                 })
-                .item(off(MENU_EDIT))
+                .item(if video {
+                    entry(MENU_EDIT, |page, file, _, cx| page.edit(file, cx))
+                } else {
+                    off(MENU_EDIT)
+                })
                 .item(entry(MENU_RENAME, |_, file, window, cx| {
                     // The menu takes the keyboard back as it closes, so
                     // the field is put up once it has.
@@ -2541,7 +2578,7 @@ mod tests {
         let entries = [
             (MENU_PLAY, false),
             (MENU_SHARE, false),
-            (MENU_EDIT, true),
+            (MENU_EDIT, false),
             (MENU_RENAME, false),
             (MENU_KEEP, false),
             (MENU_SHOW_IN_FOLDER, false),
@@ -3726,5 +3763,45 @@ mod tests {
         click(player::KEEP, cx);
 
         assert_eq!(name(player::KEEP, cx), "Keep");
+    }
+
+    // The editor (#61).
+
+    #[gpui_kit::test]
+    fn an_online_only_video_is_downloaded_before_it_is_edited(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        f.pc.set_presence(&video, Presence::OnlineOnly);
+        f.start(cx);
+
+        hover(0, cx);
+        click(edit_id(0), cx);
+
+        until("opened the editor", cx, |cx| {
+            is_shown(crate::editor::EDITOR, cx)
+        });
+        assert_eq!(f.pc.downloaded(), [video]);
+        assert_eq!(shown(crate::editor::TITLE, cx), "Edit a");
+        // It is edited, not played.
+        assert!(!is_shown(player::PLAYER, cx));
+        assert!(!is_shown(online_only_id(0), cx));
+        assert!(!is_shown(NOTICE, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_video_that_cannot_be_downloaded_is_not_edited(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        f.pc.set_presence(&video, Presence::OnlineOnly);
+        f.pc.refuse(&video);
+        f.start(cx);
+
+        hover(0, cx);
+        click(edit_id(0), cx);
+
+        until("said so", cx, |cx| {
+            is_shown(NOTICE, cx) && shown(NOTICE, cx).contains("could not")
+        });
+        assert!(!is_shown(crate::editor::EDITOR, cx));
     }
 }

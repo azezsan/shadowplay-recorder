@@ -27,7 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::{
-    DecodeOptions, Decoded, Decoder, Error, Facts, MAX_PICTURE_WIDTH, Picture, SoundFormat,
+    DecodeOptions, Decoded, Decoding, Error, Facts, MAX_PICTURE_WIDTH, Picture, SoundFormat,
 };
 
 /// Pictures decoded ahead of the clock before the decoder rests.
@@ -231,6 +231,18 @@ impl Player {
             hardware: options.hardware,
             keep_hdr: options.keep_hdr,
         })?;
+        Self::open_over(Box::new(decoder), facts, sound, finish)
+    }
+
+    /// Plays whatever `decoding` gives: a video, or parts of one. `facts`
+    /// are what the player says of it, with the length it plays for, and
+    /// `sound` the device's format when there is sound to be the clock.
+    pub fn open_over(
+        decoder: Box<dyn Decoding>,
+        facts: Facts,
+        sound: Option<SoundFormat>,
+        finish: PictureFinish,
+    ) -> Result<Self, Error> {
         let has_picture = facts.picture.is_some();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -714,7 +726,7 @@ impl Shared {
 
     /// The decoder thread: keeps the queues topped up until the player is
     /// dropped.
-    fn decode(&self, mut decoder: Decoder, mut finish: PictureFinish) {
+    fn decode(&self, mut decoder: Box<dyn Decoding>, mut finish: PictureFinish) {
         let mut generation = 0;
         // Where the last seek went, until a picture comes from there.
         let mut sought: Option<Duration> = None;
