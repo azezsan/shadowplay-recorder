@@ -31,6 +31,7 @@ use recorder_core::recorder::Recorder;
 use recorder_core::recorder_process::ShortRecording;
 use recorder_core::session::GameWindow;
 use recorder_core::session::Phase;
+use recorder_core::session::Saved;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
@@ -235,5 +236,54 @@ fn note_saved<R: Recorder, W: GameWindow, H: Host>(
 ) {
     for saved in engine.take_saved_recordings() {
         library.index(|index| index.made(&saved.file, Kind::Recording));
+        note_match(&saved, library);
+    }
+}
+
+/// Notes a match recording's match id in the library's index (#44). The
+/// file's name carries it too, unless the recording could not be named.
+fn note_match(saved: &Saved, library: &LibraryFiles) {
+    if let Some(match_id) = &saved.match_id {
+        library.index(|index| index.of_match(&saved.file, match_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_saved_match_recording_s_match_id_goes_into_the_library_s_index() {
+        let folder = tempfile::TempDir::new().unwrap();
+        // A recording that could not be named stays as the recorder wrote it.
+        let file = folder.path().join("recording-1796756580.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let saved = Saved {
+            file: file.clone(),
+            marks: Vec::new(),
+            game: Some("Deadlock".into()),
+            started: SystemTime::now(),
+            match_id: Some("81038409".into()),
+        };
+
+        note_match(&saved, &library);
+        note_match(
+            &Saved {
+                file: folder.path().join("by hand.mp4"),
+                match_id: None,
+                ..saved
+            },
+            &library,
+        );
+
+        let noted = |name: &str| library.index(|index| index.match_id(&folder.path().join(name)));
+        assert_eq!(
+            noted("recording-1796756580.mp4").as_deref(),
+            Some("81038409")
+        );
+        assert_eq!(noted("by hand.mp4"), None);
     }
 }
