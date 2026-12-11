@@ -126,7 +126,9 @@ pub fn export_with(
     let source = source_of(&media)?;
     let edit = &options::trimmed(edit, options);
     let copyable = plan(edit, &media) == Plan::Copy;
-    let recipe = options::recipe(options, &source, edit.length(), copyable);
+    // Vertical 9:16 (#67): planned at the frame's size.
+    let (options, source) = &edit.exported_as(options, &source);
+    let recipe = options::recipe(options, source, edit.length(), copyable);
 
     let failed = |e| Error::new("could not write the export", e);
     std::fs::create_dir_all(&options.folder).map_err(failed)?;
@@ -137,7 +139,7 @@ pub fn export_with(
         media: &media,
         file: &temporary,
     };
-    let written = job.write(options, &source, recipe, &mut priority, progress, cancel);
+    let written = job.write(options, source, recipe, &mut priority, progress, cancel);
     let copied = match written {
         Ok(Some(copied)) => copied,
         Ok(None) => {

@@ -35,7 +35,7 @@ pub const SHAPE: f64 = 9.0 / 16.0;
 const WIDEST: u32 = 2160;
 /// How strongly the background is blurred: the side of the squares the
 /// picture is averaged over, as a share of the picture's shorter side.
-pub const BACKGROUND_SQUARE: f64 = 0.04;
+pub const BACKGROUND_SQUARE: f64 = 0.08;
 
 /// How a vertical frame is made from the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
