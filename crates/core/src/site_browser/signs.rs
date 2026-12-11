@@ -75,7 +75,7 @@ mod tests {
 
     #[test]
     fn an_ordinary_page_is_not_a_sign_in_page() {
-        assert!(!is_sign_in(&at("https://x.com/intent/post?text=hello")));
+        assert!(!is_sign_in(&at("https://x.com/intent/tweet?text=hello")));
         assert!(!is_sign_in(&at("https://x.com/home?next=/login")));
         assert!(!is_sign_in(&at("https://login.example.com/home")));
         assert!(!is_sign_in(&at("about:blank")));
