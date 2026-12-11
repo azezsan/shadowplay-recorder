@@ -5,7 +5,8 @@
 //! what the recorder lists and the other recorders found running, and sends
 //! it when it changes.
 //! It also notes each recording the engine saved in the library's index as
-//! one the app made.
+//! one the app made, and gives the engine the library's items for its
+//! retention rule to work on.
 //!
 //! A screenshot that was taken is answered here with the shutter sound.
 //! While one is being taken the engine is stepped many times a second, so
@@ -114,6 +115,12 @@ fn run(
     if let Some(file) = marks_file {
         engine.keep_marks_in(file);
     }
+    // The retention rule works on what the library's index says the app
+    // made and the user has not kept.
+    engine.manage_library({
+        let library = library.clone();
+        move |root| library.items(root)
+    });
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();

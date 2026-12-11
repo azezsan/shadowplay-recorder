@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
-use recorder_core::library::{Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+use recorder_core::library::{self, Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
@@ -80,6 +80,14 @@ impl LibraryFiles {
         // A panic elsewhere leaves the index usable: each call is one
         // whole transaction.
         work(&mut self.index.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The library under `root` as it is now, or `None` when the folder
+    /// cannot be read. The folder is walked before the index is taken, so
+    /// a slow disk holds nobody else up.
+    pub fn items(&self, root: &Path) -> Option<Vec<Item>> {
+        let files = library::scan(root).ok()?;
+        Some(self.index(|index| index.list(root, files)))
     }
 }
 
