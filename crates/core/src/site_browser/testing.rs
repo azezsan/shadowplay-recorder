@@ -399,24 +399,15 @@ impl Host for RealHost {
     }
 }
 
-/// Writes a one-second video into `folder` and returns its path.
+/// Writes a video file into `folder` and returns its path.
 ///
-/// It is made with the `ffmpeg` command when there is one. Without it, the
-/// file is the smallest MP4 that is still an MP4: its boxes and no frames.
-/// The media crate (#25) can take this over once it is merged.
+/// The sites' tests only send the file and compare what arrived, so it is
+/// the smallest MP4 that is still an MP4: its boxes and no frames. It is
+/// the same file on every machine, and nothing but the media crate runs
+/// FFmpeg.
 pub fn test_video(folder: &Path) -> PathBuf {
     let path = folder.join("clip.mp4");
-    let made = Command::new("ffmpeg")
-        .args(["-loglevel", "error", "-y", "-f", "lavfi"])
-        .args(["-i", "testsrc=duration=1:size=320x240:rate=30"])
-        .args(["-c:v", "mpeg4", "-movflags", "+faststart"])
-        .arg(&path)
-        .stdin(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    if !made {
-        std::fs::write(&path, bare_mp4()).unwrap();
-    }
+    std::fs::write(&path, bare_mp4()).unwrap();
     path
 }
 
