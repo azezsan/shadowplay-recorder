@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
 use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
-use recorder_render::{Renderer, Size};
+use recorder_render::{EditCanvas, Renderer, ShownEdit, Size};
 
 use super::sound;
 
@@ -74,10 +74,19 @@ impl Room {
 /// frame of its own shape, no larger than the room.
 fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
     let mut canvas = renderer.canvas();
+    finished_by(move |picture, size| canvas.draw(picture, size), room)
+}
+
+/// A player's pictures, each drawn by `draw` into a frame of its own
+/// shape, no larger than the room.
+fn finished_by(
+    mut draw: impl FnMut(&Picture, Size) -> Result<Picture, recorder_render::Error> + Send + 'static,
+    room: Room,
+) -> PictureFinish {
     let mut failed = false;
     Box::new(move |picture| {
         let size = Size::of(&picture).within(room.get());
-        match canvas.draw(&picture, size) {
+        match draw(&picture, size) {
             Ok(frame) => frame,
             Err(e) => {
                 if !failed {
@@ -246,9 +255,15 @@ impl Playback {
     /// play one after another as one video: paused on the first picture
     /// and heard, as [`open`](Self::open) does a whole video. Every time
     /// its player takes or gives is a time in that result.
+    ///
+    /// Each picture is drawn as `shown` has it when the picture is
+    /// decoded (#66): the edit the parts are of, which its owner may
+    /// change while this plays. A picture already drawn stays as it is
+    /// until the player is sent to its time again.
     pub fn open_parts(
         video: &Path,
         parts: Vec<Range<Duration>>,
+        shown: &ShownEdit,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -261,7 +276,13 @@ impl Playback {
             ..PlayerOptions::default()
         };
         let finish = match &renderer {
-            Some(renderer) => drawn_by(renderer, room.clone()),
+            Some(renderer) => {
+                let mut canvas = EditCanvas::new(renderer, shown.clone());
+                finished_by(
+                    move |picture, size| canvas.draw(picture, size),
+                    room.clone(),
+                )
+            }
             None => Box::new(|picture| picture),
         };
         let player = Player::open_parts(video, options, parts, finish)?;

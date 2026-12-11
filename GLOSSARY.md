@@ -439,6 +439,14 @@ _Avoid_: Ranges, content
 A picture in a video file that can be decoded by itself. A copy without re-encoding can only begin on one.
 _Avoid_: I-frame, sync point
 
+**Zoom**:
+What makes a part show one area of its picture, filling the frame. It eases in at the part's start and out at its end.
+_Avoid_: Crop, magnify, punch-in
+
+**Area**:
+The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
+_Avoid_: Region, rectangle, viewport
+
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
