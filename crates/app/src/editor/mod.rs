@@ -26,6 +26,8 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Speed, reverse and hold (#64).
+pub mod pace;
 // Export options (#63).
 pub mod export_panel;
 // Zoom (#66).
@@ -40,7 +42,6 @@ pub mod transitions;
 pub mod sound;
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -153,6 +154,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Speed, reverse and hold (#64).
+    sliders: pace::Sliders,
     // Colours (#68).
     colours: colours::Panel,
 }
@@ -165,8 +168,8 @@ struct Open {
     /// Why the video cannot be edited, when it cannot.
     error: Option<String>,
     playback: Option<Playback>,
-    /// The footage the preview plays: the edit's, as of when it opened.
-    footage: Vec<Range<Duration>>,
+    /// The runs the preview plays: the edit's, as of when it opened.
+    runs: Vec<edit::pace::Run>,
     /// The places of the chosen parts.
     chosen: BTreeSet<usize>,
     /// The export being made.
@@ -174,6 +177,8 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
+    // Speed, reverse and hold (#64).
+    pacing: pace::Pacing,
     // Export options (#63).
     exporting: export_panel::Exporting,
 
@@ -226,10 +231,10 @@ impl Open {
         if let Some(old) = self.playback.take() {
             old.close(cx);
         }
-        self.footage = self.history.edit().footage();
+        self.runs = self.history.edit().runs();
         self.shown.set(self.edit_to_show());
-        // Sound and joined clips (#70): the edit's pictures, from every
-        // video it holds, with its sound mixed.
+        // Sound and joined clips (#70): the edit's pictures, each at its
+        // pace (#64) and from every video it holds, with its sound mixed.
         self.sound_previewed();
         match Playback::open_edit(self.history.edit(), &self.shown, cx) {
             Ok(playback) => {
@@ -280,6 +285,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            sliders: pace::Sliders::new(cx),
             colours: colours::Panel::new(cx),
         };
         #[cfg(test)]
@@ -319,6 +325,7 @@ impl EditorView {
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
             drafting: drafts::Drafting::of(&untouched, draft),
+            pacing: pace::Pacing::of(&video),
             exporting: export_panel::Exporting::default(),
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
@@ -331,7 +338,7 @@ impl EditorView {
             title,
             error,
             playback: None,
-            footage: Vec::new(),
+            runs: Vec::new(),
             chosen: BTreeSet::new(),
             job: None,
             said: None,
@@ -377,6 +384,15 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // One sheet beside the picture at a time (#64): another that
+        // opens shuts the speed sheet.
+        if matches!(
+            request,
+            Request::Colours | Request::ZoomSheet | Request::DrawZoom | Request::TransitionSheet
+        ) && let Some(open) = &mut self.open
+        {
+            open.close_speed_sheet();
+        }
         // Colours (#68).
         if self.asked_of_colours(request, cx) {
             return;
@@ -410,7 +426,8 @@ impl EditorView {
             Request::Undo => return self.change(History::undo, cx),
             Request::Redo => return self.change(History::redo, cx),
             Request::StepBack => {
-                // Out of the zoom sheet first (#66), then out of the choice.
+                // Out of the zoom sheet first (#66), then out of the speed
+                // sheet (#64), then out of the choice.
                 // Blur (#69): and before either, out of drawing a box and
                 // out of the choice of a chip.
                 if !self.blur_steps_back(cx)
@@ -420,10 +437,17 @@ impl EditorView {
                     && !self.transitions_step_back(cx)
                     && let Some(open) = &mut self.open
                 {
-                    open.chosen.clear();
+                    open.step_back();
                 }
                 return;
             }
+            // Speed, reverse and hold (#64).
+            Request::SpeedSheet
+            | Request::Speed(_)
+            | Request::Reverse
+            | Request::Smooth(_)
+            | Request::Hold
+            | Request::HoldLength(_) => return self.pace(request, cx),
             // Zoom (#66).
             Request::ZoomSheet => return self.zoom_sheet(cx),
             Request::DrawZoom => return self.draw_zoom(cx),
@@ -488,6 +512,13 @@ impl EditorView {
             | Request::Undo
             | Request::Redo
             | Request::StepBack => {}
+            // Speed, reverse and hold (#64).
+            Request::SpeedSheet
+            | Request::Speed(_)
+            | Request::Reverse
+            | Request::Smooth(_)
+            | Request::Hold
+            | Request::HoldLength(_) => {}
             // Zoom (#66).
             Request::ZoomSheet
             | Request::ZoomBy(_)
@@ -540,7 +571,7 @@ impl EditorView {
             open.blur.chosen = None;
         }
         open.said = None;
-        if after.footage() != open.footage {
+        if after.runs() != open.runs {
             // Joined clips (#70): a place is followed into the video it is
             // of.
             let to = after.moved_from(&before, at);
@@ -710,9 +741,11 @@ impl EditorView {
         let edit = open.history.edit();
         let length = edit.length().max(0.001);
         let count = edit.parts.len();
+        // Each part is as wide as the time it plays for (#64).
+        let lengths = edit.lengths();
         let cards = edit.parts.iter().enumerate().map(|(place, part)| {
             let chosen = open.chosen.contains(&place);
-            let text = time_text(edit::time(part.length()));
+            let text = pace::card_text(part, lengths[place]);
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
             // Transitions (#71): said after it, in the same places.
@@ -725,7 +758,7 @@ impl EditorView {
                 .aria_label(format!("Part {} of {count}, {text}{zoomed}", place + 1))
                 .aria_selected(chosen)
                 .test_support()
-                .w(relative((part.length() / length) as f32))
+                .w(relative((lengths[place] / length) as f32))
                 .min_w(px(6.))
                 .h_full()
                 .overflow_hidden()
@@ -783,6 +816,7 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        self.follow_the_edit(window, cx);
         // Colours (#68).
         self.follow_the_colours(window, cx);
         // Sound (#70).
@@ -901,6 +935,8 @@ impl Render for EditorView {
             .gap_3()
             .child(preview.min_w_0())
             .children(self.zoom_sheet_shown(open, cx))
+            // The speed sheet opens beside the picture too (#64).
+            .children(self.speed_sheet(open, cx))
             // Colours (#68).
             .children(self.colours_panel(cx))
             // Sound (#70).
@@ -960,6 +996,8 @@ impl Render for EditorView {
                     )
                     .on_click(ask(Request::Delete)),
             )
+            // Speed, reverse and hold (#64).
+            .children(self.pace_tiles(open, cx))
             // Zoom (#66).
             .child(self.zoom_tile(open, cx))
             // Blur (#69).

@@ -323,7 +323,7 @@ impl Playback {
             None => Box::new(|picture| picture),
         };
         let player =
-            Player::open_edit(edit.pictures(), plan, options, finish).map_err(|e| e.to_string())?;
+            Player::open_edit(recorder_render::clips(edit), plan, options, finish).map_err(|e| e.to_string())?;
         let loudness = sound::loudness(cx);
         player.set_volume(loudness.volume);
         player.set_muted(loudness.muted);

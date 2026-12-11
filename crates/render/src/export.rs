@@ -530,9 +530,11 @@ pub fn sound_plan(edit: &Edit) -> Result<SoundPlan, Error> {
         let weights = sound::weights(&stretch.levels, count);
         stretches.push(SoundStretch {
             file: stretch.file,
-            range: edit::time(stretch.start)..edit::time(stretch.end),
+            // Each at its pace (#64).
+            pieces: stretch.runs.iter().map(crate::piece).collect(),
             mix: weights.mix,
             own: weights.own,
+            follows: stretch.follows,
         });
     }
     Ok(SoundPlan {

@@ -1,8 +1,9 @@
 //! The sound of an edit, mixed (#70): what its preview plays and what its
 //! export writes, from the same code.
 //!
-//! A [`SoundPlan`] says what is heard: stretches of video files, each with
-//! how much of each of its sound tracks goes into the mix, the fades at
+//! A [`SoundPlan`] says what is heard: stretches of video files, each as
+//! [`Piece`]s played at their own pace (#64) and with how much of each of
+//! its sound tracks goes into the mix, the fades at
 //! the edit's two ends, and the sound files added at times of their own.
 //! An [`EditSound`] gives that as blocks of samples in edit time: the mix,
 //! and beside it each track by itself for an export that carries them.
@@ -22,15 +23,16 @@
 //!   opened fails the whole sound rather than going unheard.
 //! - The mix is held between -1 and 1.
 //!
-//! Every output has one format. A track is placed by its own timestamps,
-//! to the sample: a hole in it is silence.
+//! Every output has one format. A stretch's pace is a [`PacedSound`]'s:
+//! pitch kept at any speed, and silence for a piece played backwards or
+//! held. A track is placed by its own timestamps, to the sample: a hole in
+//! it is silence.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::{Error, SoundFormat, SoundReader};
+use crate::{Error, PacedSound, Piece, SoundFormat};
 
 /// How long the sound takes to go down to nothing before a cut, and to
 /// come back after it.
@@ -55,6 +57,16 @@ pub struct SoundPlan {
 }
 
 impl SoundPlan {
+    /// Nothing heard: for pictures alone.
+    pub fn none() -> Self {
+        Self {
+            stretches: Vec::new(),
+            added: Vec::new(),
+            fade_in: Duration::ZERO,
+            fade_out: Duration::ZERO,
+        }
+    }
+
     /// Whether anything can be heard: a video in it has a sound track, or
     /// a sound was added. Reads each file's facts.
     pub fn has_sound(&self) -> Result<bool, Error> {
@@ -75,17 +87,29 @@ impl SoundPlan {
     }
 }
 
-/// A stretch of one video file.
+/// A stretch of one video file that runs on as it plays: forward pieces
+/// that go on from each other in the file, or silent ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SoundStretch {
     pub file: PathBuf,
-    /// Times in the file.
-    pub range: Range<Duration>,
+    /// How the file goes by, in the order it plays.
+    pub pieces: Vec<Piece>,
     /// How much of each of the file's sound tracks goes into the mix,
     /// first track first. A track past the end of the list is left out.
     pub mix: Vec<f32>,
     /// How loud each track is by itself, beside the mix.
     pub own: Vec<f32>,
+    /// It goes on in the file from the stretch before, which only has
+    /// other weights: no cut is heard, the weights move from those to
+    /// these.
+    pub follows: bool,
+}
+
+impl SoundStretch {
+    /// How long it plays for.
+    pub fn length(&self) -> Duration {
+        self.pieces.iter().map(|piece| piece.length).sum()
+    }
 }
 
 /// A sound file heard over the edit.
@@ -121,21 +145,18 @@ pub struct EditSound {
     /// The sample frame of the edit at which each stretch starts, and
     /// after the last one the frame at which the edit ends.
     starts: Vec<usize>,
-    /// One per video file.
-    feeds: HashMap<PathBuf, Feed>,
     added: Vec<Added>,
     /// The next sample frame of the edit to come out.
     at: usize,
-    /// The stretch a feed is running in, and the frame after the last one
+    /// The stretch being read, its feed, and the frame after the last one
     /// read from it.
-    running: Option<(usize, usize)>,
+    running: Option<(usize, Feed, usize)>,
 }
 
 struct Added {
     feed: Feed,
     /// The sample frames of the edit it is heard over.
     frames: Range<usize>,
-    from: Duration,
     /// The frame after the last one read from its feed.
     running: Option<usize>,
 }
@@ -148,22 +169,18 @@ impl EditSound {
         let frame = |time: Duration| (time.as_secs_f64() * rate).round() as usize;
         let mut starts = vec![0];
         let mut length = Duration::ZERO;
-        let mut feeds = HashMap::new();
         for stretch in &plan.stretches {
-            length += stretch.range.end.saturating_sub(stretch.range.start);
+            length += stretch.length();
             starts.push(frame(length));
-            if !feeds.contains_key(&stretch.file) {
-                feeds.insert(stretch.file.clone(), Feed::open(&stretch.file, format)?);
-            }
         }
         let end = frame(length);
         let mut added = Vec::new();
         for sound in &plan.added {
             let start = frame(sound.at).min(end);
+            let heard = Piece::as_it_is(sound.from..sound.from + sound.length);
             added.push(Added {
-                feed: Feed::open(&sound.file, format)?,
+                feed: Feed::open(&sound.file, format, &[heard])?,
                 frames: start..(start + frame(sound.length)).min(end),
-                from: sound.from,
                 running: None,
             });
         }
@@ -172,7 +189,6 @@ impl EditSound {
             format,
             beside,
             starts,
-            feeds,
             added,
             at: 0,
             running: None,
@@ -230,31 +246,19 @@ impl EditSound {
 
         // The stretch's own tracks.
         let stretch = &self.plan.stretches[place];
-        let follows = |before: usize| {
-            let (before, after) = (
-                &self.plan.stretches[before],
-                &self.plan.stretches[before + 1],
-            );
-            before.file == after.file && before.range.end == after.range.start
-        };
-        let follows_the_last = place > 0 && follows(place - 1);
-        let followed = place + 1 < self.plan.stretches.len() && follows(place);
-        let feed = self
-            .feeds
-            .get_mut(&stretch.file)
-            .expect("every stretch's file has a feed");
-        if self.running != Some((place, self.at)) {
-            // Footage that runs on from the stretch before is read on;
-            // anything else is found in the file.
-            let runs_on =
-                follows_the_last && self.at == first && self.running == Some((place - 1, first));
-            if !runs_on {
-                let into = Duration::from_secs_f64((self.at - first) as f64 / rate);
-                feed.start(stretch.range.start + into)?;
+        let follows_the_last = place > 0 && stretch.follows;
+        let followed = (self.plan.stretches.get(place + 1)).is_some_and(|next| next.follows);
+        let mut running = match self.running.take() {
+            Some(running) if running.0 == place && running.2 == self.at => running,
+            _ => {
+                let mut feed = Feed::open(&stretch.file, self.format, &stretch.pieces)?;
+                feed.start(Duration::from_secs_f64((self.at - first) as f64 / rate))?;
+                (place, feed, self.at)
             }
-        }
-        let heard = feed.read(frames)?;
-        self.running = Some((place, self.at + frames));
+        };
+        let heard = running.1.read(frames)?;
+        running.2 = self.at + frames;
+        self.running = Some(running);
 
         let cut_fade = ((CUT_FADE.as_secs_f64() * rate).round() as usize).max(1);
         let fade_in = self.plan.fade_in.as_secs_f64() * rate;
@@ -331,7 +335,7 @@ impl EditSound {
             }
             if added.running != Some(from) {
                 let into = Duration::from_secs_f64((from - added.frames.start) as f64 / rate);
-                added.feed.start(added.from + into)?;
+                added.feed.start(into)?;
             }
             let heard = added.feed.read(until - from)?;
             added.running = Some(until);
@@ -359,13 +363,16 @@ impl EditSound {
     }
 }
 
-/// Every sound track of one file, read from a time on as sample frames
-/// that line up: frame `n` of every track is heard at the same moment.
+/// Every sound track of one file, paced as its pieces say, read from a
+/// time on as sample frames that line up: frame `n` of every track is
+/// heard at the same moment.
 struct Feed {
-    reader: SoundReader,
+    /// `None` for a file with no sound track.
+    paced: Option<PacedSound>,
     channels: usize,
     rate: f64,
-    /// The time in the file of the first frame after [`start`](Self::start).
+    /// The time in the pieces of the first frame after
+    /// [`start`](Self::start).
     from: Duration,
     /// How many frames were handed out since then.
     given: usize,
@@ -376,11 +383,16 @@ struct Feed {
 }
 
 impl Feed {
-    fn open(file: &Path, format: SoundFormat) -> Result<Self, Error> {
+    fn open(file: &Path, format: SoundFormat, pieces: &[Piece]) -> Result<Self, Error> {
         let media = crate::open(file)?;
         let tracks = media.facts().sound_tracks.len();
+        let formats = vec![format; tracks];
+        let paced = match tracks {
+            0 => None,
+            _ => Some(PacedSound::new(media.sound_reader(&formats)?, &formats, pieces)),
+        };
         Ok(Self {
-            reader: media.sound_reader(&vec![format; tracks])?,
+            paced,
             channels: usize::from(format.channels).max(1),
             rate: f64::from(format.sample_rate),
             from: Duration::ZERO,
@@ -390,16 +402,16 @@ impl Feed {
         })
     }
 
-    /// Continues from `from`, a time in the file.
+    /// Continues from `from`, a time in the pieces as they play.
     fn start(&mut self, from: Duration) -> Result<(), Error> {
         self.from = from;
         self.given = 0;
         for held in &mut self.held {
             held.clear();
         }
-        self.ended = self.held.is_empty();
-        if !self.ended {
-            self.reader.seek(from)?;
+        self.ended = self.paced.is_none();
+        if let Some(paced) = &mut self.paced {
+            paced.seek(from);
         }
         Ok(())
     }
@@ -413,7 +425,11 @@ impl Feed {
             && self.held.iter().any(|held| held.len() < wanted)
             && self.held.iter().all(|held| held.len() < most)
         {
-            let Some((track, sound)) = self.reader.next()? else {
+            let next = match &mut self.paced {
+                Some(paced) => paced.next()?,
+                None => None,
+            };
+            let Some((track, sound)) = next else {
                 self.ended = true;
                 break;
             };

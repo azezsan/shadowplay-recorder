@@ -25,12 +25,12 @@
 //! and for the export alike, and fades every cut for a few milliseconds
 //! there so that it does not click.
 
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use super::pace::{self, Run, Way};
 use super::{Edit, Part, time};
 
 /// How many sound tracks of a video have a level: a recording's full mix
@@ -137,14 +137,26 @@ pub struct AddedSound {
     pub length: f64,
 }
 
-/// A stretch of one video heard at one set of levels.
+/// A stretch of one video heard at one set of levels, that runs on in the
+/// source as it plays (#64): its runs go on from each other, or are all
+/// silent. Anything else between two stretches is a cut.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stretch {
     pub file: PathBuf,
-    /// Times in the file, in seconds.
-    pub start: f64,
-    pub end: f64,
+    /// How the source goes by, with edit times.
+    pub runs: Vec<Run>,
     pub levels: Levels,
+    /// It goes on from the stretch before in the same video, which only
+    /// has other levels: no cut is heard there, the levels move.
+    pub follows: bool,
+}
+
+/// The runs of the parts of one video that follow each other in the
+/// edit: what its pictures are decoded from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    pub file: PathBuf,
+    pub runs: Vec<Run>,
 }
 
 /// Everything that decides what an edit sounds like.
@@ -261,13 +273,8 @@ impl Edit {
         }
         self.joined.push(file.to_path_buf());
         self.parts.push(Part {
-            start: 0.0,
-            end: length.as_secs_f64(),
-            zoom: None,
-            levels: None,
             clip: self.joined.len(),
-            colours: None,
-            transition: None,
+            ..Part::new(0.0, length.as_secs_f64())
         });
         true
     }
@@ -280,13 +287,22 @@ impl Edit {
         }
     }
 
-    /// Each part as the file it is from and its times there, in order:
-    /// what the edit's pictures are decoded from.
-    pub fn pictures(&self) -> Vec<(PathBuf, Range<Duration>)> {
-        self.parts
-            .iter()
-            .map(|part| (self.file_of(part).to_path_buf(), part.range()))
-            .collect()
+    /// The parts as runs of the videos they are of, each video's parts
+    /// that follow each other in the edit together, in order.
+    pub fn clips(&self) -> Vec<Clip> {
+        let mut clips: Vec<Clip> = Vec::new();
+        let mut from = 0;
+        let all = pace::part_runs(self);
+        for place in 1..=self.parts.len() {
+            if place == self.parts.len() || self.parts[place].clip != self.parts[from].clip {
+                clips.push(Clip {
+                    file: self.file_of(&self.parts[from]).to_path_buf(),
+                    runs: pace::joined(all[from..place].iter().flatten()),
+                });
+                from = place;
+            }
+        }
+        clips
     }
 
     /// Where what played at the edit time `at` of `before` plays in this
@@ -294,40 +310,37 @@ impl Edit {
     /// the start of the next thing that is, or the end.
     pub fn moved_from(&self, before: &Edit, at: f64) -> f64 {
         let clip = before.parts[before.part_at(at)].clip;
-        let source = before.source_time(at);
-        let mut edit_time = 0.0;
-        for part in &self.parts {
-            if part.clip > clip {
-                break;
-            }
-            if part.clip == clip && source < part.end {
-                return edit_time + (source - part.start).max(0.0);
-            }
-            edit_time += part.length();
-        }
-        edit_time
+        pace::edit_time_in(self, clip, before.source_time(at))
     }
 
     /// Everything that decides what the edit sounds like.
     pub fn heard(&self) -> Heard {
         let mut stretches: Vec<Stretch> = Vec::new();
         let mut clip = 0;
-        for (place, part) in self.parts.iter().enumerate() {
+        for (place, runs) in pace::part_runs(self).into_iter().enumerate() {
+            let part = &self.parts[place];
             let levels = self.levels_of(place);
-            match stretches.last_mut() {
-                Some(last)
-                    if clip == part.clip && last.end == part.start && last.levels == levels =>
-                {
-                    last.end = part.end;
+            for run in runs {
+                let heard = |run: &Run| matches!(run.way, Way::Forward { .. });
+                let (goes_on, follows) = match stretches.last().and_then(|last| last.runs.last()) {
+                    Some(last) if clip == part.clip => match (heard(last), heard(&run)) {
+                        (true, true) => (last.until == run.source, last.until == run.source),
+                        (false, false) => (true, false),
+                        _ => (false, false),
+                    },
+                    _ => (false, false),
+                };
+                match stretches.last_mut() {
+                    Some(last) if goes_on && last.levels == levels => last.runs.push(run),
+                    _ => stretches.push(Stretch {
+                        file: self.file_of(part).to_path_buf(),
+                        runs: vec![run],
+                        levels,
+                        follows,
+                    }),
                 }
-                _ => stretches.push(Stretch {
-                    file: self.file_of(part).to_path_buf(),
-                    start: part.start,
-                    end: part.end,
-                    levels,
-                }),
+                clip = part.clip;
             }
-            clip = part.clip;
         }
         Heard {
             stretches,
@@ -566,18 +579,74 @@ mod tests {
         assert!(edit.split(12.0));
         assert!(edit.delete(&[1]));
 
-        let secs = Duration::from_secs;
-        assert_eq!(
-            edit.pictures(),
-            [
-                (PathBuf::from("video.mp4"), secs(0)..secs(10)),
-                (PathBuf::from("other.mp4"), secs(2)..secs(6)),
-            ]
-        );
+        let clips = edit.clips();
+        let files: Vec<_> = clips.iter().map(|clip| clip.file.clone()).collect();
+        assert_eq!(files, [PathBuf::from("video.mp4"), PathBuf::from("other.mp4")]);
+        let spans = |clip: &Clip| (clip.runs[0].source, clip.runs.last().unwrap().until);
+        assert_eq!(spans(&clips[0]), (0.0, 10.0));
+        assert_eq!(spans(&clips[1]), (2.0, 6.0));
+        assert_eq!(clips[1].runs[0].at, 10.0);
     }
 
     #[test]
-    fn footage_of_two_videos_is_never_joined_into_one_stretch() {
+    fn runs_of_two_videos_are_never_one_even_where_their_times_meet() {
+        let mut edit = Edit::of(Path::new("video.mp4"), Duration::from_secs(2));
+        edit.join(Path::new("other.mp4"), Duration::from_secs(6));
+        edit.split(4.0);
+        // Keeps 0 to 2 s of the video, then 2 to 6 s of the other.
+        edit.delete(&[1]);
+
+        assert_eq!(edit.runs().len(), 2);
+        assert_eq!(edit.clips().len(), 2);
+    }
+
+    #[test]
+    fn a_joined_clip_plays_at_its_own_pace() {
+        let mut edit = ten_seconds();
+        edit.join(Path::new("other.mp4"), Duration::from_secs(6));
+        assert!(edit.set_speed(&[1], 2.0));
+
+        assert_eq!(edit.length(), 13.0);
+        let heard = edit.heard();
+        assert_eq!(heard.stretches.len(), 2);
+        assert_eq!(heard.stretches[1].file, PathBuf::from("other.mp4"));
+        assert_eq!(heard.stretches[1].runs[0].length, 3.0);
+        // 2 s into the joined clip at double speed is 11 s into the edit.
+        let mut cut = edit.clone();
+        cut.split(5.0);
+        cut.delete(&[0]);
+        assert_eq!(cut.moved_from(&edit, 11.0), 6.0);
+    }
+
+    #[test]
+    fn a_part_played_backwards_is_a_silent_stretch_between_cuts() {
+        let mut edit = ten_seconds();
+        edit.split(4.0);
+        edit.split(7.0);
+        assert!(edit.reverse(&[1], 60.0));
+
+        let heard = edit.heard();
+
+        assert_eq!(heard.stretches.len(), 3);
+        assert!(heard.stretches.iter().all(|stretch| !stretch.follows));
+        assert!(matches!(heard.stretches[1].runs[0].way, Way::Backward { .. }));
+    }
+
+    #[test]
+    fn a_part_with_levels_of_its_own_follows_on_from_the_one_before() {
+        let mut edit = ten_seconds();
+        edit.split(4.0);
+        edit.set_level(&[1], 1, MUTED);
+
+        let heard = edit.heard();
+
+        assert_eq!(heard.stretches.len(), 2);
+        assert!(!heard.stretches[0].follows);
+        assert!(heard.stretches[1].follows);
+    }
+
+    #[test]
+    fn footage_of_two_videos_is_never_joined_into_one_piece() {
         let mut edit = Edit::of(Path::new("video.mp4"), Duration::from_secs(2));
         edit.join(Path::new("other.mp4"), Duration::from_secs(6));
         edit.split(4.0);
@@ -618,10 +687,8 @@ mod tests {
         // The first cut removed nothing and changed no level: one stretch.
         assert_eq!(heard.stretches.len(), 2);
         assert_eq!(heard.stretches[0].file, PathBuf::from("video.mp4"));
-        assert_eq!(
-            (heard.stretches[0].start, heard.stretches[0].end),
-            (0.0, 7.0)
-        );
+        let runs = &heard.stretches[0].runs;
+        assert_eq!((runs[0].source, runs.last().unwrap().until), (0.0, 7.0));
         assert_eq!(heard.stretches[0].levels, Levels::default());
         assert_eq!(heard.stretches[1].levels.0[1], MUTED);
         assert_eq!((heard.fade_in, heard.fade_out), (1.0, 2.0));

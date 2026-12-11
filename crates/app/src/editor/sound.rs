@@ -18,7 +18,6 @@
 //!   still playing if it was.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
@@ -87,14 +86,10 @@ impl gpui_kit::Global for PickedFile {}
 pub(super) struct Tool {
     /// The sheet, while it is open.
     sheet: Option<Sheet>,
-    /// What the preview was opened to show and play: when that changes
-    /// it is opened again.
-    previewed: Option<Previewed>,
+    /// Everything that decided the sound the preview was opened to play:
+    /// when that changes it is opened again.
+    previewed: Option<Heard>,
 }
-
-/// What the preview plays: the edit's pictures, each a file and a
-/// stretch of it, and everything that decides its sound.
-type Previewed = (Vec<(PathBuf, std::ops::Range<Duration>)>, Heard);
 
 /// The open sound sheet.
 struct Sheet {
@@ -177,16 +172,13 @@ impl Open {
     /// Notes what the preview is being opened on.
     pub(super) fn sound_previewed(&mut self) {
         let edit = self.history.edit();
-        self.sound.previewed = Some((edit.pictures(), edit.heard()));
+        self.sound.previewed = Some(edit.heard());
     }
 
-    /// Whether `edit` would show or sound different from what the
-    /// preview was opened on.
+    /// Whether `edit` would sound different from what the preview was
+    /// opened on.
     pub(super) fn sound_differs(&self, edit: &Edit) -> bool {
-        self.sound
-            .previewed
-            .as_ref()
-            .is_none_or(|(pictures, heard)| *pictures != edit.pictures() || *heard != edit.heard())
+        (self.sound.previewed.as_ref()).is_none_or(|heard| *heard != edit.heard())
     }
 }
 

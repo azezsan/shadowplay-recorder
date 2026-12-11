@@ -34,6 +34,8 @@ mod history;
 pub mod keys;
 // Drafts (#62).
 pub mod drafts;
+// Speed, reverse and hold (#64).
+pub mod pace;
 // Zoom (#66).
 pub mod zoom;
 // Blur (#69).
@@ -112,6 +114,20 @@ pub struct Part {
     /// this time is not part of it.
     pub end: f64,
 
+    // Speed, reverse and hold (#64). The rules are in `pace`.
+    /// How many times as fast as the source it plays: 1 is as recorded.
+    #[serde(default = "pace::normal", skip_serializing_if = "pace::is_normal")]
+    pub speed: f64,
+    /// Whether it plays backwards, from its end to its start, in silence.
+    #[serde(default, skip_serializing_if = "pace::is_off")]
+    pub reversed: bool,
+    /// For a hold, how long its one picture stays, in seconds: the picture
+    /// the source shows at `start`. Nothing for a part that plays.
+    #[serde(default, skip_serializing_if = "pace::is_nothing")]
+    pub hold: f64,
+    /// Whether its speed eases into a neighbour's that plays at another.
+    #[serde(default, skip_serializing_if = "pace::is_off")]
+    pub smooth: bool,
     // ---- Zoom (#66) ----
     /// The area of the picture the part shows, filling the frame. `None`
     /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
@@ -141,6 +157,25 @@ pub struct Part {
 }
 
 impl Part {
+    /// The stretch of the source from `start` to `end`, played as recorded.
+    pub fn new(start: f64, end: f64) -> Self {
+        Self {
+            start,
+            end,
+            speed: pace::NORMAL,
+            reversed: false,
+            hold: 0.0,
+            smooth: false,
+            zoom: None,
+            colours: None,
+            transition: None,
+            levels: None,
+            clip: 0,
+        }
+    }
+
+    /// How much of the source it holds, in seconds. How long it plays for
+    /// is [`Edit::lengths`]: that depends on its speed.
     pub fn length(&self) -> f64 {
         self.end - self.start
     }
@@ -161,16 +196,7 @@ impl Edit {
     pub fn of(source: &Path, length: Duration) -> Self {
         Self {
             source: source.to_path_buf(),
-            parts: vec![Part {
-                start: 0.0,
-                end: length.as_secs_f64(),
-                zoom: None,
-                levels: None,
-                clip: 0,
-                colours: None,
-                // Transitions (#71).
-                transition: None,
-            }],
+            parts: vec![Part::new(0.0, length.as_secs_f64())],
             blurs: Vec::new(),
             colours: colours::Colours::default(),
             levels: sound::Levels::default(),
@@ -183,17 +209,17 @@ impl Edit {
 
     /// How long the result runs, in seconds.
     pub fn length(&self) -> f64 {
-        self.parts.iter().map(Part::length).sum()
+        self.lengths().iter().sum()
     }
 
     /// The edit time at which each part starts.
     pub fn starts(&self) -> Vec<f64> {
         let mut at = 0.0;
-        self.parts
+        self.lengths()
             .iter()
-            .map(|part| {
+            .map(|length| {
                 let start = at;
-                at += part.length();
+                at += length;
                 start
             })
             .collect()
@@ -208,40 +234,36 @@ impl Edit {
 
     /// The time in the source that plays at the edit time `at`.
     pub fn source_time(&self, at: f64) -> f64 {
-        let place = self.part_at(at);
-        let part = self.parts[place];
-        (part.start + (at - self.starts()[place]).max(0.0)).min(part.end)
+        pace::source_time(self, at)
     }
 
     /// The edit time at which the source's time `source` plays. A time
     /// that was cut out gives the start of the next part that is kept, and
     /// one after the last part the end of the edit.
     pub fn edit_time(&self, source: f64) -> f64 {
-        let mut at = 0.0;
-        for part in &self.parts {
-            if source < part.end {
-                return at + (source - part.start).max(0.0);
-            }
-            at += part.length();
-        }
-        at
+        pace::edit_time(self, source)
     }
 
     /// Cuts the part playing at the edit time `at` in two there. Returns
     /// whether it did: a cut within [`CUTS_APART`] of another, or one that
-    /// would leave a part shorter than [`SHORTEST_PART`], is ignored.
+    /// would leave a part shorter than [`SHORTEST_PART`], is ignored, and
+    /// so is one in a hold or in a part that plays backwards.
     pub fn split(&mut self, at: f64) -> bool {
-        let starts = self.starts();
+        let (starts, lengths) = (self.starts(), self.lengths());
         let cuts = starts.iter().copied().chain([self.length()]);
         if cuts.into_iter().any(|cut| (cut - at).abs() < CUTS_APART) {
             return false;
         }
         let place = self.part_at(at);
         let part = self.parts[place];
-        let cut = part.start + (at - starts[place]);
+        if part.is_hold() || part.reversed {
+            return false;
+        }
+        let cut = self.source_time(at);
         // A hair under the shortest part is rounding, not a short part.
         let long_enough = |length: f64| length > SHORTEST_PART - 1e-9;
-        if !(long_enough(cut - part.start) && long_enough(part.end - cut)) {
+        let before = at - starts[place];
+        if !(long_enough(before) && long_enough(lengths[place] - before)) {
             return false;
         }
         self.parts[place].end = cut;

@@ -2,8 +2,8 @@
 //! encodes, from the same call.
 //!
 //! This is the one place that turns what an edit holds into a frame. Its
-//! parts come from the media crate as one unbroken video
-//! (`recorder_media::PartsDecoder`), and each picture is drawn by an
+//! parts come from the media crate as one unbroken video, each at its
+//! speed (`recorder_media::PacedDecoder`), and each picture is drawn by an
 //! [`EditCanvas`], which is where an edit that holds more than parts (a
 //! zoom, text, a look) is drawn, for the preview's player as well.
 
@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use recorder_core::edit;
 use recorder_core::edit::Edit;
-use recorder_media::{DecodeOptions, Decoded, FrameRate, PartsDecoder, Picture};
+use recorder_media::{DecodeOptions, Decoded, EditDecoder, FrameRate, Picture, SoundPlan};
 
 use crate::{EditCanvas, Error, Renderer, ShownEdit, Size};
 
@@ -24,7 +24,7 @@ const DECODE_ON: Duration = Duration::from_secs(1);
 /// order; frames asked for in order are decoded in one pass.
 pub struct EditFrames {
     canvas: EditCanvas,
-    decoder: PartsDecoder,
+    decoder: EditDecoder,
     size: Size,
     length: Duration,
     frame_rate: FrameRate,
@@ -52,10 +52,10 @@ impl EditFrames {
             keep_hdr: true,
             ..DecodeOptions::default()
         };
-        // The parts as one video: every time from here on is a time in
-        // the edit.
-        // Joined clips (#70): a part can be of another video.
-        let decoder = PartsDecoder::open_files(edit.pictures(), options)?;
+        // The parts as one video, each at its own speed and in its own
+        // direction (#64), from every video the edit holds (#70): every
+        // time from here on is a time in the edit.
+        let decoder = EditDecoder::open(crate::clips(edit), SoundPlan::none(), options, None)?;
         Ok(Self {
             canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,
@@ -105,8 +105,10 @@ impl EditFrames {
 
     /// Makes `shown` the picture on show at `at`.
     fn bring(&mut self, at: Duration) -> Result<(), Error> {
-        let near = matches!(&self.shown, Some(shown)
-            if shown.starts <= at && at < shown.starts + DECODE_ON);
+        // A picture that stays long, as a hold's does (#64), is near for
+        // as long as the one after it is.
+        let near = matches!(&self.shown, Some(shown) if shown.starts <= at
+            && self.after.as_ref().is_none_or(|after| at < after.starts + DECODE_ON));
         if !near {
             self.decoder.seek(at)?;
             self.shown = self.next_picture()?;

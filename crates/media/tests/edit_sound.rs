@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestSound, TestVideo};
 use recorder_media::{
-    AddedSound, Decoded, EditSound, Picture, Player, PlayerOptions, SoundFormat, SoundPlan,
-    SoundStretch,
+    AddedSound, Decoded, EditSound, Pace, Picture, Piece, Player, PlayerOptions, SoundFormat,
+    SoundPlan, SoundStretch,
 };
 
 const FORMAT: SoundFormat = SoundFormat {
@@ -39,9 +39,10 @@ fn three_tracks() -> TestFile {
 fn stretch(file: &TestFile, range: Range<Duration>, mix: &[f32], own: &[f32]) -> SoundStretch {
     SoundStretch {
         file: file.path().to_path_buf(),
-        range,
+        pieces: vec![Piece::as_it_is(range)],
         mix: mix.to_vec(),
         own: own.to_vec(),
+        follows: false,
     }
 }
 
@@ -162,7 +163,10 @@ fn a_part_with_levels_of_its_own_is_heard_at_them_with_no_click_where_it_starts(
     let file = three_tracks();
     let plan = plan(vec![
         stretch(&file, millis(0, 2000), &[1., 0., 0.], &[1., 1., 1.]),
-        stretch(&file, millis(2000, 4000), &[0., 2., 0.], &[0., 2., 0.]),
+        SoundStretch {
+            follows: true,
+            ..stretch(&file, millis(2000, 4000), &[0., 2., 0.], &[0., 2., 0.])
+        },
     ]);
 
     let (mix, _) = all_of(EditSound::open(plan, FORMAT, 2).unwrap());
@@ -205,6 +209,39 @@ fn a_cut_does_not_click() {
         mix.len(),
         (length.as_secs_f64() * 48_000.0).round() as usize
     );
+}
+
+#[test]
+fn a_stretch_at_twice_the_speed_is_heard_for_half_as_long_at_its_own_pitch() {
+    let file = three_tracks();
+    let fast = Piece {
+        source: millis(0, 4000),
+        length: Duration::from_secs(2),
+        pace: Pace::Forward { from: 2.0, to: 2.0 },
+    };
+    let plan = plan(vec![
+        SoundStretch {
+            pieces: vec![fast],
+            ..stretch(&file, millis(0, 4000), &[1.], &[1.])
+        },
+        // Then a second played backwards: silent.
+        SoundStretch {
+            pieces: vec![Piece {
+                pace: Pace::Backward,
+                ..Piece::as_it_is(millis(0, 1000))
+            }],
+            ..stretch(&file, millis(0, 1000), &[1.], &[1.])
+        },
+    ]);
+
+    let sound = EditSound::open(plan, FORMAT, 0).unwrap();
+    assert_eq!(sound.length(), Duration::from_secs(3));
+    let (mix, _) = all_of(sound);
+
+    assert_eq!(mix.len(), 3 * 48_000);
+    assert!(near(loudness(&mix, 440., millis(200, 1800)), TONE));
+    assert!(loudness(&mix, 880., millis(200, 1800)) < 0.01);
+    assert!(mix[2 * 48_000 + 480..].iter().all(|sample| *sample == 0.0));
 }
 
 #[test]
@@ -441,11 +478,18 @@ fn two_videos() -> (TestFile, TestFile) {
     (video, other)
 }
 
-fn files(parts: &[(&TestFile, Range<Duration>)]) -> Vec<(std::path::PathBuf, Range<Duration>)> {
-    parts
-        .iter()
-        .map(|(file, range)| (file.path().to_path_buf(), range.clone()))
-        .collect()
+/// The parts as clips: each video's parts that follow each other
+/// together, each played as recorded.
+fn files(parts: &[(&TestFile, Range<Duration>)]) -> Vec<(std::path::PathBuf, Vec<Piece>)> {
+    let mut clips: Vec<(std::path::PathBuf, Vec<Piece>)> = Vec::new();
+    for (file, range) in parts {
+        let piece = Piece::as_it_is(range.clone());
+        match clips.last_mut() {
+            Some((last, pieces)) if last == file.path() => pieces.push(piece),
+            _ => clips.push((file.path().to_path_buf(), vec![piece])),
+        }
+    }
+    clips
 }
 
 #[test]
