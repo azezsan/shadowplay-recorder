@@ -1470,6 +1470,38 @@ pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
     ))
 }
 
+// Sharing: a file dragged into another app (#50). See
+// `docs/apis/drag-out.md`.
+
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, DROPEFFECT_NONE, OleInitialize, OleUninitialize,
+    };
+    use windows::Win32::UI::Shell::{BHID_DataObject, SHDoDragDrop};
+
+    let failed = |e: windows::core::Error| io::Error::other(e.message());
+    let path = wide(file);
+    // SAFETY: OLE is counted for each thread. The window's thread has it
+    // already, for files dropped into the window, and then this only adds
+    // one to the count; either way it is given back below.
+    unsafe { OleInitialize(None) }.map_err(failed)?;
+    // SAFETY: `path` ends in a zero and outlives the calls. The shell's
+    // own description of the file is what Explorer drags, and the shell
+    // supplies the drop source and the picture under the pointer. Only a
+    // copy is offered, so no app can move the file away.
+    let dropped = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None)
+            .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+            .and_then(|data| SHDoDragDrop(None, &data, None, DROPEFFECT_COPY))
+    };
+    // SAFETY: pairs with the `OleInitialize` above, on the same thread.
+    unsafe { OleUninitialize() };
+    dropped
+        .map(|effect| effect != DROPEFFECT_NONE)
+        .map_err(failed)
+}
+
 // Instant replay (#81).
 /// The PC's memory, from `GlobalMemoryStatusEx`: all of it, and what is
 /// free now.
@@ -1487,4 +1519,114 @@ pub fn memory() -> Option<crate::instant_replay::Memory> {
         total: status.ullTotalPhys,
         free: status.ullAvailPhys,
     })
+}
+
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, as
+/// `GetAdaptersAddresses` lists them. Empty when Windows does not say.
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_SOFTWARE_LOOPBACK,
+        IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    // Windows asks for 15 kB to begin with, and says how much it needs
+    // when that is too little. Eight-byte words keep the list aligned.
+    let mut bytes: u32 = 16 * 1024;
+    let mut list: Vec<u64> = Vec::new();
+    let mut listed = false;
+    for _ in 0..3 {
+        list = vec![0u64; (bytes as usize).div_ceil(8)];
+        // SAFETY: `list` is at least `bytes` long and aligned for the
+        // structure, and `bytes` is a valid place for the size needed.
+        let result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_INET.0),
+                flags,
+                None,
+                Some(list.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut bytes,
+            )
+        };
+        if result == ERROR_SUCCESS.0 {
+            listed = true;
+            break;
+        }
+        if result != ERROR_BUFFER_OVERFLOW {
+            break;
+        }
+    }
+    if !listed {
+        return Vec::new();
+    }
+    let text = |text: PWSTR| {
+        if text.is_null() {
+            return String::new();
+        }
+        // SAFETY: Windows wrote a NUL-ended string that lives in `list`.
+        unsafe { text.to_string() }.unwrap_or_default()
+    };
+    let mut adapters = Vec::new();
+    let mut next = list.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    while !next.is_null() {
+        // SAFETY: the first entry is at the start of `list`, which
+        // Windows filled, and each `Next` points to another entry inside
+        // `list` or is null. `list` is not touched while they are read.
+        let adapter = unsafe { &*next };
+        let mut addresses = Vec::new();
+        let mut unicast = adapter.FirstUnicastAddress;
+        while !unicast.is_null() {
+            // SAFETY: as above: an entry inside `list`, or null.
+            let entry = unsafe { &*unicast };
+            let address = entry.Address.lpSockaddr;
+            // SAFETY: the address is inside `list` and at least a
+            // `SOCKADDR`, whose family says what else it is.
+            if !address.is_null() && unsafe { (*address).sa_family } == AF_INET {
+                // SAFETY: the family says this is an IPv4 address, whose
+                // four bytes lie in the order they are written in.
+                let v4 = unsafe { (*address.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr };
+                addresses.push(std::net::Ipv4Addr::from(v4.to_ne_bytes()));
+            }
+            unicast = entry.Next;
+        }
+        adapters.push(crate::share::phone::Adapter {
+            name: text(adapter.FriendlyName),
+            description: text(adapter.Description),
+            up: adapter.OperStatus == IfOperStatusUp,
+            tunnel: matches!(
+                adapter.IfType,
+                IF_TYPE_TUNNEL | IF_TYPE_PPP | IF_TYPE_SOFTWARE_LOOPBACK
+            ),
+            gateway: !adapter.FirstGatewayAddress.is_null(),
+            addresses,
+        });
+        next = adapter.Next;
+    }
+    adapters
+}
+
+/// Leaves the window with this handle out of screen captures, or puts it
+/// back. False when Windows refused.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+
+    let affinity = if hidden {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: the call takes a window handle by value and fails for one
+    // that is not a window of this process.
+    unsafe { SetWindowDisplayAffinity(HWND(window as *mut c_void), affinity) }.is_ok()
 }

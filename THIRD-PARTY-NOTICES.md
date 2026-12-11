@@ -113,3 +113,15 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: draws every frame the new app shows from a video on the graphics card.
 - **Source**: <https://github.com/gfx-rs/wgpu> at 31.0, with `naga` for its shaders.
 - **Licence**: MIT or Apache License 2.0.
+
+## qrcode
+
+- **What**: makes the QR code a phone scans in Send to phone.
+- **Source**: <https://github.com/kennytm/qrcode-rust> at 0.15, without its picture features.
+- **Licence**: MIT or Apache License 2.0.
+
+## getrandom
+
+- **What**: the system's random bytes for the one-time address of Send to phone.
+- **Source**: <https://github.com/rust-random/getrandom> at 0.4.
+- **Licence**: MIT or Apache License 2.0.

@@ -11,6 +11,10 @@
 //! sound: its recording devices, the apps playing sound and the apps with
 //! a window, and what it knows about cloud folders: OneDrive's accounts,
 //! the built-in disks' names, and whether a file's content is on the PC.
+//! Also a file put on the clipboard, and a file dragged out of the window
+//! into another app.
+//! For Send to phone: the PC's network adapters, and leaving a window out
+//! of screen captures.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -457,6 +461,22 @@ mod hdr_tests {
     }
 }
 
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, for finding the
+/// address a phone on the home network can reach
+/// (`share::phone::home_address`).
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    imp::network_adapters()
+}
+
+/// Leaves the window with this handle (an `HWND`) out of screen captures
+/// and recordings, or puts it back: it shows as nothing there. False
+/// when it could not be done, as on every system but Windows.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    imp::hide_window_from_capture(window, hidden)
+}
+
 /// The real controllers, for hearing the controller combinations: the four
 /// places XInput has. Off Windows there is never a controller.
 #[derive(Default)]
@@ -471,6 +491,20 @@ impl crate::controller::Pads for Controllers {
             right_trigger,
         ))
     }
+}
+
+// Sharing: a file dragged into another app (#50).
+
+/// Starts the system's drag of `file`, with the mouse button that is
+/// down, and returns when the user has let go: `true` if another app took
+/// the file, `false` if the drag was given up. The app it is dropped on
+/// gets a copy; the file stays. See `docs/apis/drag-out.md`.
+///
+/// Call it on the thread that owns the window, while the button is still
+/// down. It does not return until the drag is over. Off Windows there is
+/// no such drag.
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    imp::drag_file_out(file)
 }
 
 // The picture viewer (#41).

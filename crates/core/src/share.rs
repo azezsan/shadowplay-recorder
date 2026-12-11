@@ -15,6 +15,8 @@
 //! - [`Remembered`] is the size chosen last, kept in a small file of its
 //!   own in the app's data folder.
 //!
+//! - [`drag`] says what dragging a video into another app hands over.
+//!
 //! The numbers follow the sharing reference of spec #21, "Copy sized for
 //! Discord".
 
@@ -24,6 +26,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+// #50: what dragging a video into another app hands over.
+pub mod drag;
 
 /// The shortest part that can be shared.
 pub const SHORTEST: Duration = Duration::from_secs(1);
@@ -520,6 +525,10 @@ impl Remembered {
         fs::rename(part, file)
     }
 }
+
+// Send to phone (#51).
+
+pub mod phone;
 
 #[cfg(test)]
 mod tests {

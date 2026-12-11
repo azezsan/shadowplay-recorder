@@ -448,3 +448,54 @@ fn a_file_that_is_no_video_is_refused_and_leaves_nothing() {
     assert!(cut.is_err());
     assert_eq!(folder.names(), ["notes.mp4"]);
 }
+
+// #50: a copy's pictures drawn by the renderer on their way to the encoder.
+
+#[test]
+fn a_copy_s_pictures_go_through_the_finish_with_their_hdr_signal_kept() {
+    let folder = Folder::new("finish");
+    let video = TestVideo {
+        hdr: true,
+        ..TestVideo::new(TestCodec::Hevc)
+    }
+    .make();
+    let to = folder.file("copy.mp4");
+    let mut signals = Vec::new();
+    // Stands in for the renderer: takes the HDR picture and hands back a
+    // red one at normal brightness.
+    let mut finish = |picture: Picture| {
+        signals.push(picture.hdr);
+        Picture {
+            bgra: [0, 0, 255, 255].repeat((picture.width * picture.height) as usize),
+            hdr: None,
+            ..picture
+        }
+    };
+
+    let outcome = copy::encode_through(
+        video.path(),
+        part(0., 1.),
+        &small(CopySound::Silent),
+        &to,
+        &mut finish,
+        &mut |_| {},
+        &never(),
+    )
+    .unwrap();
+
+    assert!(matches!(outcome, Outcome::Made { .. }));
+    assert!(!signals.is_empty());
+    assert!(
+        signals
+            .iter()
+            .all(|signal| *signal == Some(recorder_media::HdrSignal::Pq)),
+        "{signals:?}"
+    );
+    let copied = pictures(&to);
+    assert!(!copied.is_empty());
+    assert!(copied.iter().all(|picture| shows(picture, [255, 0, 0])));
+    let facts = facts(&to);
+    let picture = facts.picture.as_ref().unwrap();
+    assert_eq!(picture.codec, Codec::H264);
+    assert!(!picture.hdr);
+}
