@@ -44,6 +44,8 @@ mod site_window;
 mod tray;
 mod update;
 mod window;
+// Instant replay on disk (#82).
+mod replay_disk;
 
 // The renderer (#60).
 mod renderer;
