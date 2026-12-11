@@ -23,6 +23,8 @@
 pub mod export;
 mod history;
 pub mod keys;
+// Text over the video (#65).
+pub mod text;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -45,6 +47,11 @@ pub struct Edit {
     /// The stretches of the source that are kept, in the source's order.
     /// Never empty.
     pub parts: Vec<Part>,
+
+    // ---- Text (#65) ----
+    /// The texts laid over the video, the one drawn last on top.
+    #[serde(default)]
+    pub texts: Vec<text::Text>,
 }
 
 /// One unbroken stretch of the source video.
@@ -82,6 +89,7 @@ impl Edit {
                 start: 0.0,
                 end: length.as_secs_f64(),
             }],
+            texts: Vec::new(),
         }
     }
 

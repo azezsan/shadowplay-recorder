@@ -55,7 +55,12 @@ pub fn plan(
         (start <= KEY_FRAME_SLACK || on_key_frame(start))
             && (end >= source_length - KEY_FRAME_SLACK || on_key_frame(end))
     });
-    if copied { Plan::Copy } else { Plan::Encode }
+    // A text is drawn by the renderer, so its edit is encoded (#65).
+    if copied && !edit.draws_text() {
+        Plan::Copy
+    } else {
+        Plan::Encode
+    }
 }
 
 /// The name an export of `source` is written under until it is whole:
@@ -202,5 +207,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&first).unwrap(), "first");
         assert_eq!(fs::read_to_string(&second).unwrap(), "second");
         assert!(!temporary(&source).exists());
+    }
+
+    // ---- Text (#65) ----
+
+    #[test]
+    fn an_edit_with_a_text_to_draw_is_encoded() {
+        let mut edit = ten_seconds();
+        let place = edit.add_text(1.0);
+        // A text with no words draws nothing, so the copy still holds.
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+
+        edit.texts[place].words = "GG".to_string();
+
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
     }
 }
