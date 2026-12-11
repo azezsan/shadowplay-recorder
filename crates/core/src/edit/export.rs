@@ -54,6 +54,10 @@ pub fn plan(
     if edit.draws_blur() {
         return Plan::Encode;
     }
+    // Transitions (#71): the frames around a cut are mixed, so drawn.
+    if edit.has_transitions() {
+        return Plan::Encode;
+    }
     // Sound and joined clips (#70): a changed sound is mixed, a joined
     // clip is another file, and a cut is faded so that it does not click.
     if edit.changes_sound() || edit.footage().len() > 1 {
@@ -68,6 +72,10 @@ pub fn plan(
         (start <= KEY_FRAME_SLACK || on_key_frame(start))
             && (end >= source_length - KEY_FRAME_SLACK || on_key_frame(end))
     });
+    // Colours (#68): a picture that is changed must be drawn.
+    if edit.changes_colours() {
+        return Plan::Encode;
+    }
     if copied { Plan::Copy } else { Plan::Encode }
 }
 
@@ -196,6 +204,18 @@ mod tests {
         edit.delete(&[0]);
 
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+    }
+
+    // Colours (#68).
+    #[test]
+    fn an_edit_that_changes_colours_is_encoded() {
+        use crate::edit::colours::{Colours, Look};
+        let mut edit = ten_seconds();
+        let vivid = Colours::default().with_look(Some(Look::Vivid));
+        edit.set_colours(&[], vivid.with_strength(0.0));
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+        edit.set_colours(&[], vivid);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
     }
 
     #[test]

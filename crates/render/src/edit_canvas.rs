@@ -5,14 +5,19 @@
 //! and the preview gets them from its player, but both hand each picture
 //! to an [`EditCanvas`], so neither can draw an edit its own way. What an
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
-//! area, eased in and out, and what is under a blur's box is hidden.
+//! area, eased in and out, what is under a blur's box is hidden, every
+//! picture is drawn in the colours the edit has where it starts (#68),
+//! and a cut with a transition is mixed from the parts on its two sides
+//! (`transition`).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use recorder_core::edit::colours::Colours;
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
 
+use crate::transition::Transitions;
 use crate::{Canvas, Error, Renderer, Size};
 
 /// The edit a canvas draws, shared with whoever changes it. The editor
@@ -39,12 +44,30 @@ impl ShownEdit {
         let at = at.as_secs_f64();
         (edit.shown_area(at), edit.blurs_at(at))
     }
+
+    // Colours (#68).
+    /// The colours a picture that starts at the edit time `at` is drawn
+    /// in.
+    fn colours(&self, at: Duration) -> Colours {
+        let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        edit.colours_at(at.as_secs_f64())
+    }
+}
+
+// Transitions (#71).
+impl ShownEdit {
+    /// Asks something of the edit as it is now.
+    pub(crate) fn read<R>(&self, ask: impl FnOnce(&Edit) -> R) -> R {
+        ask(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
 }
 
 /// Draws the pictures of an edit into frames.
 pub struct EditCanvas {
     canvas: Canvas,
     edit: ShownEdit,
+    // Transitions (#71).
+    transitions: Transitions,
 }
 
 impl EditCanvas {
@@ -52,6 +75,8 @@ impl EditCanvas {
         Self {
             canvas: renderer.canvas(),
             edit,
+            // Transitions (#71).
+            transitions: Transitions::new(renderer),
         }
     }
 
@@ -61,6 +86,13 @@ impl EditCanvas {
     /// have it: that time is what places the picture in the edit.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
         let (area, blurs) = self.edit.shown(picture.starts);
-        self.canvas.draw_blurred(picture, area, &blurs, size)
+        // Colours (#68).
+        let colours = self.edit.colours(picture.starts);
+        let frame = self
+            .canvas
+            .draw_dressed(picture, area, &blurs, &colours, size)?;
+        // Transitions (#71): around a cut that has one, the frame is
+        // mixed with the still of the part on the other side.
+        self.transitions.over(&self.edit, picture, frame, size)
     }
 }

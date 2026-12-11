@@ -16,9 +16,13 @@
 //! - `keys` is what each key asks of the editor.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
+//! - `colours` is how the video or a part is made to look: a look at a
+//!   strength and the manual sliders, and the numbers the renderer applies.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
 //! - `blur` is the boxes that hide what is under them, each for a while.
+//! - `transition` is a cut's transition: how one part gives way to the
+//!   next, and what a frame around the cut is mixed from.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -34,11 +38,16 @@ pub mod drafts;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 
 // Export options (#63).
 pub mod export_options;
 // Sound and joined clips (#70).
 pub mod sound;
+
+// Transitions (#71).
+pub mod transition;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -48,6 +57,8 @@ use serde::{Deserialize, Serialize};
 
 pub use history::History;
 pub use zoom::Area;
+// Transitions (#71).
+pub use transition::Transition;
 
 /// A cut this close to another cut, in seconds, is ignored.
 pub const CUTS_APART: f64 = 1.0 / 60.0;
@@ -67,6 +78,10 @@ pub struct Edit {
     /// The boxes that hide what is under them. See `blur`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<blur::Blur>,
+    // Colours (#68).
+    /// How the whole video is made to look.
+    #[serde(default, skip_serializing_if = "colours::unset")]
+    pub colours: colours::Colours,
 
     // ---- Sound and joined clips (#70) ----
     /// The level of each recorded sound track, for the whole video. See
@@ -102,6 +117,17 @@ pub struct Part {
     /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<Area>,
+    // Colours (#68).
+    /// How this part is made to look, when not as the whole video is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colours: Option<colours::Colours>,
+
+    // ---- Transitions (#71) ----
+    /// The transition on the cut this part starts at. The first part
+    /// starts at no cut, so its own is never used. Set with
+    /// [`Edit::transit`]; see `transition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 
     // ---- Sound and joined clips (#70) ----
     /// The part's own levels for the recorded sound tracks. `None` has
@@ -141,8 +167,12 @@ impl Edit {
                 zoom: None,
                 levels: None,
                 clip: 0,
+                colours: None,
+                // Transitions (#71).
+                transition: None,
             }],
             blurs: Vec::new(),
+            colours: colours::Colours::default(),
             levels: sound::Levels::default(),
             fade_in: 0.0,
             fade_out: 0.0,
@@ -216,6 +246,12 @@ impl Edit {
         }
         self.parts[place].end = cut;
         let after = Part { start: cut, ..part };
+        // Transitions (#71): the new cut has none; the part's own stays
+        // on the cut it starts at.
+        let after = Part {
+            transition: None,
+            ..after
+        };
         self.parts.insert(place + 1, after);
         true
     }

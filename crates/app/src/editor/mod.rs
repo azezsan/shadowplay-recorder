@@ -32,6 +32,10 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
+// Transitions (#71).
+pub mod transitions;
 // Sound and joined clips (#70).
 pub mod sound;
 
@@ -149,6 +153,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Colours (#68).
+    colours: colours::Panel,
 }
 
 /// The video in the editor.
@@ -181,6 +187,9 @@ struct Open {
     // ---- Blur (#69) ----
     /// The box being drawn and the chip chosen or dragged: see `blur`.
     blur: blur::Tool,
+    // ---- Transitions (#71) ----
+    /// The transitions sheet, while it is open.
+    transitions: Option<transitions::Sheet>,
 
     // ---- Sound and joined clips (#70) ----
     /// The sound sheet, and what the preview plays: see `sound`.
@@ -271,6 +280,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            colours: colours::Panel::new(cx),
         };
         #[cfg(test)]
         zoom::note_editor(cx);
@@ -313,6 +323,8 @@ impl EditorView {
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
             blur: blur::Tool::default(),
+            // Transitions (#71).
+            transitions: None,
             sound: sound::Tool::default(),
             history: History::new(untouched),
             video,
@@ -365,9 +377,17 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // Colours (#68).
+        if self.asked_of_colours(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
+        // Transitions (#71): one sheet beside the picture at a time.
+        if request == Request::ZoomSheet {
+            open.transitions = None;
+        }
         match request {
             Request::Split => {
                 let at = open.cut_here().as_secs_f64();
@@ -396,6 +416,8 @@ impl EditorView {
                 if !self.blur_steps_back(cx)
                     && !self.sound_steps_back(cx)
                     && !self.zoom_steps_back(cx)
+                    // Then out of the transitions sheet (#71).
+                    && !self.transitions_step_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.chosen.clear();
@@ -423,6 +445,11 @@ impl EditorView {
                     cx,
                 );
             }
+            // Transitions (#71).
+            Request::TransitionSheet => return self.transition_sheet(cx),
+            Request::Transition(kind) => return self.transition_to(kind, cx),
+            Request::TransitionLength(length) => return self.transition_lasting(length, cx),
+            Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
             // Sound (#70).
             Request::SoundSheet
             | Request::SetLevel(..)
@@ -472,6 +499,16 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Colours (#68): carried out by `asked_of_colours`.
+            Request::Colours
+            | Request::SetColours(_)
+            | Request::DragColours(_)
+            | Request::ResetColours => {}
+            // Transitions (#71).
+            Request::TransitionSheet
+            | Request::Transition(_)
+            | Request::TransitionLength(_)
+            | Request::TransitionOnAllCuts => {}
             // Sound (#70).
             Request::SoundSheet
             | Request::SetLevel(..)
@@ -678,6 +715,8 @@ impl EditorView {
             let text = time_text(edit::time(part.length()));
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
+            // Transitions (#71): said after it, in the same places.
+            let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
             // Sound and joined clips (#70).
             let zoomed = zoomed + &sound::card_note(edit, part);
             div()
@@ -744,6 +783,8 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        // Colours (#68).
+        self.follow_the_colours(window, cx);
         // Sound (#70).
         self.sound_follows_the_edit(window, cx);
         if self.open.is_none() {
@@ -860,8 +901,12 @@ impl Render for EditorView {
             .gap_3()
             .child(preview.min_w_0())
             .children(self.zoom_sheet_shown(open, cx))
+            // Colours (#68).
+            .children(self.colours_panel(cx))
             // Sound (#70).
             .children(self.sound_sheet_shown(open, cx));
+        // Transitions (#71): its sheet, in the same place.
+        let preview = preview.children(self.transition_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -920,9 +965,13 @@ impl Render for EditorView {
             // Blur (#69).
             .child(self.blur_tile(open, cx))
             .children(self.blur_hint(open, cx))
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx))
             // Sound and joined clips (#70).
             .child(self.sound_tile(open, cx))
             .child(self.add_media(open, cx));
+        // Transitions (#71).
+        let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();

@@ -8,6 +8,9 @@ use std::time::Duration;
 
 use super::Area;
 use super::blur::Edge as BlurEdge;
+use super::colours::Colours;
+// Transitions (#71).
+use super::transition::Kind;
 use super::sound::Level as SoundLevel;
 
 /// How far the arrow keys move the playhead.
@@ -64,6 +67,28 @@ pub enum Request {
     /// Move one edge of the blur at this place to this time in the edit,
     /// in seconds.
     TrimBlur(usize, BlurEdge, f64),
+    // Colours (#68).
+    /// Open the colours panel, or shut it.
+    Colours,
+    /// Give the chosen parts, or with none chosen the whole video, these
+    /// colours.
+    SetColours(Colours),
+    /// The same while a slider is being dragged: the whole drag is one
+    /// undo step.
+    DragColours(Colours),
+    /// Take the colours of the chosen parts, or of the whole video, back.
+    ResetColours,
+
+    // ---- Transitions (#71) ----
+    /// Open the transitions sheet, or close it when it is open.
+    TransitionSheet,
+    /// Give the cut nearest the playhead a transition of this kind, or
+    /// with `None` take its transition away.
+    Transition(Option<Kind>),
+    /// Make that cut's transition last this many seconds.
+    TransitionLength(f64),
+    /// Give every cut what that cut has.
+    TransitionOnAllCuts,
 
     // ---- Sound (#70) ----
     /// Open the sound sheet, or close it when it is open.
@@ -106,6 +131,8 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "s" => Split,
         "delete" | "backspace" => Delete,
         "escape" => StepBack,
+        // Colours (#68).
+        "c" => Colours,
         _ => return None,
     })
 }
@@ -130,6 +157,8 @@ mod tests {
             ("delete", Request::Delete),
             ("backspace", Request::Delete),
             ("escape", Request::StepBack),
+            // Colours (#68).
+            ("c", Request::Colours),
         ];
         for (key, request) in plain {
             assert_eq!(key_request(key, false, false), Some(request), "{key}");

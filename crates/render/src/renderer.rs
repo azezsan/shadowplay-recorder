@@ -35,6 +35,9 @@ pub(crate) struct Card {
     pub shrink_layout: wgpu::BindGroupLayout,
     pub shrink_normal: wgpu::RenderPipeline,
     pub shrink_hdr: wgpu::RenderPipeline,
+    // Colours (#68).
+    /// The place of a canvas's colours in the shader.
+    pub colours_layout: wgpu::BindGroupLayout,
 }
 
 impl Renderer {
@@ -117,9 +120,23 @@ impl Renderer {
                 },
             ],
         });
+        // Colours (#68).
+        let colours_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("colours"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("picture"),
-            bind_group_layouts: &[Some(&layout)],
+            bind_group_layouts: &[Some(&layout), Some(&colours_layout)],
             immediate_size: 0,
         });
         let pipeline = |entry_point: &str| {
@@ -220,6 +237,7 @@ impl Renderer {
             name: format!("{} ({})", info.name, info.backend),
             software: info.device_type == wgpu::DeviceType::Cpu,
             longest_side: device.limits().max_texture_dimension_2d,
+            colours_layout,
             device,
             queue,
         })))

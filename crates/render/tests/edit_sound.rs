@@ -269,3 +269,33 @@ fn colours_at(file: &Path, times: &[u64]) -> Vec<[u8; 3]> {
         })
         .collect()
 }
+
+#[test]
+fn a_transition_into_a_joined_video_stands_on_that_video_s_first_picture() {
+    use recorder_core::edit::transition::{Kind, Transition};
+    use recorder_media::testing::TestPicture;
+    use recorder_render::{EditFrames, Size};
+
+    let (folder, mut edit) = recording();
+    let green = TestVideo {
+        seconds: 2,
+        shows: TestPicture::Flat([0, 255, 0]),
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let joined = folder.path().join("green.mp4");
+    std::fs::copy(green.path(), &joined).unwrap();
+    edit.join(&joined, Duration::from_secs(2));
+    edit.transit(&[1], Some(Transition::new(Kind::Fade).lasting(1.2)));
+    let mut frames = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+
+    // A third of the way through the fade, before the cut: the red end of
+    // the recording, with a third of the joined video's first picture.
+    let frame = frames
+        .frame(Duration::from_millis(3800), Size::new(320, 240))
+        .unwrap();
+
+    let middle = ((frame.height / 2 * frame.width + frame.width / 2) * 4) as usize;
+    let (red, green) = (frame.bgra[middle + 2], frame.bgra[middle + 1]);
+    assert!(red > 140 && green > 50, "red {red}, green {green}");
+}

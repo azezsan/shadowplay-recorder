@@ -266,6 +266,8 @@ impl Edit {
             zoom: None,
             levels: None,
             clip: self.joined.len(),
+            colours: None,
+            transition: None,
         });
         true
     }

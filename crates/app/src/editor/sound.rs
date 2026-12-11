@@ -213,7 +213,7 @@ impl EditorView {
             .chain([(Slid::FadeIn, &fade_in), (Slid::FadeOut, &fade_out)]);
         for (slid, state) in sliders {
             subscriptions.push(cx.subscribe(state, move |this, _, event: &SliderEvent, cx| {
-                this.slid(slid, event, cx);
+                this.sound_slid(slid, event, cx);
             }));
         }
         open.sound.sheet = Some(Sheet {
@@ -230,7 +230,7 @@ impl EditorView {
     }
 
     /// A slider of the sheet moved, or was let go.
-    fn slid(&mut self, slid: Slid, event: &SliderEvent, cx: &mut Context<Self>) {
+    fn sound_slid(&mut self, slid: Slid, event: &SliderEvent, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
         };

@@ -512,5 +512,9 @@ mod export_options;
 mod zoom;
 // Blur (#69).
 mod blur;
+// Colours (#68).
+mod colours;
+// Transitions (#71).
+mod transitions;
 // Sound and joined clips (#70).
 mod sound;
