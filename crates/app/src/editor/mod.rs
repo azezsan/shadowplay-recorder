@@ -32,6 +32,8 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Sound and joined clips (#70).
+pub mod sound;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -179,6 +181,10 @@ struct Open {
     // ---- Blur (#69) ----
     /// The box being drawn and the chip chosen or dragged: see `blur`.
     blur: blur::Tool,
+
+    // ---- Sound and joined clips (#70) ----
+    /// The sound sheet, and what the preview plays: see `sound`.
+    sound: sound::Tool,
 }
 
 /// What became of the last export.
@@ -213,7 +219,10 @@ impl Open {
         }
         self.footage = self.history.edit().footage();
         self.shown.set(self.edit_to_show());
-        match Playback::open_parts(&self.video, self.footage.clone(), &self.shown, cx) {
+        // Sound and joined clips (#70): the edit's pictures, from every
+        // video it holds, with its sound mixed.
+        self.sound_previewed();
+        match Playback::open_edit(self.history.edit(), &self.shown, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -304,6 +313,7 @@ impl EditorView {
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
             blur: blur::Tool::default(),
+            sound: sound::Tool::default(),
             history: History::new(untouched),
             video,
             title,
@@ -384,6 +394,7 @@ impl EditorView {
                 // Blur (#69): and before either, out of drawing a box and
                 // out of the choice of a chip.
                 if !self.blur_steps_back(cx)
+                    && !self.sound_steps_back(cx)
                     && !self.zoom_steps_back(cx)
                     && let Some(open) = &mut self.open
                 {
@@ -411,6 +422,15 @@ impl EditorView {
                     |history| history.change(|edit| _ = edit.trim_blur(place, edge, to)),
                     cx,
                 );
+            }
+            // Sound (#70).
+            Request::SoundSheet
+            | Request::SetLevel(..)
+            | Request::LevelsAsVideo
+            | Request::Fades(..)
+            | Request::RemoveSound(_) => {
+                self.sound_asked(request, None, cx);
+                return;
             }
             _ => {}
         }
@@ -452,6 +472,12 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Sound (#70).
+            Request::SoundSheet
+            | Request::SetLevel(..)
+            | Request::LevelsAsVideo
+            | Request::Fades(..)
+            | Request::RemoveSound(_) => {}
         }
     }
 
@@ -478,8 +504,21 @@ impl EditorView {
         }
         open.said = None;
         if after.footage() != open.footage {
-            let to = after.edit_time(before.source_time(at));
+            // Joined clips (#70): a place is followed into the video it is
+            // of.
+            let to = after.moved_from(&before, at);
             open.preview(edit::time(to), cx);
+        } else if open.sound_differs(&after) {
+            // Sound (#70): the same pictures, heard another way. The
+            // preview goes on as it was.
+            let playing = open
+                .playback
+                .as_ref()
+                .is_some_and(|playback| playback.player().is_playing());
+            open.preview(edit::time(at), cx);
+            if playing && let Some(playback) = &open.playback {
+                playback.player().play();
+            }
         } else if after != before {
             // Zoom (#66): the same footage, drawn another way.
             open.show();
@@ -639,6 +678,8 @@ impl EditorView {
             let text = time_text(edit::time(part.length()));
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
+            // Sound and joined clips (#70).
+            let zoomed = zoomed + &sound::card_note(edit, part);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
@@ -703,6 +744,8 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        // Sound (#70).
+        self.sound_follows_the_edit(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -816,7 +859,9 @@ impl Render for EditorView {
             .min_h_0()
             .gap_3()
             .child(preview.min_w_0())
-            .children(self.zoom_sheet_shown(open, cx));
+            .children(self.zoom_sheet_shown(open, cx))
+            // Sound (#70).
+            .children(self.sound_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -874,10 +919,15 @@ impl Render for EditorView {
             .child(self.zoom_tile(open, cx))
             // Blur (#69).
             .child(self.blur_tile(open, cx))
-            .children(self.blur_hint(open, cx));
+            .children(self.blur_hint(open, cx))
+            // Sound and joined clips (#70).
+            .child(self.sound_tile(open, cx))
+            .child(self.add_media(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
+        // Sound (#70): the added sounds' chips, under those.
+        let sound_chips = editable.then(|| self.sound_chips(open, cx)).flatten();
 
         v_flex()
             .id(EDITOR)
@@ -905,7 +955,8 @@ impl Render for EditorView {
                     .child(transport)
                     .child(tiles)
                     .children(timeline)
-                    .children(chips),
+                    .children(chips)
+                    .children(sound_chips),
             )
             .children(self.question(cx))
             // Export options (#63).

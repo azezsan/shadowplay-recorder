@@ -512,3 +512,5 @@ mod export_options;
 mod zoom;
 // Blur (#69).
 mod blur;
+// Sound and joined clips (#70).
+mod sound;

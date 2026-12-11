@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::Area;
 use super::blur::Edge as BlurEdge;
+use super::sound::Level as SoundLevel;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
@@ -63,6 +64,19 @@ pub enum Request {
     /// Move one edge of the blur at this place to this time in the edit,
     /// in seconds.
     TrimBlur(usize, BlurEdge, f64),
+
+    // ---- Sound (#70) ----
+    /// Open the sound sheet, or close it when it is open.
+    SoundSheet,
+    /// Set the level of the recorded sound track at this place, for the
+    /// chosen parts or, with none chosen, for the video.
+    SetLevel(usize, SoundLevel),
+    /// Give the chosen parts the video's levels again.
+    LevelsAsVideo,
+    /// Fade the whole edit in and out over these many seconds.
+    Fades(f64, f64),
+    /// Remove the added sound at this place among the added sounds.
+    RemoveSound(usize),
 }
 
 /// What a key asks for. `key` is the key's name as GPUI gives it (`space`,
