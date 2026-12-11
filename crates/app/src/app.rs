@@ -51,6 +51,11 @@ pub enum AppEvent {
     /// The capture notice changed: why the screen is recorded in place of
     /// the chosen apps, or `None` when it no longer is.
     CaptureNotice(Option<String>),
+    // Sharing (#49).
+    /// Open the share panel on the newest video: the tray's "Share last".
+    ShareLast,
+    /// Open the share panel on this video file.
+    ShareVideo(std::path::PathBuf),
 }
 
 struct Shell {
@@ -181,6 +186,18 @@ fn handle(event: AppEvent, cx: &mut App) {
         AppEvent::Notice(notice) => crate::pages::status::ShownNotice::set(notice, cx),
         AppEvent::CaptureNotice(notice) => {
             cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
+        // Sharing (#49).
+        AppEvent::ShareLast => {
+            match recordings_folder(cx) {
+                Some(folder) => crate::share::open_last(folder, cx),
+                None => log::warn!("no recordings folder is set"),
+            }
+            show_window(cx);
+        }
+        AppEvent::ShareVideo(video) => {
+            crate::share::open(video, cx);
+            show_window(cx);
         }
     }
 }

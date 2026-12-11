@@ -87,6 +87,13 @@ impl Playback {
         self.picture.clone()
     }
 
+    /// Takes the app's sound output again, after another video had it.
+    pub fn take_the_sound_back(&self, cx: &mut App) {
+        if self.heard {
+            sound::connect(Some(self.player.sound_feed()), cx);
+        }
+    }
+
     /// Stops the video and gives back what it held in GPUI and on the
     /// sound output.
     pub fn close(self, cx: &mut App) {

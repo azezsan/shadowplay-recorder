@@ -1,5 +1,6 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, and above both the player while a video is open.
+//! shown, above both the player while a video is open, and above that
+//! the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -25,6 +26,7 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
+use crate::share::{ShareEvent, ShareView};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -61,6 +63,9 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over everything while a video is being shared.
+    share: Entity<ShareView>,
+    _share_closed: Subscription,
 }
 
 impl MainWindow {
@@ -77,6 +82,7 @@ impl MainWindow {
     ) -> Entity<Self> {
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
+        let share_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         // Every page, in the order of the sidebar. A new page is one line
         // here.
@@ -128,7 +134,20 @@ impl MainWindow {
         let asked_in_the_player = cx.subscribe(&player, {
             let library = library.clone();
             move |_, event: &PlayerEvent, cx| {
+                // Sharing is the share panel's.
+                if event.request == crate::player::ItemRequest::Share {
+                    return crate::share::open(event.path.clone(), cx);
+                }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
+        // The share panel, and the player under it getting the keyboard
+        // and the sound back when the panel closes.
+        let share = cx.new(|cx| ShareView::new(share_settings, cx));
+        let share_closed = cx.subscribe(&share, {
+            let player = player.clone();
+            move |_, event: &ShareEvent, cx| match event {
+                ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
         cx.new(|_| Self {
@@ -137,6 +156,8 @@ impl MainWindow {
             library,
             player,
             _asked_in_the_player: asked_in_the_player,
+            share,
+            _share_closed: share_closed,
         })
     }
 
@@ -182,6 +203,7 @@ impl Render for MainWindow {
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.share.clone())
     }
 }
 

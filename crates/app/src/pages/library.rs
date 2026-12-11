@@ -944,8 +944,10 @@ impl LibraryPage {
                     },
                 ))
         });
-        // Edit and Share are shown so that their place is known, and are
-        // off: nothing happens on a click.
+        // Edit is shown so that its place is known, and is off: nothing
+        // happens on a click. So is Share on a screenshot; a video's
+        // opens the share panel (#49).
+        let is_video = item.kind.is_video();
         let not_yet = hovered.then(|| {
             let off = |id: ElementId, icon: IconName, name: &str| {
                 Button::new(id)
@@ -960,7 +962,15 @@ impl LibraryPage {
                 .right_1()
                 .gap_1()
                 .child(off(edit_id(place), IconName::Scissors, "Edit"))
-                .child(off(share_id(place), IconName::Share2, "Share"))
+                .child(if is_video {
+                    Button::new(share_id(place))
+                        .icon(IconName::Share2)
+                        .xsmall()
+                        .tooltip(MENU_SHARE)
+                        .on_click(on_file!(|_page, file, cx| crate::share::open(file, cx)))
+                } else {
+                    off(share_id(place), IconName::Share2, "Share")
+                })
         });
         let star = (hovered || kept).then(|| {
             controls(("library-keep-area", place)).child(
@@ -1058,7 +1068,11 @@ impl LibraryPage {
                         }
                     },
                 ))
-                .item(off(MENU_SHARE))
+                .item(if video {
+                    entry(MENU_SHARE, |_, file, _, cx| crate::share::open(file, cx))
+                } else {
+                    off(MENU_SHARE)
+                })
                 .item(off(MENU_EDIT))
                 .item(entry(MENU_RENAME, |_, file, window, cx| {
                     // The menu takes the keyboard back as it closes, so
@@ -2151,9 +2165,9 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn edit_and_share_are_there_and_off(cx: &mut TestAppContext) {
+    fn edit_is_there_and_off_and_so_is_share_on_a_screenshot(cx: &mut TestAppContext) {
         let f = Fixture::new();
-        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        let video = f.put_screenshot("Deadlock/a.png", HOUR);
         f.start(cx);
         hover(0, cx);
 
@@ -2164,7 +2178,8 @@ mod tests {
         click(edit_id(0), cx);
         click(share_id(0), cx);
 
-        assert!(!is_shown(player::PICTURE, cx));
+        assert!(!is_shown(crate::share::PANEL, cx));
+        assert_eq!(cx.opened_path(), None);
         assert!(video.exists());
         assert_eq!(f.bin.holds(), [] as [&str; 0]);
     }
@@ -2179,7 +2194,7 @@ mod tests {
 
         let entries = [
             (MENU_PLAY, false),
-            (MENU_SHARE, true),
+            (MENU_SHARE, false),
             (MENU_EDIT, true),
             (MENU_RENAME, false),
             (MENU_KEEP, false),
