@@ -512,3 +512,5 @@ mod export_options;
 mod zoom;
 // Blur (#69).
 mod blur;
+// Colours (#68).
+mod colours;
