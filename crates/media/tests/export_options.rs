@@ -199,7 +199,10 @@ fn the_encoders_are_tried_in_the_reference_s_order() {
             "libx264"
         ]
     );
-    assert_eq!(settings().with_codec(PictureCodec::Av1).encoders[0], "av1_nvenc");
+    assert_eq!(
+        settings().with_codec(PictureCodec::Av1).encoders[0],
+        "av1_nvenc"
+    );
 }
 
 #[test]
@@ -210,7 +213,9 @@ fn a_gif_holds_the_pictures_in_their_colours_and_no_sound() {
     let mut encoder =
         GifEncoder::create(&written.0, 320, 240, FrameRate::new(10, 1), &[&red, &blue]).unwrap();
     for frame in 0..20 {
-        encoder.write_frame(if frame < 10 { &red } else { &blue }).unwrap();
+        encoder
+            .write_frame(if frame < 10 { &red } else { &blue })
+            .unwrap();
     }
     encoder.finish().unwrap();
 

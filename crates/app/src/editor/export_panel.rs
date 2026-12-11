@@ -59,7 +59,10 @@ const RATES: Row = ("editor-export-rate", "editor-export-rate-button");
 const SIZE_CHOICES: Row = ("editor-export-size", "editor-export-size-button");
 
 fn format_number(format: Format) -> usize {
-    Format::ALL.iter().position(|one| *one == format).unwrap_or(0)
+    Format::ALL
+        .iter()
+        .position(|one| *one == format)
+        .unwrap_or(0)
 }
 
 pub fn format_id(format: Format) -> ElementId {
@@ -250,7 +253,9 @@ impl EditorView {
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
-            let picked = cx.try_global::<PickedFolder>().map(|picked| picked.0.clone());
+            let picked = cx
+                .try_global::<PickedFolder>()
+                .map(|picked| picked.0.clone());
             if let (Some(folder), Some(choosing)) = (picked, self.choosing()) {
                 choosing.options.folder = folder;
             }
@@ -417,7 +422,11 @@ impl EditorView {
     /// Done: back to the edit, or out of the editor when its video was
     /// replaced.
     fn done_with_the_export(&mut self, cx: &mut Context<Self>) {
-        let Some(done) = self.open.as_mut().and_then(|open| open.exporting.done.take()) else {
+        let Some(done) = self
+            .open
+            .as_mut()
+            .and_then(|open| open.exporting.done.take())
+        else {
             return;
         };
         if done.replaced {
@@ -429,7 +438,11 @@ impl EditorView {
 
     /// Share: the export goes to the share panel, and the editor is left.
     fn share_the_export(&mut self, cx: &mut Context<Self>) {
-        let Some(done) = self.open.as_mut().and_then(|open| open.exporting.done.take()) else {
+        let Some(done) = self
+            .open
+            .as_mut()
+            .and_then(|open| open.exporting.done.take())
+        else {
             return;
         };
         self.close(cx);
@@ -437,7 +450,11 @@ impl EditorView {
     }
 
     fn show_the_export_in_its_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(done) = self.open.as_ref().and_then(|open| open.exporting.done.as_ref()) else {
+        let Some(done) = self
+            .open
+            .as_ref()
+            .and_then(|open| open.exporting.done.as_ref())
+        else {
             return;
         };
         // GPUI's test platform cannot do it and keeps no record of the
@@ -529,29 +546,34 @@ impl EditorView {
         let replace = options.replace && !gif;
 
         let row = |name: &'static str| {
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(div().w(px(96.)).flex_none().child(Label::new(name).text_sm().text_color(muted)))
+            h_flex().gap_2().items_center().child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .child(Label::new(name).text_sm().text_color(muted)),
+            )
         };
-        let choice = |row: Row, number: usize, label: String, chosen: bool, off: bool, choice: Choice| {
-            // The button draws the choice; the element around it says it,
-            // because a button's selected look is not told to a screen
-            // reader.
-            div()
-                .id((row.0, number))
-                .role(gpui_kit::Role::RadioButton)
-                .aria_label(label.clone())
-                .aria_selected(chosen)
-                .test_support()
-                .child(
-                    Button::new((row.1, number))
-                        .label(label)
-                        .selected(chosen)
-                        .disabled(off)
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_option(choice, cx))),
-                )
-        };
+        let choice =
+            |row: Row, number: usize, label: String, chosen: bool, off: bool, choice: Choice| {
+                // The button draws the choice; the element around it says it,
+                // because a button's selected look is not told to a screen
+                // reader.
+                div()
+                    .id((row.0, number))
+                    .role(gpui_kit::Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_selected(chosen)
+                    .test_support()
+                    .child(
+                        Button::new((row.1, number))
+                            .label(label)
+                            .selected(chosen)
+                            .disabled(off)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_option(choice, cx)),
+                            ),
+                    )
+            };
 
         let formats = Format::ALL.map(|format| {
             choice(
@@ -676,17 +698,25 @@ impl EditorView {
                         this.choose_option(Choice::Replace(*checked), cx);
                     })),
             )
-            .child(Label::new(estimate).id(ESTIMATE).text_sm().text_color(muted))
+            .child(
+                Label::new(estimate)
+                    .id(ESTIMATE)
+                    .text_sm()
+                    .text_color(muted),
+            )
             .children(note.map(|note| Label::new(note).id(NOTE).text_sm().text_color(muted)))
             .child(
                 h_flex()
                     .gap_2()
                     .justify_end()
-                    .child(Button::new(CLOSE).ghost().label("Cancel").on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.export_has_the_keys("escape", cx);
-                        },
-                    )))
+                    .child(
+                        Button::new(CLOSE)
+                            .ghost()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.export_has_the_keys("escape", cx);
+                            })),
+                    )
                     .children(last.map(|last| {
                         Button::new(LAST)
                             .label(format!("Export the last {last:.0} s"))

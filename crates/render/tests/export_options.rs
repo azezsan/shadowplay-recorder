@@ -192,7 +192,9 @@ fn an_export_that_cannot_be_made_to_fit_fails_and_leaves_nothing() {
         ..options(&video)
     };
 
-    let result = export_with(&renderer(), &whole(&video), &options, &mut |_| {}, &|| false);
+    let result = export_with(&renderer(), &whole(&video), &options, &mut |_| {}, &|| {
+        false
+    });
 
     let error = result.unwrap_err().to_string();
     assert!(error.contains("does not fit"), "{error}");

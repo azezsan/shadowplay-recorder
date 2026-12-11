@@ -342,7 +342,9 @@ pub fn recipe(options: &Options, source: &Source, length: f64, copyable: bool) -
     }
 
     // Never taller or faster than the source.
-    let height = options.height.map_or(source.height, |h| h.min(source.height));
+    let height = options
+        .height
+        .map_or(source.height, |h| h.min(source.height));
     let width = source.width_at(height);
     let frame_rate = options
         .frame_rate
@@ -416,8 +418,7 @@ fn gif(source: &Source, length: f64) -> Recipe {
     let scale = (f64::from(GIF_SHORT_SIDE) / f64::from(short)).min(1.);
     let side = |side: u32| ((f64::from(side) * scale).round() as u32).max(1);
     let (width, height) = (side(source.width), side(source.height));
-    let frame_rate =
-        (source.frames_per_second > f64::from(GIF_FRAMES) + 0.5).then_some(GIF_FRAMES);
+    let frame_rate = (source.frames_per_second > f64::from(GIF_FRAMES) + 0.5).then_some(GIF_FRAMES);
     let frames = frame_rate.map_or(source.frames_per_second, f64::from);
     Recipe {
         work: Work::Encode(Encode {
@@ -630,7 +631,10 @@ mod tests {
             ..options()
         };
         let made = encode(recipe(&lower, &recording(), 60., false));
-        assert_eq!((made.width, made.height, made.frame_rate), (1280, 720, Some(30)));
+        assert_eq!(
+            (made.width, made.height, made.frame_rate),
+            (1280, 720, Some(30))
+        );
         assert_eq!(made.sound, Sound::EveryTrack);
         assert_eq!(made.picture_bits, None);
 
@@ -640,7 +644,10 @@ mod tests {
             ..options()
         };
         let made = encode(recipe(&higher, &recording(), 60., false));
-        assert_eq!((made.width, made.height, made.frame_rate), (2560, 1440, None));
+        assert_eq!(
+            (made.width, made.height, made.frame_rate),
+            (2560, 1440, None)
+        );
     }
 
     #[test]
@@ -800,7 +807,10 @@ mod tests {
     fn a_second_try_aims_under_the_size_by_the_first_one_s_miss() {
         assert_eq!(stricter(10_000_000, 20_000_000, 19_999_999), None);
         // A quarter over: 0.92 / 1.25 * 0.9 of the bits.
-        assert_eq!(stricter(10_000_000, 20_000_000, 25_000_000), Some(6_624_000));
+        assert_eq!(
+            stricter(10_000_000, 20_000_000, 25_000_000),
+            Some(6_624_000)
+        );
     }
 
     #[test]
@@ -833,7 +843,10 @@ mod tests {
         let second = export("second");
 
         assert_eq!(first, folder.path().join("out").join("My best clip.mp4"));
-        assert_eq!(second, folder.path().join("out").join("My best clip (2).mp4"));
+        assert_eq!(
+            second,
+            folder.path().join("out").join("My best clip (2).mp4")
+        );
         assert_eq!(fs::read_to_string(&first).unwrap(), "first");
         assert!(!options.temporary().exists());
         // A name with nothing a file can be called.
@@ -872,7 +885,10 @@ mod tests {
         let (_folder, original, export, bin) = replacing();
         fs::remove_file(&export).unwrap();
 
-        assert_eq!(replace(&bin, &original, &export), Err(NotReplaced::NoExport));
+        assert_eq!(
+            replace(&bin, &original, &export),
+            Err(NotReplaced::NoExport)
+        );
 
         assert_eq!(fs::read_to_string(&original).unwrap(), "original");
         assert!(bin.holds().is_empty());

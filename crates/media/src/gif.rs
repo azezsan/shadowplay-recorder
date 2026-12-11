@@ -182,7 +182,8 @@ fn palette(pictures: &[&[u8]]) -> Vec<[u8; 3]> {
     for picture in pictures {
         for pixel in picture.chunks_exact(4) {
             let (red, green, blue) = (pixel[2], pixel[1], pixel[0]);
-            let place = usize::from(red >> 3) << 10 | usize::from(green >> 3) << 5 | usize::from(blue >> 3);
+            let place =
+                usize::from(red >> 3) << 10 | usize::from(green >> 3) << 5 | usize::from(blue >> 3);
             let bin = &mut bins[place];
             bin.count += 1;
             for (sum, value) in bin.sum.iter_mut().zip([red, green, blue]) {
@@ -203,7 +204,8 @@ fn palette(pictures: &[&[u8]]) -> Vec<[u8; 3]> {
             (0..3)
                 .map(|c| {
                     let values = places.iter().map(|place| channel(*place, c));
-                    let (low, high) = values.fold((31, 0), |(low, high), v| (low.min(v), high.max(v)));
+                    let (low, high) =
+                        values.fold((31, 0), |(low, high), v| (low.min(v), high.max(v)));
                     (high - low, c)
                 })
                 .max()
@@ -254,13 +256,17 @@ fn nearest(palette: &[[u8; 3]]) -> Vec<u8> {
     (0..BINS)
         .map(|place| {
             // The middle of the bin.
-            let colour = [place >> 10 & 31, place >> 5 & 31, place & 31].map(|v| (v << 3 | 4) as i32);
+            let colour =
+                [place >> 10 & 31, place >> 5 & 31, place & 31].map(|v| (v << 3 | 4) as i32);
             let far = |entry: &[u8; 3]| -> i32 {
                 (0..3)
                     .map(|c| (i32::from(entry[c]) - colour[c]).pow(2))
                     .sum()
             };
-            let nearest = palette.iter().enumerate().min_by_key(|(_, entry)| far(entry));
+            let nearest = palette
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| far(entry));
             nearest.map_or(SEE_THROUGH, |(index, _)| index as u8)
         })
         .collect()

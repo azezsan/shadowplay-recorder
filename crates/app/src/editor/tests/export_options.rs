@@ -48,7 +48,10 @@ fn export_opens_a_panel_that_starts_as_the_reference_says(cx: &mut TestAppContex
     assert!(is_shown(PANEL, cx));
     assert_eq!(shown(NAME, cx), "a (edited)");
     // Beside the original.
-    assert_eq!(shown(FOLDER, cx), f.folder().join("Deadlock").to_string_lossy());
+    assert_eq!(
+        shown(FOLDER, cx),
+        f.folder().join("Deadlock").to_string_lossy()
+    );
     assert!(is_selected(format_id(Format::H264), cx));
     assert!(is_selected(height_id(None), cx));
     assert!(is_selected(rate_id(None), cx));
@@ -182,7 +185,11 @@ fn a_length_that_cannot_fit_the_size_offers_the_last_part_that_does(cx: &mut Tes
     assert!(is_selected(size_id(Some(3)), cx));
     assert_eq!(label(LAST, cx), "Export the last 2 s");
     assert!(is_disabled(START, cx));
-    assert!(shown(NOTE, cx).starts_with("0:04.0 does not fit"), "{}", shown(NOTE, cx));
+    assert!(
+        shown(NOTE, cx).starts_with("0:04.0 does not fit"),
+        "{}",
+        shown(NOTE, cx)
+    );
 
     click(LAST, cx);
     until("exported", cx, |cx| is_shown(DONE, cx));
@@ -248,7 +255,10 @@ fn replace_the_original_bins_it_once_the_export_is_written(cx: &mut TestAppConte
     until("exported", cx, |cx| is_shown(DONE, cx));
 
     assert_eq!(bin.holds(), ["a.mp4"]);
-    assert_eq!(shown(DONE_TEXT, cx), "Saved as a.mp4, in place of the original");
+    assert_eq!(
+        shown(DONE_TEXT, cx),
+        "Saved as a.mp4, in place of the original"
+    );
     // The export has the original's name, and nothing else is there.
     assert_eq!(f.names("Deadlock"), ["a.mp4"]);
     let length = facts(&video).length.as_secs_f64();
@@ -259,9 +269,7 @@ fn replace_the_original_bins_it_once_the_export_is_written(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn an_original_the_bin_will_not_take_stays_and_the_export_keeps_its_name(
-    cx: &mut TestAppContext,
-) {
+fn an_original_the_bin_will_not_take_stays_and_the_export_keeps_its_name(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let bin = FakeBin::new(f.dir.path().join("bin"));
     bin.refuse("a.mp4");
