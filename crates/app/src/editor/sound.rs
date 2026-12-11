@@ -17,7 +17,7 @@
 //! - A change to what is heard opens the preview again on the same place,
 //!   still playing if it was.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
@@ -77,7 +77,7 @@ const CHIP_HEIGHT: f32 = 24.;
 /// The file a test's file picker answers with. The test platform has no
 /// picker.
 #[cfg(test)]
-pub struct PickedFile(pub PathBuf);
+pub struct PickedFile(pub std::path::PathBuf);
 #[cfg(test)]
 impl gpui_kit::Global for PickedFile {}
 
