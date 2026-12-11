@@ -31,6 +31,9 @@ pub struct TestVideo {
     pub sound_tracks: u32,
     /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020).
     pub hdr: bool,
+    /// The titles of the sound tracks, first track first. A track past
+    /// the end of the list has no title.
+    pub sound_track_titles: Vec<String>,
 }
 
 impl TestVideo {
@@ -45,6 +48,7 @@ impl TestVideo {
             seconds: 2,
             sound_tracks: 1,
             hdr: false,
+            sound_track_titles: Vec::new(),
         }
     }
 
@@ -112,6 +116,9 @@ impl TestVideo {
             command.args(["-pix_fmt", "yuv420p10le"]);
         } else {
             command.args(["-pix_fmt", "yuv420p"]);
+        }
+        for (track, title) in self.sound_track_titles.iter().enumerate() {
+            command.args([format!("-metadata:s:a:{track}"), format!("title={title}")]);
         }
         command.args(["-c:a", "aac"]).arg(&path);
 

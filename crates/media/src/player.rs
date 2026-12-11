@@ -59,6 +59,9 @@ pub struct PlayerOptions {
     pub max_width: u32,
     /// Whether to try decoding on the graphics card.
     pub hardware: bool,
+    /// Which of the file's sound tracks is heard, counting from zero. A
+    /// track the file does not have plays as silence.
+    pub sound_track: usize,
 }
 
 impl Default for PlayerOptions {
@@ -67,6 +70,7 @@ impl Default for PlayerOptions {
             sound: None,
             max_width: MAX_PICTURE_WIDTH,
             hardware: true,
+            sound_track: 0,
         }
     }
 }
@@ -202,7 +206,7 @@ impl Player {
         let decoder = media.decoder(DecodeOptions {
             max_width: options.max_width,
             sound,
-            sound_track: 0,
+            sound_track: options.sound_track,
             hardware: options.hardware,
         })?;
         let has_picture = facts.picture.is_some();
@@ -429,6 +433,12 @@ impl Player {
         state.shown += 1;
         self.shared.changed.notify_all();
         Some(picture)
+    }
+
+    /// When the video first shows the picture last handed to the window:
+    /// the picture on show. `None` before the first one is taken.
+    pub fn shown_at(&self) -> Option<Duration> {
+        self.shared.lock().shown_at
     }
 
     /// Whether a picture is owed to the window even though nothing is
