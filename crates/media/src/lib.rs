@@ -35,6 +35,10 @@ pub use facts::{Codec, Facts, FrameRate, PictureFacts, SoundTrack};
 pub use player::{Direction, Player, PlayerOptions, Readout, SoundFeed};
 pub use sound_out::SoundOut;
 
+// The renderer's side of decoding (#60).
+pub use decoder::HdrSignal;
+pub use player::PictureFinish;
+
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(String);
