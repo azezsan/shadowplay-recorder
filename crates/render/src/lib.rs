@@ -23,6 +23,8 @@
 mod canvas;
 mod edit_frames;
 mod export;
+// Speed, reverse and hold (#64).
+mod pieces;
 mod renderer;
 
 use std::fmt;
@@ -31,6 +33,8 @@ pub use canvas::Canvas;
 pub use edit_frames::EditFrames;
 pub use export::{Exported, export};
 pub use renderer::Renderer;
+// Speed, reverse and hold (#64).
+pub use pieces::pieces;
 
 /// Why a frame could not be drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]

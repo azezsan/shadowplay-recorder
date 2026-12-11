@@ -23,15 +23,11 @@ use std::time::Duration;
 use recorder_core::edit::export::{self as rules, Plan};
 use recorder_core::edit::{self, Edit};
 use recorder_media::{
-    EncodeSettings, EncodedSound, FileEncoder, Finished, Media, SoundFormat, SoundReader,
+    EncodeSettings, EncodedSound, FileEncoder, Finished, Media, PacedSound, SoundFormat,
     copy_parts,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};
-
-/// How far a sound track may be from where it belongs before it is put
-/// right with silence or by dropping samples: rounding is less.
-const SOUND_SLACK: Duration = Duration::from_millis(5);
 
 /// How an export ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,8 +109,7 @@ fn plan(edit: &Edit, media: &Media) -> Plan {
 }
 
 /// An export being drawn and encoded.
-struct Encoding<'a> {
-    edit: &'a Edit,
+struct Encoding {
     frames: EditFrames,
     size: Size,
     /// How long a frame of the export stays up, and how many it has.
@@ -122,15 +117,14 @@ struct Encoding<'a> {
     frame_count: u64,
     frames_written: u64,
     /// `None` for a source without sound.
-    sound: Option<SoundReader>,
-    formats: Vec<SoundFormat>,
+    sound: Option<PacedSound>,
     encoder: FileEncoder,
 }
 
-impl<'a> Encoding<'a> {
+impl Encoding {
     fn start(
         renderer: &Renderer,
-        edit: &'a Edit,
+        edit: &Edit,
         media: &Media,
         file: &Path,
     ) -> Result<Self, Error> {
@@ -153,17 +147,20 @@ impl<'a> Encoding<'a> {
             .filter(|time| !time.is_zero())
             .unwrap_or(Duration::from_nanos(1_000_000_000 / 30));
         let frame_count = (frames.length().as_secs_f64() / frame_time.as_secs_f64()).round();
+        let sound = match formats.is_empty() {
+            true => None,
+            false => {
+                let reader = media.sound_reader(&formats)?;
+                Some(PacedSound::new(reader, &formats, &crate::pieces(edit)))
+            }
+        };
         Ok(Self {
-            edit,
             frames,
             size,
             frame_time,
             frame_count: (frame_count as u64).max(1),
             frames_written: 0,
-            sound: (!formats.is_empty())
-                .then(|| media.sound_reader(&formats))
-                .transpose()?,
-            formats,
+            sound,
             encoder,
         })
     }
@@ -176,59 +173,16 @@ impl<'a> Encoding<'a> {
         cancel: &dyn Fn() -> bool,
     ) -> Result<bool, Error> {
         // Sound leads and the frames follow it, so that the file holds
-        // the two side by side in time.
-        let mut before = Duration::ZERO;
-        for part in self.edit.footage() {
-            let Some(mut sound) = self.sound.take() else {
-                break;
-            };
-            sound.seek(part.start)?;
-            let mut done = vec![false; self.formats.len()];
-            while let Some((track, mut heard)) = sound.next()? {
-                if heard.at >= part.end {
-                    done[track] = true;
-                    if done.iter().all(|done| *done) {
-                        break;
-                    }
-                }
-                if done[track] {
-                    continue;
-                }
-                let format = self.formats[track];
-                let channels = usize::from(format.channels).max(1);
-                let frames = |time: Duration| {
-                    (time.as_secs_f64() * f64::from(format.sample_rate)).round() as u64
-                };
-                // What plays past the cut is cut off.
-                let room = frames(part.end.saturating_sub(heard.at)) as usize;
-                heard.samples.truncate(room * channels);
-                let at = before + heard.at.saturating_sub(part.start);
-                if !self.frames_until(at, progress, cancel)? {
+        // the two side by side in time. The sound comes paced as the
+        // edit's parts play (#64): every track unbroken and as long as
+        // the edit, whatever the source's tracks hold.
+        if let Some(mut sound) = self.sound.take() {
+            while let Some((track, heard)) = sound.next()? {
+                if !self.frames_until(heard.at, progress, cancel)? {
                     return Ok(false);
-                }
-                // A hole in the track is silence, and sound that comes
-                // early is cut, so every track stays where it belongs.
-                let (belongs, written) = (frames(at), self.encoder.sound_written(track));
-                let slack = frames(SOUND_SLACK);
-                if belongs > written + slack {
-                    self.silence(track, belongs - written)?;
-                } else if written > belongs + slack {
-                    let early = ((written - belongs) as usize * channels).min(heard.samples.len());
-                    heard.samples.drain(..early);
                 }
                 self.encoder.write_sound(track, &heard.samples)?;
             }
-            before += part.end - part.start;
-            // A track that ends before the part does is silent to its end.
-            for track in 0..self.formats.len() {
-                let rate = f64::from(self.formats[track].sample_rate);
-                let belongs = (before.as_secs_f64() * rate).round() as u64;
-                let written = self.encoder.sound_written(track);
-                if belongs > written {
-                    self.silence(track, belongs - written)?;
-                }
-            }
-            self.sound = Some(sound);
         }
         if !self.frames_until(self.frames.length(), progress, cancel)? {
             return Ok(false);
@@ -262,12 +216,5 @@ impl<'a> Encoding<'a> {
             progress(self.frames_written as f32 / (self.frame_count + 1) as f32);
         }
         Ok(true)
-    }
-
-    fn silence(&mut self, track: usize, frames: u64) -> Result<(), Error> {
-        let channels = usize::from(self.formats[track].channels).max(1);
-        self.encoder
-            .write_sound(track, &vec![0.0; frames as usize * channels])?;
-        Ok(())
     }
 }

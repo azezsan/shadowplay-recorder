@@ -35,8 +35,9 @@ pub const LONGEST_EASE: f64 = 0.5;
 /// picture counted at a byte and a half per pixel. About 16 seconds of
 /// 1920 by 1080 at 60 pictures a second.
 pub const REVERSE_LIMIT: f64 = 3_000_000_000.0;
-/// A hold at the very end of the edit shows the picture on show this long
-/// before the end, in seconds: the last one, whatever the frame rate.
+/// A hold at the very end of the edit, or before a part that plays
+/// backwards, shows the picture on show this long before that part's end,
+/// in seconds: its last one, whatever the frame rate.
 const BEFORE_THE_END: f64 = 0.001;
 
 pub(super) fn normal() -> f64 {
@@ -360,6 +361,11 @@ impl Edit {
             let source = match place == self.parts.len() {
                 // At the very end the last picture is the one on show.
                 true => (self.source_time(length) - BEFORE_THE_END).max(0.0),
+                // A part that plays backwards starts on the last picture
+                // it holds.
+                false if self.parts[place].reversed && !self.parts[place].is_hold() => {
+                    (self.parts[place].end - BEFORE_THE_END).max(0.0)
+                }
                 false => self.source_time(cuts[place]),
             };
             self.parts.insert(place, Part::held(source));
@@ -611,6 +617,17 @@ mod tests {
         // A moment before the end: the last picture is on show then.
         assert!(close(edit.parts[1].start, 9.999));
         assert_eq!(edit.length(), 12.0);
+    }
+
+    #[test]
+    fn a_hold_before_a_part_that_plays_backwards_keeps_its_first_picture_shown() {
+        let mut edit = three_parts();
+        edit.reverse(&[1], 16.0);
+
+        assert!(edit.hold(2.0));
+
+        // The part holds 2 s to 6 s and starts on its last picture.
+        assert!(close(edit.parts[1].start, 5.999));
     }
 
     #[test]

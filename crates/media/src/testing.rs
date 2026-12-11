@@ -63,6 +63,11 @@ pub enum TestPicture {
     /// Colour bars over grey ramps (FFmpeg's `smptehdbars`), the same in
     /// every picture: something for a drawn frame to be compared by.
     Bars,
+    // Speed, reverse and hold (#64).
+    /// A test card with a bar that moves and a number that counts the
+    /// seconds (FFmpeg's `testsrc`): no two pictures are alike, so a
+    /// drawn frame tells which picture of the video it is.
+    Moving,
 }
 
 impl TestVideo {
@@ -122,6 +127,9 @@ impl TestVideo {
                     "color=c=0x{r:02x}{g:02x}{b:02x}:s={size}:r={rate}:d={}",
                     self.seconds
                 );
+            }
+            TestPicture::Moving => {
+                filter += &format!("testsrc=s={size}:r={rate}:d={}", self.seconds);
             }
             TestPicture::Bars => {
                 filter += &format!("smptehdbars=s={size}:r={rate}:d={}", self.seconds);
