@@ -249,3 +249,28 @@ pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
 pub fn memory() -> Option<crate::instant_replay::Memory> {
     None
 }
+
+// Instant replay on disk (#82).
+pub fn protect_for_account(_secret: &[u8]) -> io::Result<Vec<u8>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a key can only be protected for an account on Windows",
+    ))
+}
+
+pub fn unprotect_for_account(_wrapped: &[u8]) -> io::Result<Vec<u8>> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "a key can only be protected for an account on Windows",
+    ))
+}
+
+pub fn is_ssd(_root: &Path) -> Option<bool> {
+    None
+}
+
+pub fn hide(_folder: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+pub fn lower_thread_priority() {}

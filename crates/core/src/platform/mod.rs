@@ -468,3 +468,34 @@ impl crate::controller::Pads for Controllers {
         ))
     }
 }
+
+// Instant replay on disk (#82).
+
+/// Wraps `secret` so that only the Windows account this runs as can
+/// unwrap it, on this PC (Windows's data protection). Everywhere but
+/// Windows it refuses: there is nothing that would protect it.
+pub fn protect_for_account(secret: &[u8]) -> io::Result<Vec<u8>> {
+    imp::protect_for_account(secret)
+}
+
+/// What [`protect_for_account`] wrapped, for the account that wrapped it.
+pub fn unprotect_for_account(wrapped: &[u8]) -> io::Result<Vec<u8>> {
+    imp::unprotect_for_account(wrapped)
+}
+
+/// Whether the disk whose root is `root` (`C:\\`) is an SSD. `None` when
+/// the disk does not say.
+pub fn is_ssd(root: &Path) -> Option<bool> {
+    imp::is_ssd(root)
+}
+
+/// Marks `folder` hidden, so that Explorer does not show it.
+pub fn hide(folder: &Path) -> io::Result<()> {
+    imp::hide(folder)
+}
+
+/// Lowers the priority of the thread this is called on, for work that
+/// must not take time from a game.
+pub fn lower_thread_priority() {
+    imp::lower_thread_priority();
+}

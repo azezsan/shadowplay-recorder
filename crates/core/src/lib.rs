@@ -54,3 +54,6 @@ pub mod update;
 
 // The editor's data (#60 and the editor tickets).
 pub mod edit;
+
+// Instant replay on disk (#82).
+pub mod replay_ring;

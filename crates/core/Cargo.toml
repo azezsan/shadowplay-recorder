@@ -26,6 +26,11 @@ ureq = { version = "3", default-features = false }
 # Writes the report. Only the one compression a report uses.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
+# Instant replay's ring file (#82): AES-256-GCM for its blocks, and the
+# wiping of its key from memory. See docs/apis/replay-ring.md.
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+zeroize = "1"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation",
@@ -56,6 +61,11 @@ windows = { version = "0.62", features = [
   # A file on the clipboard, for sharing.
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  # Instant replay's ring file (#82): the key wrapped for the Windows
+  # account, and whether a disk is an SSD.
+  "Win32_Security_Cryptography",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
 ] }
 # Named by the code `windows::core::implement` writes, for the watch the
 # Recycle Bin call hands the shell. The version `windows` 0.62 is built on.
