@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::Area;
 use super::blur::Edge as BlurEdge;
+use super::vertical::Vertical as VerticalForm;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
@@ -63,6 +64,12 @@ pub enum Request {
     /// Move one edge of the blur at this place to this time in the edit,
     /// in seconds.
     TrimBlur(usize, BlurEdge, f64),
+
+    // ---- Vertical 9:16 (#67) ----
+    /// Open the 9:16 sheet, or close it when it is open.
+    VerticalSheet,
+    /// Make the edit vertical this way, or with `None` not vertical.
+    Vertical(Option<VerticalForm>),
 }
 
 /// What a key asks for. `key` is the key's name as GPUI gives it (`space`,

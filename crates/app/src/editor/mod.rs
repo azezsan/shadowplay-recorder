@@ -32,6 +32,8 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Vertical 9:16 (#67).
+pub mod vertical;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -179,6 +181,10 @@ struct Open {
     // ---- Blur (#69) ----
     /// The box being drawn and the chip chosen or dragged: see `blur`.
     blur: blur::Tool,
+
+    // ---- Vertical 9:16 (#67) ----
+    /// The 9:16 sheet, while it is open.
+    vertical: Option<vertical::Sheet>,
 }
 
 /// What became of the last export.
@@ -304,6 +310,8 @@ impl EditorView {
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
             blur: blur::Tool::default(),
+            // Vertical 9:16 (#67).
+            vertical: None,
             history: History::new(untouched),
             video,
             title,
@@ -383,8 +391,10 @@ impl EditorView {
                 // Out of the zoom sheet first (#66), then out of the choice.
                 // Blur (#69): and before either, out of drawing a box and
                 // out of the choice of a chip.
+                // Vertical 9:16 (#67): out of its sheet with the others.
                 if !self.blur_steps_back(cx)
                     && !self.zoom_steps_back(cx)
+                    && !self.vertical_steps_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.chosen.clear();
@@ -412,6 +422,9 @@ impl EditorView {
                     cx,
                 );
             }
+            // Vertical 9:16 (#67).
+            Request::VerticalSheet => return self.vertical_sheet(cx),
+            Request::Vertical(vertical) => return self.make_vertical(vertical, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -452,6 +465,8 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Vertical 9:16 (#67).
+            Request::VerticalSheet | Request::Vertical(_) => {}
         }
     }
 
@@ -816,7 +831,9 @@ impl Render for EditorView {
             .min_h_0()
             .gap_3()
             .child(preview.min_w_0())
-            .children(self.zoom_sheet_shown(open, cx));
+            .children(self.zoom_sheet_shown(open, cx))
+            // Vertical 9:16 (#67).
+            .children(self.vertical_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -874,6 +891,8 @@ impl Render for EditorView {
             .child(self.zoom_tile(open, cx))
             // Blur (#69).
             .child(self.blur_tile(open, cx))
+            // Vertical 9:16 (#67).
+            .child(self.vertical_tile(open, cx))
             .children(self.blur_hint(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts.

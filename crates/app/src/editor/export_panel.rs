@@ -170,7 +170,9 @@ impl Choosing {
     fn recipe(&self, edit: &Edit) -> Recipe {
         let written = options::trimmed(edit, &self.options);
         let copyable = self.copyable && written == *edit;
-        options::recipe(&self.options, &self.source, written.length(), copyable)
+        // Vertical 9:16 (#67): planned at the frame's size.
+        let (options, source) = edit.exported_as(&self.options, &self.source);
+        options::recipe(&options, &source, written.length(), copyable)
     }
 }
 
@@ -596,7 +598,8 @@ impl EditorView {
                     (height_id(height), height_button_id(height)),
                     label,
                     options.height == height,
-                    gif,
+                    // Vertical 9:16 (#67): its frame's size is its own.
+                    gif || edit.vertical.is_some(),
                     Choice::Height(height),
                 )
             });

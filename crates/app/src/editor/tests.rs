@@ -512,3 +512,5 @@ mod export_options;
 mod zoom;
 // Blur (#69).
 mod blur;
+// Vertical 9:16 (#67).
+mod vertical;

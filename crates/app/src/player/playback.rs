@@ -313,8 +313,14 @@ impl Playback {
         let finish = match &renderer {
             Some(renderer) => {
                 let mut canvas = EditCanvas::new(renderer, shown.clone());
+                // Vertical 9:16 (#67): the frame has the edit's shape,
+                // which may not be the picture's.
+                let within = room.clone();
                 finished_by(
-                    move |picture, size| canvas.draw(picture, size),
+                    move |picture, _| {
+                        let size = canvas.frame_size(picture).within(within.get());
+                        canvas.draw(picture, size)
+                    },
                     room.clone(),
                 )
             }
