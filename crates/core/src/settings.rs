@@ -112,6 +112,13 @@ pub struct Settings {
     #[specta(skip)]
     pub quality: Quality,
 
+    // Cloud folders (#47).
+    /// In a OneDrive or Dropbox folder, each saved file is marked online
+    /// only, so its provider frees the local copy once it is uploaded. The
+    /// new app's; today's window does not show it.
+    #[specta(skip)]
+    pub free_up_space: bool,
+
     // Controller buttons (#87).
     /// The controller combination of every action. Changed on the Hotkeys
     /// page, one at a time, and not part of the settings page's draft. The
@@ -141,6 +148,8 @@ impl Default for Settings {
 
             holds_game_folders: false,
             quality: Quality::default(),
+
+            free_up_space: true,
 
             controller_buttons: crate::controller::Combinations::none(),
         }
@@ -439,6 +448,9 @@ pub struct Draft {
 
     // Quality and encoders (#78).
     pub quality: QualityDraft,
+
+    // Cloud folders (#47).
+    pub free_up_space: bool,
 }
 
 /// The quality settings as the Quality page's controls hold them.
@@ -518,6 +530,8 @@ impl Draft {
             sound: settings.sound.clone(),
 
             quality: QualityDraft::of(&settings.quality),
+
+            free_up_space: settings.free_up_space,
         }
     }
 
@@ -591,6 +605,8 @@ impl Draft {
             // Set once by the app, never by the window.
             holds_game_folders: saved.holds_game_folders,
             quality,
+
+            free_up_space: self.free_up_space,
 
             // Not the draft's: see the field.
             controller_buttons: saved.controller_buttons.clone(),
@@ -1406,6 +1422,24 @@ mod tests {
             Settings::load(&path).hotkeys,
             crate::hotkeys::Hotkeys::default()
         );
+    }
+
+    // Cloud folders (#47).
+
+    #[test]
+    fn free_up_space_is_on_until_it_is_switched_off() {
+        let saved = Settings::default();
+        assert!(saved.free_up_space);
+        // A settings file from before the setting has it on too.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.free_up_space);
+
+        let draft = Draft {
+            free_up_space: false,
+            ..Draft::of(&saved)
+        };
+
+        assert!(!draft.check(&saved, no_disk).unwrap().free_up_space);
     }
 
     // Controller buttons (#87).

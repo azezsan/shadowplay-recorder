@@ -70,6 +70,7 @@ use crate::library::{LibraryFiles, Made, thumbnail};
 use crate::player::{self, ItemRequest, PlayerEvent};
 use crate::settings::SettingsStore;
 use crate::window::SIDEBAR_WIDTH;
+use recorder_core::cloud;
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Library";
@@ -190,6 +191,14 @@ pub fn match_id(place: usize) -> ElementId {
 /// The search box's width, in pixels.
 const SEARCH_WIDTH: f32 = 220.;
 
+// #47: cloud folders.
+/// The mark on the thumbnail of an item whose content is only in the
+/// cloud.
+pub fn online_only_id(place: usize) -> ElementId {
+    ("library-online-only", place).into()
+}
+const ONLINE_ONLY: &str = "Online only";
+
 /// The space around the page's content and between two cards, in pixels.
 const PADDING: f32 = 24.;
 const GAP: f32 = 12.;
@@ -238,6 +247,8 @@ pub struct LibraryPage {
     /// The search box (#44), made by the first draw, which has the window
     /// a text field needs.
     search: Option<(Entity<InputState>, Subscription)>,
+    /// The online-only video being downloaded to be played (#47).
+    downloading: Option<PathBuf>,
 }
 
 /// An item whose title is being typed.
@@ -339,6 +350,7 @@ impl LibraryPage {
             focus: cx.focus_handle(),
             _settings_changed,
             search: None,
+            downloading: None,
         };
         page.follow_settings(cx);
         page
@@ -401,7 +413,7 @@ impl LibraryPage {
             let folder = folder.clone();
             async move {
                 let found = library::scan(&folder).map_err(|e| e.to_string())?;
-                let items = files.index(|index| index.list(&folder, found));
+                let items = files.list(&folder, found);
                 files.thumbnails.sweep(&items);
                 Ok::<_, String>(items)
             }
@@ -492,7 +504,10 @@ impl LibraryPage {
         let Some(item) = self.listing.items().get(place) else {
             return;
         };
-        if item.kind.is_video() {
+        if item.kind.is_video() && item.is_online_only() {
+            let (file, title) = (item.path.clone(), item.title.clone());
+            self.download_and_play(file, title, cx);
+        } else if item.kind.is_video() {
             let video = player::Video {
                 path: item.path.clone(),
                 title: item.title.clone(),
@@ -504,6 +519,57 @@ impl LibraryPage {
         } else {
             cx.open_with_system(&item.path);
         }
+    }
+
+    /// Downloads an online-only video, off the main thread, and plays it
+    /// once all of it is here (#47): played as it is, the player would
+    /// wait on the provider at every read. Only the last video asked for
+    /// plays.
+    fn download_and_play(&mut self, file: PathBuf, title: String, cx: &mut Context<Self>) {
+        if self.downloading.as_ref() == Some(&file) {
+            return;
+        }
+        self.downloading = Some(file.clone());
+        let downloading = format!("Downloading \"{title}\"…");
+        self.notice = Some(downloading.clone());
+        cx.notify();
+        let pc = self.files.cloud.clone();
+        let download = cx.background_spawn({
+            let file = file.clone();
+            async move { cloud::download(&*pc, &file) }
+        });
+        cx.spawn(async move |page, cx| {
+            let downloaded = download.await;
+            let _ = page.update(cx, |page, cx| {
+                if page.notice.as_ref() == Some(&downloading) {
+                    page.notice = None;
+                }
+                let asked_for = page.downloading.as_ref() == Some(&file);
+                if asked_for {
+                    page.downloading = None;
+                }
+                match downloaded {
+                    Ok(()) => {
+                        // Its thumbnail can be made now, if it had none.
+                        if let Some(item) = page.item(&file)
+                            && page.thumbnails.get(&item.key()) == Some(&None)
+                        {
+                            page.thumbnails.remove(&item.key());
+                        }
+                        page.listing.downloaded(&file);
+                        let place = page.listing.items().iter().position(|i| i.path == file);
+                        if let (true, Some(place)) = (asked_for, place) {
+                            page.open(place, cx);
+                        }
+                    }
+                    Err(e) => {
+                        page.notice = Some(format!("\"{title}\" could not be downloaded: {e}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Drops what the page held about files that are no longer listed.
@@ -1171,6 +1237,25 @@ impl LibraryPage {
                         .text_color(gpui_kit::white()),
                 )
         });
+        // #47: the file's content is only in the cloud.
+        let online_only = item.is_online_only().then(|| {
+            // Above the match's badge, which has the corner.
+            let above_the_match = item.match_id.is_some();
+            div()
+                .absolute()
+                .when(above_the_match, |mark| mark.bottom_6())
+                .when(!above_the_match, |mark| mark.bottom_1())
+                .left_1()
+                .px_1()
+                .rounded_sm()
+                .bg(gpui_kit::black().opacity(0.7))
+                .child(
+                    Label::new(ONLINE_ONLY)
+                        .id(online_only_id(place))
+                        .text_xs()
+                        .text_color(gpui_kit::white()),
+                )
+        });
         v_flex()
             .id(card_id(place))
             .test_support()
@@ -1211,7 +1296,8 @@ impl LibraryPage {
                     .children(new)
                     .children(checkbox)
                     .children(not_yet)
-                    .children(of_match),
+                    .children(of_match)
+                    .children(online_only),
             )
             .child(
                 h_flex()
@@ -1515,6 +1601,8 @@ mod tests {
     use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
     use gpui_kit::{Modifiers, MouseButton, ScrollDelta, point};
+    use recorder_core::cloud::testing::FakePc;
+    use recorder_core::cloud::{Presence, Provider};
     use recorder_core::library::testing::FakeBin;
     use recorder_core::settings::Settings;
     use recorder_media::testing::{TestCodec, TestVideo};
@@ -1528,6 +1616,8 @@ mod tests {
     struct Fixture {
         dir: TempDir,
         bin: FakeBin,
+        /// What the library is told about cloud folders (#47).
+        pc: FakePc,
     }
 
     const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -1542,7 +1632,8 @@ mod tests {
             // the one the temp folder is known by.
             fs::create_dir(dir.path().join("videos")).unwrap();
             let bin = FakeBin::new(dir.path().join("bin"));
-            Self { dir, bin }
+            let pc = FakePc::new();
+            Self { dir, bin, pc }
         }
 
         fn folder(&self) -> PathBuf {
@@ -1560,6 +1651,7 @@ mod tests {
             };
             let files = LibraryFiles::in_folder(&self.dir.path().join("data"));
             let files = files.with_bin(self.bin.clone());
+            let files = files.with_pc(self.pc.clone());
             let settings = SettingsStore::detached(settings);
             start_app_with(settings, files, None, false, cx);
         }
@@ -2715,5 +2807,104 @@ mod tests {
 
         assert_eq!(shown(player::TITLE, cx), "first run");
         assert!(!is_shown(player::MATCH, cx));
+    }
+
+    // Cloud folders (#47).
+
+    /// A fixture whose recordings folder is OneDrive's.
+    fn in_onedrive() -> Fixture {
+        let f = Fixture::new();
+        f.pc.set_variable("OneDrive", f.folder());
+        f.pc.run(Provider::OneDrive, true);
+        f
+    }
+
+    /// Closes the window and opens it again: another page, the same files.
+    fn open_the_window_again(cx: &mut TestAppContext) {
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(crate::app::show_window);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn an_online_only_item_shows_its_cached_thumbnail_and_is_never_opened_for_one(
+        cx: &mut TestAppContext,
+    ) {
+        let f = in_onedrive();
+        let seen = f.put_video("Deadlock/seen.mp4", HOUR);
+        let unseen = f.put_video("Deadlock/unseen.mp4", 2 * HOUR);
+        f.pc.set_presence(&unseen, Presence::OnlineOnly);
+        f.start(cx);
+
+        // Newest first: "seen" is here, and "unseen" was never read.
+        assert!(is_shown(thumbnail_id(0), cx));
+        assert!(!is_shown(online_only_id(0), cx));
+        assert!(!is_shown(thumbnail_id(1), cx));
+        assert!(is_shown(online_only_id(1), cx));
+        assert_eq!(f.thumbnails_cached(), 1, "the online-only file was opened");
+
+        // The provider frees the one and the other is downloaded.
+        f.pc.set_presence(&seen, Presence::OnlineOnly);
+        f.pc.set_presence(&unseen, Presence::Here);
+        open_the_window_again(cx);
+
+        assert!(is_shown(thumbnail_id(0), cx), "from the cache");
+        assert_eq!(shown(length_id(0), cx), "0:02");
+        assert!(is_shown(online_only_id(0), cx));
+        assert!(is_shown(thumbnail_id(1), cx), "read now that it is here");
+        assert_eq!(f.thumbnails_cached(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn an_online_only_video_is_downloaded_before_it_plays(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        f.pc.set_presence(&video, Presence::OnlineOnly);
+        f.start(cx);
+        assert!(!is_shown(thumbnail_id(0), cx));
+
+        click(card_id(0), cx);
+
+        until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+        assert_eq!(f.pc.downloaded(), [video]);
+        assert_eq!(shown(player::TITLE, cx), "a");
+        assert!(!is_shown(online_only_id(0), cx));
+        assert!(!is_shown(NOTICE, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_video_that_cannot_be_downloaded_says_so_and_does_not_play(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        f.pc.set_presence(&video, Presence::OnlineOnly);
+        f.pc.refuse(&video);
+        f.start(cx);
+
+        click(card_id(0), cx);
+
+        until("said so", cx, |cx| {
+            is_shown(NOTICE, cx) && shown(NOTICE, cx).contains("could not")
+        });
+        assert_eq!(
+            shown(NOTICE, cx),
+            "\"a\" could not be downloaded: the provider said no"
+        );
+        assert!(!is_shown(player::PICTURE, cx));
+        assert!(is_shown(online_only_id(0), cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_video_that_is_here_plays_without_a_download(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+
+        click(card_id(0), cx);
+
+        until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+        assert_eq!(f.pc.downloaded(), [] as [PathBuf; 0]);
     }
 }
