@@ -290,6 +290,12 @@ pub fn game_running(cx: &App) -> bool {
         .is_some_and(|shell| shell.status.read(cx).phase != recorder_core::session::Phase::Idle)
 }
 
+// The temporary link (#58).
+/// The library's files, whose index remembers the temporary links.
+pub fn library_files(cx: &App) -> Option<LibraryFiles> {
+    cx.try_global::<Shell>().map(|shell| shell.library.clone())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;

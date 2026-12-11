@@ -441,7 +441,9 @@ fn export_writes_the_edit_beside_the_video_and_the_library_knows_it_made_it(
     click(part_id(0), cx);
     click(DELETE, cx);
 
+    // Export opens its options (#63); as they are, they start it.
     click(EXPORT, cx);
+    click(export_panel::START, cx);
 
     // While it is made the button cancels, and says how far along it is.
     let going = label(EXPORT, cx);
@@ -477,6 +479,7 @@ fn cancel_stops_an_export_and_leaves_nothing_behind(cx: &mut TestAppContext) {
     click(DELETE, cx);
 
     click(EXPORT, cx);
+    click(export_panel::START, cx);
     click(EXPORT, cx);
 
     until("stopped", cx, |cx| label(EXPORT, cx) == "Export");
@@ -503,6 +506,8 @@ fn a_file_that_is_no_video_says_so_and_can_be_left(cx: &mut TestAppContext) {
 
 // Drafts (#62).
 mod drafts;
+// Export options (#63).
+mod export_options;
 // Zoom (#66).
 mod zoom;
 // Colours (#68).
