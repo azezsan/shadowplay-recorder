@@ -63,6 +63,9 @@ pub enum TestPicture {
     /// Colour bars over grey ramps (FFmpeg's `smptehdbars`), the same in
     /// every picture: something for a drawn frame to be compared by.
     Bars,
+    /// A test pattern with a clock and a count of its pictures written in
+    /// its top left corner (FFmpeg's `testsrc2`): something to read.
+    Words,
 }
 
 impl TestVideo {
@@ -125,6 +128,9 @@ impl TestVideo {
             }
             TestPicture::Bars => {
                 filter += &format!("smptehdbars=s={size}:r={rate}:d={}", self.seconds);
+            }
+            TestPicture::Words => {
+                filter += &format!("testsrc2=s={size}:r={rate}:d={}", self.seconds);
             }
         }
         if self.hdr {

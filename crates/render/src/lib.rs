@@ -24,6 +24,8 @@
 //!
 //! What the project relies on from wgpu is in `docs/apis/wgpu.md`.
 
+// Blur (#69).
+mod blur;
 mod canvas;
 mod edit_canvas;
 mod edit_frames;
