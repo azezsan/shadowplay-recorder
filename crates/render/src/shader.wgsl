@@ -118,3 +118,30 @@ fn hlg(in: Corner) -> @location(0) vec4<f32> {
     let signal = textureSampleLevel(picture, smooth_sampler, in.at, 0.0).rgb;
     return nits_to_screen(hlg_to_nits(signal));
 }
+
+// ---- A text laid over the picture (#65) ----
+//
+// The text was drawn into a small picture of its own, bound here as
+// `picture`: its colours already scaled by how solid each pixel is. This
+// draws it over the frame, which blends it in. Places are shares of the
+// viewport, which is the video's picture.
+
+struct Laid {
+    // Where the text's picture sits: left, top, width, height.
+    place: vec4<f32>,
+    // How far down it is moved, how large it is drawn (about its middle)
+    // and how solid it is. The fourth is not used.
+    motion: vec4<f32>,
+}
+
+@group(0) @binding(2) var<uniform> laid: Laid;
+
+@fragment
+fn text(in: Corner) -> @location(0) vec4<f32> {
+    let middle = laid.place.xy + laid.place.zw / 2.0;
+    let unmoved = (in.at - vec2<f32>(0.0, laid.motion.x) - middle) / laid.motion.y + middle;
+    let at = (unmoved - laid.place.xy) / laid.place.zw;
+    let colour = textureSampleLevel(picture, smooth_sampler, at, 0.0);
+    let inside = all(at >= vec2<f32>(0.0)) && all(at <= vec2<f32>(1.0));
+    return colour * laid.motion.z * f32(inside);
+}

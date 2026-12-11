@@ -91,6 +91,17 @@ pub fn flat(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Picture {
 
 /// Asserts that `frame` looks like the stored picture `name`.
 pub fn looks_like(frame: &Picture, name: &str) {
+    compared(frame, name, true);
+}
+
+/// Asserts that `frame` looks like the stored picture `name`, which
+/// another frame is the source of: `UPDATE_PICTURES` never stores this
+/// one. For a second way to the same picture (#65).
+pub fn looks_like_the_stored(frame: &Picture, name: &str) {
+    compared(frame, name, false);
+}
+
+fn compared(frame: &Picture, name: &str, store: bool) {
     assert!(frame.hdr.is_none(), "a frame is at normal brightness");
     let stored = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/pictures")
@@ -100,7 +111,7 @@ pub fn looks_like(frame: &Picture, name: &str) {
         pixel.swap(0, 2);
     }
     let drawn = image::RgbaImage::from_raw(frame.width, frame.height, rgba).unwrap();
-    if std::env::var_os("UPDATE_PICTURES").is_some() {
+    if store && std::env::var_os("UPDATE_PICTURES").is_some() {
         drawn.save(&stored).unwrap();
         return;
     }

@@ -24,6 +24,8 @@ mod canvas;
 mod edit_frames;
 mod export;
 mod renderer;
+// Text over the video (#65).
+mod text;
 
 use std::fmt;
 

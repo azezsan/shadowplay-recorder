@@ -33,6 +33,8 @@ pub struct EditFrames {
     /// it. Both as decoded: not yet drawn.
     shown: Option<Picture>,
     after: Option<Picture>,
+    /// The edit, for what it lays over its pictures (#65).
+    edit: Edit,
 }
 
 impl EditFrames {
@@ -65,6 +67,7 @@ impl EditFrames {
             frame_time: picture.frame_rate.frame_time(),
             shown: None,
             after: None,
+            edit: edit.clone(),
         })
     }
 
@@ -98,7 +101,7 @@ impl EditFrames {
             .shown
             .as_ref()
             .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
-        let mut frame = self.canvas.draw(picture, size)?;
+        let mut frame = self.canvas.draw_edit(&self.edit, picture, size)?;
         frame.at = at;
         Ok(frame)
     }
