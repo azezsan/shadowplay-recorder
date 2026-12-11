@@ -11,6 +11,10 @@
 //! - [`SoundOut`] is the system's sound output, fed by a player.
 //! - [`PartsDecoder`] decodes stretches of a file as one unbroken video,
 //!   and [`Player::open_parts`] plays them: an edit's preview.
+//! - [`PacedDecoder`] decodes pieces of a file each at its own pace
+//!   (faster, slower, backwards, or one picture that stays), with the
+//!   sound's pitch kept ([`PacedSound`]), and [`Player::open_paced`] plays
+//!   them: the preview of an edit, and what its export is drawn from.
 //! - An export is written by [`copy_parts`] (nothing decoded) or by a
 //!   [`FileEncoder`] (H.264 with AAC), with [`SoundReader`] to read every
 //!   sound track and [`KeyFrames`] to say where a copy may start.
@@ -28,11 +32,15 @@ mod decoder;
 mod encoder;
 mod facts;
 mod key_frames;
+// Speed, reverse and hold (#64).
+mod paced;
+mod paced_sound;
 mod parts;
 mod player;
 pub mod shutter;
 mod sound_out;
 mod sound_reader;
+mod stretch;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
@@ -60,6 +68,10 @@ pub use copy_parts::{Finished, copy_parts};
 pub use encoder::{EncodeSettings, EncodedSound, FileEncoder};
 pub use key_frames::KeyFrames;
 pub use sound_reader::SoundReader;
+
+// Speed, reverse and hold (#64): the pieces of a video, each at its pace.
+pub use paced::{Pace, PacedDecoder, Piece};
+pub use paced_sound::PacedSound;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
