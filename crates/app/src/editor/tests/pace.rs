@@ -351,4 +351,12 @@ fn one_sheet_is_beside_the_picture_at_a_time(cx: &mut TestAppContext) {
     click(HOLD, cx);
     assert!(is_shown(SHEET, cx));
     assert!(!is_shown(ZOOM_SHEET, cx));
+
+    // The colours panel (#68) takes its place, and gives it back.
+    click(crate::editor::colours::COLOURS, cx);
+    assert!(!is_shown(SHEET, cx));
+    assert!(is_shown(crate::editor::colours::PANEL, cx));
+    click(SPEED, cx);
+    assert!(is_shown(SHEET, cx));
+    assert!(!is_shown(crate::editor::colours::PANEL, cx));
 }

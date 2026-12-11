@@ -368,6 +368,12 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // One panel beside the picture at a time (#64).
+        if request == Request::Colours
+            && let Some(open) = &mut self.open
+        {
+            open.close_speed_sheet();
+        }
         // Colours (#68).
         if self.asked_of_colours(request, cx) {
             return;

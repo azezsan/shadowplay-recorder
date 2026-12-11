@@ -374,3 +374,11 @@ impl EditorView {
         )
     }
 }
+
+// Speed, reverse and hold (#64): one panel beside the picture at a time.
+impl Panel {
+    /// Shuts the panel: another takes its place beside the picture.
+    pub(super) fn close(&mut self) {
+        self.open = false;
+    }
+}
