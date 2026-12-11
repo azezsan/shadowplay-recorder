@@ -300,7 +300,7 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     // Send to phone (#51).
     assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
-    let unbuilt = ["YouTube", "Everywhere", "Temporary link"];
+    let unbuilt = ["Everywhere", "Temporary link"];
     for tile in unbuilt {
         let there = in_window(cx, |window, _| window.try_find_by_label(tile).is_some());
         assert!(!there, "{tile} is offered");
@@ -312,6 +312,8 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     // And Instagram (#55).
     assert!(is_shown(site::site_id("instagram"), cx));
     assert_eq!(label(site::POST, cx), site::CHOOSE_WHERE);
+    // So is YouTube (#56).
+    assert!(is_shown(site::site_id("youtube"), cx));
 }
 
 #[gpui_kit::test]

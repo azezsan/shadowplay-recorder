@@ -1630,3 +1630,151 @@ pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
     // that is not a window of this process.
     unsafe { SetWindowDisplayAffinity(HWND(window as *mut c_void), affinity) }.is_ok()
 }
+
+// Instant replay on disk (#82).
+
+/// Told to Windows's data protection beside the key, so that a blob
+/// wrapped for something else is not taken for a ring's key. Not a secret.
+const RING_KEY_PURPOSE: &[u8] = b"shadowplay-recorder instant replay ring key v1";
+
+/// Runs one of Windows's two data protection calls over `input` and copies
+/// out what it allocated.
+fn data_protection(input: &[u8], wrap: bool) -> io::Result<Vec<u8>> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Cryptography::{
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    };
+
+    let blob = |bytes: &[u8]| -> io::Result<CRYPT_INTEGER_BLOB> {
+        Ok(CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(bytes.len()).map_err(io::Error::other)?,
+            pbData: bytes.as_ptr().cast_mut(),
+        })
+    };
+    let input = blob(input)?;
+    let purpose = blob(RING_KEY_PURPOSE)?;
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // SAFETY: both blobs point at slices that outlive the call and are only
+    // read; `output` is a writable blob the call fills with memory it
+    // allocates. No window is ever shown (`CRYPTPROTECT_UI_FORBIDDEN`), and
+    // no flag asks for the machine's key, so the account's is used.
+    unsafe {
+        match wrap {
+            true => CryptProtectData(
+                &input,
+                PCWSTR::null(),
+                Some(&purpose),
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            ),
+            false => CryptUnprotectData(
+                &input,
+                None,
+                Some(&purpose),
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            ),
+        }
+    }
+    .map_err(io::Error::other)?;
+    if output.pbData.is_null() {
+        return Err(io::Error::other("Windows's data protection gave nothing"));
+    }
+    // SAFETY: the call succeeded, so `output` holds `cbData` readable bytes
+    // that it allocated with `LocalAlloc`. They are copied, wiped (what was
+    // unwrapped is a key) and freed once, and not used after.
+    unsafe {
+        let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let copy = bytes.to_vec();
+        bytes.fill(0);
+        LocalFree(Some(HLOCAL(output.pbData.cast())));
+        Ok(copy)
+    }
+}
+
+pub fn protect_for_account(secret: &[u8]) -> io::Result<Vec<u8>> {
+    data_protection(secret, true)
+}
+
+pub fn unprotect_for_account(wrapped: &[u8]) -> io::Result<Vec<u8>> {
+    data_protection(wrapped, false)
+}
+
+/// Asks the disk whether seeking costs it time: a hard disk says yes, an
+/// SSD no. The volume is opened without any access, which needs no rights.
+pub fn is_ssd(root: &Path) -> Option<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    };
+
+    const FILE_SHARE_READ_WRITE: u32 = 3;
+    // `C:\` is asked as the volume `\\.\C:`.
+    let letter = root
+        .to_str()?
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)?;
+    let volume = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ_WRITE)
+        .open(format!(r"\\.\{letter}:"))
+        .ok()?;
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        ..STORAGE_PROPERTY_QUERY::default()
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut returned = 0u32;
+    // SAFETY: `volume` is an open handle for the length of the call; the
+    // query and the answer are valid structures of the sizes given, and
+    // the call writes at most the answer's size into it.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(volume.as_raw_handle()),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const query).cast()),
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some((&raw mut answer).cast()),
+            std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .ok()?;
+    (returned as usize >= std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>())
+        .then_some(!answer.IncursSeekPenalty)
+}
+
+pub fn hide(folder: &Path) -> io::Result<()> {
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    let path = wide(folder);
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    unsafe {
+        SetFileAttributesW(
+            PCWSTR(path.as_ptr()),
+            FILE_FLAGS_AND_ATTRIBUTES(FILE_ATTRIBUTE_HIDDEN),
+        )
+    }
+    .map_err(io::Error::other)
+}
+
+pub fn lower_thread_priority() {
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST,
+    };
+
+    // SAFETY: the pseudo handle of the calling thread is always valid.
+    let lowered = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) };
+    if let Err(e) = lowered {
+        log::warn!("could not lower a thread's priority: {e}");
+    }
+}

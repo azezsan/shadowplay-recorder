@@ -25,7 +25,7 @@ pub const PAGE: &str = "Accounts";
 
 // Element ids.
 pub const SIGN_OUT_OF_ALL: &str = "accounts-sign-out-of-all";
-/// Why the last sign-out did not work.
+/// Why the last sign-out or sign-in did not work.
 pub const ERROR: &str = "accounts-error";
 
 pub const HELP: &str = "You sign in on each site's own page, in a window of this app. The app \

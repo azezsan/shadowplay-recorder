@@ -1,12 +1,21 @@
 // One picture drawn into the frame.
 //
 // The vertex stage covers the viewport with one triangle; the viewport is
-// the place the picture takes in the frame, so the picture's corners are
-// the viewport's. Each fragment entry point reads one kind of picture and
-// writes colour at normal brightness, as a screen shows it (sRGB).
+// the place the picture takes in the frame, so the viewport's corners are
+// those of the area of the picture that is shown: all of it, or less
+// where a part is zoomed. Each fragment entry point reads one kind of
+// picture and writes colour at normal brightness, as a screen shows it
+// (sRGB).
 
 @group(0) @binding(0) var picture: texture_2d<f32>;
 @group(0) @binding(1) var smooth_sampler: sampler;
+
+// Zoom (#66): the area of the picture that fills the viewport, as left,
+// top, width and height in shares of the picture.
+struct Shown {
+    area: vec4<f32>,
+}
+@group(0) @binding(2) var<uniform> shown: Shown;
 
 struct Corner {
     @builtin(position) position: vec4<f32>,
@@ -19,7 +28,7 @@ fn corner(@builtin(vertex_index) index: u32) -> Corner {
     let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
     var out: Corner;
     out.position = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
-    out.at = at;
+    out.at = shown.area.xy + at * shown.area.zw;
     return out;
 }
 

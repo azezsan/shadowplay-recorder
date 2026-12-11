@@ -78,6 +78,10 @@ use crate::choice::{
 use crate::encoder::{self, Value};
 use crate::{Engine, Started, screenshot};
 
+// Instant replay on disk (#82).
+#[path = "ring_output.rs"]
+mod ring_output;
+
 /// OBS's writer for the hybrid MP4.
 const OUTPUT: &str = "mp4_output";
 /// The bitrate of each sound track, in kilobits a second.
@@ -130,6 +134,9 @@ pub struct Obs {
     replay: Option<Keeping>,
     /// The recording is paused, and so is the encode it shares.
     paused: bool,
+    // Instant replay on disk (#82).
+    /// The outputs that feed instant replay's ring file.
+    ring: ring_output::Rings,
 }
 
 // Instant replay (#81).
@@ -226,6 +233,7 @@ impl Obs {
             rebuilds: 0,
             replay: None,
             paused: false,
+            ring: ring_output::Rings::default(),
         })
     }
 
@@ -429,6 +437,10 @@ impl Obs {
 
     /// Starts instant replay on the pipeline, and its shorter save.
     fn keep_on(&mut self, index: usize, keep: &ReplayKeep) -> Result<(), ObsError> {
+        // On disk (#82): the ring's output in place of the replay buffers.
+        if let Some(ring) = &keep.ring {
+            return self.keep_in_ring(index, keep, ring);
+        }
         let full = self.replay_output(index, false, keep.full)?;
         full.start()?;
         if let Some(kept) = keep.quick {
@@ -697,6 +709,8 @@ impl Engine for Obs {
         self.recording = None;
         self.replay = None;
         self.paused = false;
+        // On disk (#82).
+        self.forget_rings();
         self.pipelines.clear();
         self.rebuilds += 1;
         self.set_video(self.encoded, self.hdr)
@@ -784,6 +798,8 @@ impl Engine for Obs {
     }
 
     fn drop_replay(&mut self) {
+        // On disk (#82).
+        self.drop_ring();
         for output in self.kept_outputs() {
             if let Err(e) = output.stop_with_timeout(REPLAY_STOPS_WITHIN) {
                 log::warn!("instant replay did not stop cleanly: {e}");
@@ -793,6 +809,10 @@ impl Engine for Obs {
     }
 
     fn replay_frames(&mut self) -> Option<u64> {
+        // On disk (#82).
+        if let Some(frames) = self.ring_frames() {
+            return Some(frames);
+        }
         let keeping = self.replay.as_ref()?;
         let output = self.pipelines[keeping.index].replay.as_ref()?;
         output
@@ -804,6 +824,10 @@ impl Engine for Obs {
 
     /// OBS stops an output by itself when its encoder fails.
     fn replay_ended(&mut self) -> Option<String> {
+        // On disk (#82).
+        if let Some(ended) = self.ring_ended() {
+            return ended;
+        }
         let keeping = self.replay.as_ref()?;
         let output = self.pipelines[keeping.index].replay.as_ref()?;
         match output.is_active() {
@@ -878,6 +902,19 @@ impl Engine for Obs {
         };
         keeping.clip = None;
         Some(saved)
+    }
+
+    // Instant replay on disk (#82).
+    fn ring_failed(&mut self) -> Option<String> {
+        self.ring_failure()
+    }
+
+    fn seal_replay(&mut self) -> Result<(), String> {
+        self.seal_ring()
+    }
+
+    fn leave_ring(&mut self) {
+        self.leave_the_ring();
     }
 }
 

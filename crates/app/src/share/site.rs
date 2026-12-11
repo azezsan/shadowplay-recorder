@@ -218,7 +218,8 @@ impl ShareView {
                      press."
                 )
             } else {
-                format!("The video is put in {label}'s own page. You press Post there.")
+                // What is the user's to do there is the site's own (#56).
+                sites::note(listed)
             })
             .id(NOTE)
             .text_xs()

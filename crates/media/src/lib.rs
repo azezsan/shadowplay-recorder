@@ -17,6 +17,8 @@
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //! - [`copy`] makes the copies of a video that are shared: a part cut out
 //!   as it is, or re-encoded to fit a size.
+//! - [`packets`] writes encoded packets into an MP4 as they are: a clip
+//!   from what instant replay kept on disk.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
@@ -35,6 +37,8 @@ mod sound_out;
 mod sound_reader;
 #[cfg(feature = "test-support")]
 pub mod testing;
+// Clips from instant replay kept on disk (#82).
+pub mod packets;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
