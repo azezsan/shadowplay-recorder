@@ -50,6 +50,6 @@ fn main() -> ExitCode {
     }
     // Off Windows there is no other engine, with or without the argument.
     let _ = stand_in;
-    serve(|| Ok(StandIn), commands, events);
+    serve(|| Ok(StandIn::default()), commands, events);
     ExitCode::SUCCESS
 }

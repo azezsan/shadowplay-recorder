@@ -244,3 +244,8 @@ pub fn main_screen_hdr() -> Option<super::HdrScreen> {
 pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
     None
 }
+
+// Instant replay (#81).
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    None
+}

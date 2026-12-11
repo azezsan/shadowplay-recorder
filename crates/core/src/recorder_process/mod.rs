@@ -274,6 +274,14 @@ impl RecorderProcess {
                 Some(Notice::Event(Event::EncoderFailed { encoder, reason })) => {
                     log::warn!("the encoder {encoder} did not start: {reason}");
                 }
+                // Instant replay (#81) goes on beside the exchange.
+                Some(Notice::Event(
+                    Event::ReplayStarted
+                    | Event::ReplayEnded { .. }
+                    | Event::ReplayProgress { .. }
+                    | Event::ReplaySaved { .. }
+                    | Event::ReplaySaveFailed { .. },
+                )) => {}
                 Some(Notice::Event(event)) => return Ok(event),
                 Some(Notice::Exited(code)) => return Err(exited(code)),
                 None => {

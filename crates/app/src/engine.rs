@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use recorder_core::built_in::BuiltInRecorder;
-use recorder_core::engine::{Engine, Host, STEP_INTERVAL, Status, SystemHost};
+use recorder_core::engine::{ClipNews, Engine, Host, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::hotkeys::Action;
 use recorder_core::library::Kind;
@@ -195,6 +195,8 @@ fn run(
             capture_notice = engine.recorder().capture_notice().map(str::to_string);
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
+        // Instant replay (#81).
+        note_clips(engine.take_clip_news(), library, events);
         // Wait for the next step, or for a request, whichever is first.
         let wait = match engine.is_taking_screenshot() {
             true => SCREENSHOT_STEP,
@@ -227,6 +229,8 @@ fn run(
             Ok(EngineRequest::Quit) => {
                 engine.quit();
                 note_saved(&mut engine, library, &settings);
+                // A clip the app waited for on its way out.
+                note_clips(engine.take_clip_news(), library, events);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -266,6 +270,17 @@ fn free_up(settings: &Settings, library: &LibraryFiles, file: &Path) {
         && settings.free_up_space
     {
         crate::library::free_up_saved(library, Path::new(root), file);
+    }
+}
+
+/// Instant replay (#81): notes the clips the engine has just saved in the
+/// library's index, and tells the window what became of each save.
+fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppEvent>) {
+    for news in clips {
+        if let ClipNews::Saved { file } = &news {
+            library.index(|index| index.made(file, Kind::Clip));
+        }
+        let _ = events.send_blocking(AppEvent::Clip(news));
     }
 }
 
@@ -391,5 +406,36 @@ mod tests {
         let library = LibraryFiles::in_memory().with_pc(pc.clone());
         free_up(&settings_in(&my_drive), &library, &file);
         assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+    }
+
+    // Instant replay (#81).
+    #[test]
+    fn a_saved_clip_is_noted_as_a_clip_and_every_save_is_told() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Hollow Mole 2026-12-10 21-04-09.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let (events, told) = async_channel::unbounded();
+        let refused = ClipNews::NotSaved {
+            why: "Instant replay is off.".into(),
+        };
+
+        note_clips(
+            vec![ClipNews::Saved { file: file.clone() }, refused.clone()],
+            &library,
+            &events,
+        );
+
+        assert_eq!(
+            library.index(|index| index.made_as(&file)),
+            Some(Kind::Clip)
+        );
+        let told: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .map(|event| match event {
+                AppEvent::Clip(news) => news,
+                other => panic!("told {other:?}"),
+            })
+            .collect();
+        assert_eq!(told, [ClipNews::Saved { file }, refused]);
     }
 }

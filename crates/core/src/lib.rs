@@ -18,6 +18,7 @@ pub mod encoders;
 pub mod engine;
 pub mod game;
 pub mod hotkeys;
+pub mod instant_replay;
 pub mod library;
 pub mod lighter;
 pub mod marks;

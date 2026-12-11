@@ -152,6 +152,14 @@ _Avoid_: Replay buffer, buffer
 A short video saved from instant replay or cut from a recording. A clip is not a recording.
 _Avoid_: Highlight, replay
 
+**Quick clip**:
+A second, shorter save of instant replay, on a hotkey of its own: the last 30 seconds unless the player chose another length. Off until turned on.
+_Avoid_: Short clip, mini clip
+
+**Confirmation**:
+The line the window shows for a few seconds after a save of instant replay: the clip's name, or why no clip was saved.
+_Avoid_: Toast, popup
+
 **Screenshot**:
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot

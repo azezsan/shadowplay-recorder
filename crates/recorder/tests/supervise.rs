@@ -8,7 +8,7 @@ use recorder_core::built_in::{BuiltInRecorder, Readiness, ThisPc};
 use recorder_core::recorder::Recorder;
 
 use recorder_core::recorder_process::protocol::{
-    Command, EngineKind, Event, FollowedGame, VideoSettings,
+    Command, EngineKind, Event, FollowedGame, Kept, ReplayKeep, VideoSettings,
 };
 use recorder_core::recorder_process::{Notice, RecorderProcess, STAND_IN};
 
@@ -375,4 +375,52 @@ fn an_hdr_start_reaches_the_process_and_its_answer_says_hdr() {
         process.send(&Command::Stop).unwrap();
         assert_eq!(next_event(&mut process), Event::Stopped { file });
     }
+}
+
+// Instant replay (#81).
+#[test]
+fn the_stand_in_keeps_instant_replay_in_name_and_saves_no_clip() {
+    let folder = tempfile::tempdir().unwrap();
+    let clip = folder.path().join(".clip.mp4");
+    let mut process = started_and_ready();
+    let keep = ReplayKeep {
+        full: Kept {
+            seconds: 300,
+            megabytes: 787,
+        },
+        quick: None,
+        video: VideoSettings::default(),
+    };
+
+    process.send(&Command::Replay { keep: Some(keep) }).unwrap();
+    assert_eq!(next_event(&mut process), Event::ReplayStarted);
+    process.send(&Command::Progress).unwrap();
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+    assert_eq!(
+        next_event(&mut process),
+        Event::ReplayProgress { frames: Some(0) }
+    );
+    process
+        .send(&Command::SaveReplay {
+            file: clip.clone(),
+            quick: false,
+        })
+        .unwrap();
+
+    // Answered within a tick, and nothing is written.
+    assert_eq!(
+        next_event(&mut process),
+        Event::ReplaySaved { file: clip.clone() }
+    );
+    assert!(!clip.exists());
+    process.send(&Command::Replay { keep: None }).unwrap();
+    assert_eq!(
+        next_event(&mut process),
+        Event::ReplayEnded {
+            reason: "stopped".into()
+        }
+    );
 }

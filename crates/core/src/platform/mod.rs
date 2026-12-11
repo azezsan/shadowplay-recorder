@@ -360,6 +360,13 @@ pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
     imp::copy_file_to_clipboard(file)
 }
 
+// Instant replay (#81).
+/// The PC's memory, all of it and what is free now. `None` where it cannot
+/// be read, which is everywhere but Windows.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    imp::memory()
+}
+
 // HDR recordings (#88).
 
 /// A screen in Windows HDR.
