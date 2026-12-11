@@ -103,7 +103,11 @@ fn lines() -> Picture {
     let mut bgra = Vec::new();
     for y in 0..height {
         for x in 0..width {
-            let white = if x < width / 2 { x % 2 == 0 } else { y % 2 == 0 };
+            let white = if x < width / 2 {
+                x % 2 == 0
+            } else {
+                y % 2 == 0
+            };
             let level = if white { 255 } else { 0 };
             bgra.extend([level, level, level, 255]);
         }
@@ -211,7 +215,10 @@ fn a_clock_under_a_box_cannot_be_read() {
     looks_like(&preview, "words-blurred-200x150");
     // The clock's letters are sharp steps in brightness; under the box
     // there are none left.
-    assert!(detail(&unhidden, INSIDE) > 10.0, "the clock is there to read");
+    assert!(
+        detail(&unhidden, INSIDE) > 10.0,
+        "the clock is there to read"
+    );
     assert!(detail(&export, INSIDE) < 1.5, "{}", detail(&export, INSIDE));
 }
 

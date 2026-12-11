@@ -326,7 +326,9 @@ fn chips_that_overlap_go_in_rows_of_their_own(cx: &mut TestAppContext) {
         ]
     );
     let top = |place, cx: &mut TestAppContext| {
-        in_window(cx, |window, _| window.find(chip_id(place)).bounds().origin.y)
+        in_window(cx, |window, _| {
+            window.find(chip_id(place)).bounds().origin.y
+        })
     };
     assert!(top(1, cx) > top(0, cx));
 }
