@@ -32,6 +32,8 @@ pub mod link;
 
 // The sites' tiles (#53).
 pub(crate) mod site;
+// Vertical 9:16 (#67).
+pub mod vertical;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -860,6 +862,8 @@ impl Render for ShareView {
         let chosen = remembered(cx).size;
         // The sites' tiles, and the line that follows a post (#53).
         let site_tiles = self.site_tiles(window, cx);
+        // Vertical 9:16 (#67): under the trim strip once a site is picked.
+        let vertical = self.vertical_for_the_site(cx);
         let post_line = self.post_line(cx);
         let open = self.open.as_ref().expect("checked above");
         let muted = cx.theme().muted_foreground;
@@ -1049,7 +1053,9 @@ impl Render for ShareView {
             .gap_2()
             .child(preview)
             .children(strip)
-            .children(under_strip);
+            .children(under_strip)
+            // Vertical 9:16 (#67).
+            .children(vertical);
         div()
             .id(PANEL)
             .test_support()

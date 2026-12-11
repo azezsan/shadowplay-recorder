@@ -63,6 +63,10 @@ pub fn plan(
     if edit.has_transitions() {
         return Plan::Encode;
     }
+    // Vertical 9:16 (#67): a frame of another shape is drawn as well.
+    if edit.vertical.is_some() {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)

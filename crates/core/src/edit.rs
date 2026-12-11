@@ -24,6 +24,8 @@
 //! - `blur` is the boxes that hide what is under them, each for a while.
 //! - `transition` is a cut's transition: how one part gives way to the
 //!   next, and what a frame around the cut is mixed from.
+//! - `vertical` is the 9:16 frame: a crop of the picture, or the picture
+//!   over a blurred copy of itself.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -53,6 +55,8 @@ pub mod export_options;
 
 // Transitions (#71).
 pub mod transition;
+// Vertical 9:16 (#67).
+pub mod vertical;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -91,6 +95,11 @@ pub struct Edit {
     /// The texts laid over the video, the one drawn last on top.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub texts: Vec<text::Text>,
+    // ---- Vertical 9:16 (#67) ----
+    /// How the edit is made vertical. `None` leaves the picture's own
+    /// shape. Set with [`Edit::set_vertical`]; see `vertical`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical: Option<vertical::Vertical>,
 }
 
 /// One unbroken stretch of the source video.
@@ -176,6 +185,7 @@ impl Edit {
             blurs: Vec::new(),
             colours: colours::Colours::default(),
             texts: Vec::new(),
+            vertical: None,
         }
     }
 

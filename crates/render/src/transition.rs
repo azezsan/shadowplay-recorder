@@ -21,6 +21,7 @@ use std::time::Duration;
 use recorder_core::edit::colours::Colours;
 use recorder_core::edit::text::{self as texts, Text};
 use recorder_core::edit::transition::{Kind, Shown, Still};
+use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::{self, Area, Edit};
 use recorder_media::{DecodeOptions, Decoded, Picture};
 
@@ -102,9 +103,11 @@ impl Transitions {
         let still_at = (shown.still.edit - (shown.still.source - found).max(0.0)).max(0.0);
         // Blur (#69): what is hidden then stays hidden in the still.
         // Colours (#68): and it is in the colours of its own part.
+        // Vertical 9:16 (#67): and in the edit's frame.
+        let shape = f64::from(still.width.max(1)) / f64::from(still.height.max(1));
         let (area, blurs, colours) = edit.read(|edit| {
             (
-                edit.shown_area(still_at),
+                edit.framed(still_at, shape),
                 edit.blurs_at(still_at),
                 edit.colours_at(still_at),
             )
@@ -124,7 +127,7 @@ impl Transitions {
         if !self.drawn.as_ref().is_some_and(same) {
             let frame = self
                 .canvas
-                .draw_dressed(&still, area, &blurs, &colours, size, &texts)?;
+                .draw_framed(&still, area, &blurs, &colours, size, &texts)?;
             self.drawn = Some(Drawn {
                 key,
                 area,
@@ -151,7 +154,8 @@ impl Transitions {
 /// A still drawn as its part shows it.
 struct Drawn {
     key: Key,
-    area: Area,
+    // Vertical 9:16 (#67): all that makes the frame, not only the area.
+    area: Framed,
     blurs: Vec<Area>,
     colours: Colours,
     size: Size,

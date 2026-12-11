@@ -39,8 +39,10 @@ pub mod browser;
 pub mod line;
 // #58: the temporary link, an upload to Streamable as a guest.
 pub mod link;
+// Vertical 9:16 (#67).
 #[cfg(test)]
 mod tests;
+pub mod vertical;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +50,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Global};
+use recorder_core::edit::vertical::Vertical;
 use recorder_core::posting::accounts::{self, Account, Kept};
 use recorder_core::posting::stage::{NotPosted, Stage};
 use recorder_core::posting::{Remembered, caption, copy, everywhere};
@@ -215,6 +218,8 @@ struct Making {
     queued: bool,
     job: Option<Job>,
     made: Option<Result<PathBuf, NotMade>>,
+    // Vertical 9:16 (#67): drawn upright this way.
+    vertical: Option<Vertical>,
 }
 
 /// Why a file was not made.
@@ -433,12 +438,15 @@ impl Posting {
         link: Option<link::Upload>,
         cx: &mut Context<Self>,
     ) {
+        // Vertical 9:16 (#67): the site's form decides the copy.
+        let (vertical, plan, caption) =
+            self.made_vertical(listed, &source, plan, caption, link.is_some(), cx);
         let file = everywhere::File {
             plan,
             largest: limits(listed, cx).largest,
             sites: vec![0],
         };
-        let files = vec![(file, listed.name.to_string())];
+        let files = vec![(file, listed.name.to_string(), vertical)];
         self.everywhere = false;
         self.begin_sites(
             &[listed],
@@ -468,13 +476,8 @@ impl Posting {
         } = order;
         let sites = everywhere::sites();
         let limits: Vec<Limits> = sites.iter().map(|listed| limits(listed, cx)).collect();
-        let files = everywhere::files(&source, plays_everywhere, cut, &limits)
-            .into_iter()
-            .map(|file| {
-                let name = file.name(&source);
-                (file, name)
-            })
-            .collect();
+        // Vertical 9:16 (#67): a file per form, then per picture.
+        let files = self.everywhere_files(&sites, &source, plays_everywhere, cut, &limits);
         self.everywhere = true;
         self.begin_sites(
             &sites,
@@ -495,7 +498,8 @@ impl Posting {
     fn begin_sites(
         &mut self,
         sites: &[&'static Listed],
-        files: Vec<(everywhere::File, String)>,
+        // Vertical 9:16 (#67): and the form each file is made in.
+        files: Vec<(everywhere::File, String, Option<Vertical>)>,
         video: &Path,
         source: Source,
         caption: &str,
@@ -507,9 +511,14 @@ impl Posting {
         self.files.clear();
         // By site: the file it waits for, if that is not the video.
         let mut making = vec![None; sites.len()];
-        for (file, name) in files {
+        for (file, name, vertical) in files {
             let Some(to) = copy::copy_file(&self.copies, video, &file.plan, &name) else {
                 continue;
+            };
+            // Vertical 9:16 (#67): named for its form.
+            let to = match vertical {
+                Some(vertical) => copy::vertical_file(&to, vertical),
+                None => to,
             };
             for site in &file.sites {
                 making[*site] = Some(self.files.len());
@@ -525,6 +534,8 @@ impl Posting {
                 queued: true,
                 job: None,
                 made: None,
+                // Vertical 9:16 (#67).
+                vertical,
             });
         }
         for (listed, making) in sites.iter().copied().zip(making) {
@@ -568,7 +579,8 @@ impl Posting {
         };
         let file = &mut self.files[next];
         file.queued = false;
-        file.job = Some(Job::start(file.order.clone()));
+        // Vertical 9:16 (#67).
+        file.job = Some(Job::start_with(file.order.clone(), file.vertical));
         for post in &mut self.posts {
             if post.waiting && post.making == Some(next) {
                 post.stage = Stage::Preparing { percent: 0 };

@@ -551,6 +551,10 @@ _Avoid_: Effect, preset
 How a text arrives or leaves: at once, fading, sliding or popping. Each takes three tenths of a second.
 _Avoid_: Animation, transition (that is between two parts)
 
+**Vertical**:
+An edit or a share copy made 9:16, standing upright for a phone: cropped to a 9:16 piece of the picture at a position, or the whole picture over a blurred, mirrored copy of itself that fills the frame (the blurred background). Original keeps the picture's own shape. The share panel remembers it per site.
+_Avoid_: Portrait, Shorts mode, reframe
+
 ### NVIDIA
 
 **Overlay**:

@@ -42,6 +42,8 @@ pub mod colours;
 pub mod transitions;
 // Text (#65).
 pub mod text;
+// Vertical 9:16 (#67).
+pub mod vertical;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -202,6 +204,9 @@ struct Open {
 
     // ---- Text (#65) ----
     texting: text::Texting,
+    // ---- Vertical 9:16 (#67) ----
+    /// The 9:16 sheet, while it is open.
+    vertical: Option<vertical::Sheet>,
 }
 
 /// What became of the last export.
@@ -335,6 +340,8 @@ impl EditorView {
             // Transitions (#71).
             transitions: None,
             texting: text::Texting::default(),
+            // Vertical 9:16 (#67).
+            vertical: None,
             history: History::new(untouched),
             video,
             title,
@@ -436,10 +443,12 @@ impl EditorView {
                 // sheet (#64), then out of the choice.
                 // Blur (#69): and before either, out of drawing a box and
                 // out of the choice of a chip.
+                // Vertical 9:16 (#67): out of its sheet with the others.
                 if !self.blur_steps_back(cx)
                     && !self.zoom_steps_back(cx)
                     // Then out of the transitions sheet (#71).
                     && !self.transitions_step_back(cx)
+                    && !self.vertical_steps_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.step_back();
@@ -479,6 +488,9 @@ impl EditorView {
             Request::Transition(kind) => return self.transition_to(kind, cx),
             Request::TransitionLength(length) => return self.transition_lasting(length, cx),
             Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
+            // Vertical 9:16 (#67).
+            Request::VerticalSheet => return self.vertical_sheet(cx),
+            Request::Vertical(vertical) => return self.make_vertical(vertical, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -538,6 +550,8 @@ impl EditorView {
             | Request::Transition(_)
             | Request::TransitionLength(_)
             | Request::TransitionOnAllCuts => {}
+            // Vertical 9:16 (#67).
+            Request::VerticalSheet | Request::Vertical(_) => {}
         }
     }
 
@@ -926,6 +940,8 @@ impl Render for EditorView {
             .children(self.text_panel(open, cx));
         // Transitions (#71): its sheet, in the same place.
         let preview = preview.children(self.transition_sheet_shown(open, cx));
+        // Vertical 9:16 (#67): its sheet, in the same place.
+        let preview = preview.children(self.vertical_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -994,6 +1010,8 @@ impl Render for EditorView {
             .child(self.text_tile(editable, cx));
         // Transitions (#71).
         let tiles = tiles.child(self.transition_tile(open, cx));
+        // Vertical 9:16 (#67).
+        let tiles = tiles.child(self.vertical_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts. A text's
         // (#65) are among them.
