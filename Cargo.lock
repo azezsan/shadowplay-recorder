@@ -7858,6 +7858,7 @@ dependencies = [
  "log",
  "recorder-core",
  "recorder-media",
+ "recorder-render",
  "recorder-site-window",
  "sysinfo 0.40.5",
  "tempfile",

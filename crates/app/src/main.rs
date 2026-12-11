@@ -44,6 +44,9 @@ mod tray;
 mod update;
 mod window;
 
+// The renderer (#60).
+mod renderer;
+
 use std::path::Path;
 use std::process::ExitCode;
 use std::rc::Rc;

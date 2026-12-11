@@ -110,7 +110,11 @@ fn a_picture_that_does_not_hold_its_size_is_refused() {
     let mut canvas = renderer().canvas();
 
     assert!(canvas.draw(&picture, Size::new(8, 8)).is_err());
-    assert!(canvas.draw(&flat(8, 8, [1, 2, 3]), Size::new(0, 8)).is_err());
+    assert!(
+        canvas
+            .draw(&flat(8, 8, [1, 2, 3]), Size::new(0, 8))
+            .is_err()
+    );
     assert!(
         canvas
             .draw(&flat(8, 8, [1, 2, 3]), Size::new(1_000_000, 8))
@@ -174,7 +178,10 @@ fn an_hdr_colour_keeps_its_hue() {
     // and not tinted.
     let shown = hdr_frame([255, 0, 0]);
 
-    assert!(shown[0] >= 250 && shown[1] <= 40 && shown[2] <= 40, "{shown:?}");
+    assert!(
+        shown[0] >= 250 && shown[1] <= 40 && shown[2] <= 40,
+        "{shown:?}"
+    );
 }
 
 #[test]

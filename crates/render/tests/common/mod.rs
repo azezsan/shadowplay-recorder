@@ -43,7 +43,11 @@ pub fn bars(hdr: bool) -> TestFile {
         shows: TestPicture::Bars,
         seconds: 1,
         sound_tracks: 0,
-        ..TestVideo::new(if hdr { TestCodec::Hevc } else { TestCodec::H264 })
+        ..TestVideo::new(if hdr {
+            TestCodec::Hevc
+        } else {
+            TestCodec::H264
+        })
     }
     .make()
 }
@@ -92,7 +96,7 @@ pub fn looks_like(frame: &Picture, name: &str) {
         .join("tests/pictures")
         .join(format!("{name}.png"));
     let mut rgba = frame.bgra.clone();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let drawn = image::RgbaImage::from_raw(frame.width, frame.height, rgba).unwrap();

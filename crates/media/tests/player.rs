@@ -483,8 +483,8 @@ fn every_picture_passes_through_the_finish_and_keeps_its_time() {
     // Stands in for the renderer: every picture comes out blue, and with
     // a time that is not its own.
     let finish = |mut picture: Picture| {
-        for pixel in picture.bgra.chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[255, 0, 0, 255]);
+        for pixel in picture.bgra.as_chunks_mut::<4>().0 {
+            *pixel = [255, 0, 0, 255];
         }
         picture.at = Duration::from_secs(99);
         picture

@@ -242,7 +242,10 @@ impl Frame {
         let row = self.size.width as usize * 4;
         let mut bgra = Vec::with_capacity(row * self.size.height as usize);
         {
-            let mapped = self.read_back.get_mapped_range(..).map_err(|e| failed(&e))?;
+            let mapped = self
+                .read_back
+                .get_mapped_range(..)
+                .map_err(|e| failed(&e))?;
             for padded in mapped.chunks(self.row_step as usize) {
                 bgra.extend_from_slice(&padded[..row]);
             }
