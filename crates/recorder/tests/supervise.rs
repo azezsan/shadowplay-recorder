@@ -56,6 +56,7 @@ fn the_stand_in_answers_a_start_and_a_stop_and_records_nothing() {
             file: file.clone(),
             encoder: "none".into(),
             hardware: false,
+            hdr: false,
         }
     );
     process.send(&Command::Stop).unwrap();
@@ -332,4 +333,46 @@ fn the_built_in_recorder_gets_a_screenshot_from_the_real_process() {
         }
     );
     assert!(file.exists());
+}
+
+// HDR recordings (#88).
+#[test]
+fn an_hdr_start_reaches_the_process_and_its_answer_says_hdr() {
+    use recorder_core::recorder_process::protocol::Attempt;
+    let folder = tempfile::tempdir().unwrap();
+    let mut process = started_and_ready();
+    let attempt = |hdr| Attempt {
+        encoder: "obs_nvenc_hevc_tex".into(),
+        height: 1440,
+        frames_per_second: 60,
+        quality: 30,
+        top_kbps: 28_750,
+        b_frames: 2,
+        hdr,
+    };
+
+    for (name, hdr) in [("hdr.mp4", true), ("normal.mp4", false)] {
+        let file = folder.path().join(name);
+        process
+            .send(&Command::Start {
+                file: file.clone(),
+                video: VideoSettings {
+                    attempts: vec![attempt(hdr)],
+                    ..VideoSettings::default()
+                },
+            })
+            .unwrap();
+        // The stand-in takes the first way at its word.
+        assert_eq!(
+            next_event(&mut process),
+            Event::Started {
+                file: file.clone(),
+                encoder: "none".into(),
+                hardware: false,
+                hdr,
+            }
+        );
+        process.send(&Command::Stop).unwrap();
+        assert_eq!(next_event(&mut process), Event::Stopped { file });
+    }
 }

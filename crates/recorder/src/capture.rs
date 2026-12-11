@@ -31,18 +31,21 @@ use std::time::{Duration, Instant};
 use libobs_simple::sources::windows::monitor_capture::MonitorCaptureSource;
 use libobs_simple::sources::windows::{
     GameCaptureSource, GameCaptureSourceBuilder, MonitorCaptureSourceBuilder,
-    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowCaptureMethod,
-    ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
+    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsGameCaptureRgbaSpace, ObsHookRate,
+    ObsWindowCaptureMethod, ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
 };
 use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
 use libobs_wrapper::data::audio::{AudioEncoderSlot, AudioMixIndex, ObsAudioInfo};
 use libobs_wrapper::data::object::ObsObjectTrait;
 use libobs_wrapper::data::output::{ObsOutputRef, ObsOutputStatisticsExt, ObsOutputTrait};
-use libobs_wrapper::data::video::ObsVideoInfoBuilder;
+use libobs_wrapper::data::video::{ObsSdrVideoInfo, ObsVideoInfoBuilder};
 use libobs_wrapper::data::{ObsData, ObsDataSetters, ObsObjectUpdater};
 use libobs_wrapper::encoders::video::ObsVideoEncoder;
-use libobs_wrapper::enums::{ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout};
+use libobs_wrapper::enums::{
+    ObsColorspace, ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout, ObsVideoFormat,
+    ObsVideoRange,
+};
 use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::{ObsSceneItemRef, ObsSceneRef, SceneItemTrait};
 use libobs_wrapper::settings::PropertyValue;
@@ -87,6 +90,9 @@ pub struct Obs {
     /// The size and frame rate OBS is set to encode: (width, height, frames
     /// a second).
     encoded: (u32, u32, u32),
+    /// OBS's video is set up for HDR10 (#88): every picture it hands an
+    /// encoder is ten bits in BT.2020 with the PQ curve.
+    hdr: bool,
     /// The scene every recording is of.
     scene: ObsSceneRef,
     picture: Picture,
@@ -157,7 +163,7 @@ impl Obs {
                 0,
                 false,
             ))
-            .set_video_info(video_info(encoded));
+            .set_video_info(video_info(encoded, None));
         let mut context = startup.start().map_err(explain("OBS did not start"))?;
 
         let mut scene = context
@@ -175,6 +181,7 @@ impl Obs {
             context,
             screen: size,
             encoded,
+            hdr: false,
             scene,
             picture,
             sound,
@@ -288,17 +295,51 @@ impl Obs {
             .ok_or_else(|| ObsError::InvalidOperation("OBS has no such encoder".into()))?;
         let (width, height) = encoder::output_size(self.screen.0, self.screen.1, attempt);
         let encoded = (width, height, attempt.frames_per_second);
-        if encoded != self.encoded {
-            self.context.reset_video(video_info(encoded))?;
-            self.encoded = encoded;
+        let hdr = encoder::records_hdr(attempt);
+        if encoded != self.encoded || hdr != self.hdr {
+            self.set_video(encoded, hdr)?;
             log::info!(
-                "recording at {width}×{height}, {} frames a second",
-                encoded.2
+                "recording at {width}×{height}, {} frames a second{}",
+                encoded.2,
+                if hdr { ", in HDR10" } else { "" }
             );
         }
         let index = self.pipeline(kind, capabilities)?;
         self.start_with(index, file, attempt)?;
         Ok(index)
+    }
+}
+
+// HDR recordings (#88).
+impl Obs {
+    /// Sets OBS's video up for this size and frame rate, as HDR10 or as a
+    /// normal picture. Only while nothing records: OBS refuses otherwise.
+    fn set_video(&mut self, encoded: (u32, u32, u32), hdr: bool) -> Result<(), ObsError> {
+        // How bright Windows draws normal white on the HDR screen now. It
+        // is where OBS puts whatever is not HDR itself: the desktop, a
+        // game that does not use HDR.
+        let white = hdr.then(|| {
+            platform::main_screen_hdr()
+                .map_or(platform::SDR_WHITE_NITS, |screen| screen.sdr_white_nits)
+        });
+        self.context.reset_video(video_info(encoded, white))?;
+        self.encoded = encoded;
+        self.hdr = hdr;
+        // The bindings set the levels only when OBS starts.
+        if let Some(white) = white {
+            log::info!(
+                "HDR10: normal white at {white} nits, the peak at {} nits",
+                encoder::HDR_PEAK_NITS
+            );
+            let levels = (white as f32, encoder::HDR_PEAK_NITS as f32);
+            run_with_obs!(self.context.runtime(), (levels), move || unsafe {
+                // SAFETY: two numbers, set on OBS's own thread after its
+                // video was set up.
+                sys::obs_set_video_levels(levels.0, levels.1);
+            })?;
+        }
+        self.picture.video_changed(hdr);
+        Ok(())
     }
 }
 
@@ -393,6 +434,7 @@ impl Engine for Obs {
                 Ok(Started {
                     hardware: is_hardware(&attempt.encoder),
                     encoder: attempt.encoder.clone(),
+                    hdr: encoder::records_hdr(attempt),
                 })
             }
             None if attempts.is_empty() => Err("OBS found no video encoder the app uses".into()),
@@ -489,8 +531,7 @@ impl Engine for Obs {
         self.recording = None;
         self.pipelines.clear();
         self.rebuilds += 1;
-        self.context
-            .reset_video(video_info(self.encoded))
+        self.set_video(self.encoded, self.hdr)
             .map_err(explain("OBS could not set its video up again"))
     }
 
@@ -560,6 +601,8 @@ struct Game {
     /// The process the capture is aimed at: its id and exe.
     aimed: Option<(u32, String)>,
     shown: bool,
+    /// It reads a ten-bit game as HDR10 (#88).
+    hdr: bool,
 }
 
 impl Picture {
@@ -589,6 +632,36 @@ impl Picture {
             look: None,
             weighed: None,
         })
+    }
+
+    // HDR recordings (#88).
+    /// OBS's video was set up again, as HDR10 or not. Frames have another
+    /// size or layout now, so looking starts over; and the game capture is
+    /// told how to read a game that draws in ten bits.
+    fn video_changed(&mut self, hdr: bool) {
+        self.looker = Looker::new();
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if game.hdr == hdr {
+            return;
+        }
+        game.hdr = hdr;
+        // A ten-bit picture from a game on an HDR screen is HDR10; OBS
+        // takes it for a normal one unless told. A game drawing in sixteen
+        // bits is read rightly either way.
+        let space = match hdr {
+            true => ObsGameCaptureRgbaSpace::RGBA2100pq,
+            false => ObsGameCaptureRgbaSpace::SRgb,
+        };
+        let told = game
+            .item
+            .inner_source_mut()
+            .create_updater()
+            .and_then(|updater| updater.set_rgb10a2_space(space).update());
+        if let Err(e) = told {
+            log::warn!("the game capture was not told how to read ten-bit games: {e}");
+        }
     }
 
     /// Tells the chooser what there is to see and does what it asks.
@@ -936,6 +1009,7 @@ fn game_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<Game, O
         item,
         aimed: None,
         shown: false,
+        hdr: false,
     })
 }
 
@@ -979,6 +1053,8 @@ struct Slot {
     /// first plane is brightness.
     width: usize,
     height: usize,
+    /// The brightness plane has two bytes a pixel, as HDR frames do (#88).
+    ten_bit: bool,
 }
 
 impl Looker {
@@ -988,11 +1064,15 @@ impl Looker {
         // only then.
         let info =
             unsafe { sys::obs_get_video_info(info.as_mut_ptr()).then(|| info.assume_init()) };
+        let ten_bit = info
+            .as_ref()
+            .is_some_and(|info| info.output_format == sys::video_format_VIDEO_FORMAT_P010);
         let size = info
             .filter(|info| {
                 [
                     sys::video_format_VIDEO_FORMAT_NV12,
                     sys::video_format_VIDEO_FORMAT_I420,
+                    sys::video_format_VIDEO_FORMAT_P010,
                 ]
                 .contains(&info.output_format)
             })
@@ -1006,6 +1086,7 @@ impl Looker {
                 sample: Mutex::new(None),
                 width,
                 height,
+                ten_bit,
             }),
             missed: 0,
         }
@@ -1070,33 +1151,59 @@ unsafe extern "C" fn frame(slot: *mut c_void, frame: *mut sys::video_data) {
         return;
     };
     let (plane, stride) = (frame.data[0], frame.linesize[0] as usize);
-    if plane.is_null() || stride < slot.width || slot.height == 0 {
+    // Bytes in a row of pixels.
+    let row = slot.width * if slot.ten_bit { 2 } else { 1 };
+    if plane.is_null() || stride < row || slot.height == 0 {
         return;
     }
     let Ok(mut held) = slot.sample.try_lock() else {
         return;
     };
     if held.is_none() {
-        // SAFETY: the first plane of an NV12 or I420 frame is `height`
-        // rows of `stride` bytes.
-        let plane =
-            unsafe { std::slice::from_raw_parts(plane, stride * (slot.height - 1) + slot.width) };
-        *held = black::sample(plane, stride, slot.width, slot.height);
+        // SAFETY: the first plane of an NV12, I420 or P010 frame is
+        // `height` rows of `stride` bytes, the last at least `row` long.
+        let plane = unsafe { std::slice::from_raw_parts(plane, stride * (slot.height - 1) + row) };
+        *held = match slot.ten_bit {
+            true => black::sample_ten_bit(plane, stride, slot.width, slot.height),
+            false => black::sample(plane, stride, slot.width, slot.height),
+        };
     }
 }
 
 /// The main screen drawn at its own size and encoded at `width`×`height`,
-/// `frames_per_second` times a second.
+/// `frames_per_second` times a second. With `hdr_white`, as HDR10: ten
+/// bits, BT.2020 colours and the PQ curve, with normal white at that many
+/// nits. Without, as the normal picture OBS makes by default.
 fn video_info(
     (width, height, frames_per_second): (u32, u32, u32),
+    hdr_white: Option<u32>,
 ) -> libobs_wrapper::data::video::ObsVideoInfo {
     // The builder starts from the main screen's size in real pixels.
-    ObsVideoInfoBuilder::new()
+    let builder = ObsVideoInfoBuilder::new()
         .fps_num(frames_per_second)
         .fps_den(1)
         .output_width(width)
-        .output_height(height)
-        .build()
+        .output_height(height);
+    let picture = encoder::Picture::of(hdr_white.is_some());
+    let builder = match picture.ten_bit {
+        true => builder.output_format(ObsVideoFormat::P010),
+        false => builder.output_format(ObsVideoFormat::NV12),
+    };
+    let builder = match picture.colours {
+        encoder::Colours::Hdr10 => builder
+            .colorspace(ObsColorspace::CS2100PQ)
+            // HDR10 is always the narrow range.
+            .range(ObsVideoRange::Partial),
+        encoder::Colours::Normal => builder.colorspace(ObsColorspace::CS709),
+    };
+    match hdr_white {
+        Some(white) => builder.set_sdr_info(ObsSdrVideoInfo {
+            sdr_white_level: white as f32,
+            hdr_nominal_peak_level: encoder::HDR_PEAK_NITS as f32,
+        }),
+        None => builder,
+    }
+    .build()
 }
 
 /// The main screen's capture. `libobs-simple` always makes it with Windows
