@@ -390,6 +390,7 @@ fn the_stand_in_keeps_instant_replay_in_name_and_saves_no_clip() {
         },
         quick: None,
         video: VideoSettings::default(),
+        ring: None,
     };
 
     process.send(&Command::Replay { keep: Some(keep) }).unwrap();

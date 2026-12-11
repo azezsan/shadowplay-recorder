@@ -61,3 +61,7 @@ pub mod sound_choice;
 
 // Posting to sites (#53 and the tickets that add a site).
 pub mod posting;
+
+// Instant replay on disk (#82).
+pub mod replay_disk;
+pub mod replay_ring;

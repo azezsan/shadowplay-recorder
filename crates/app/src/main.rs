@@ -48,6 +48,8 @@ mod viewer;
 mod window;
 // The editor (#61).
 mod editor;
+// Instant replay on disk (#82).
+mod replay_disk;
 
 // The renderer (#60).
 mod renderer;
