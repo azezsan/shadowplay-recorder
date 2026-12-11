@@ -370,7 +370,7 @@ The folder holding one site's sign-in and cache, apart from every other site's. 
 _Avoid_: Session, cookie jar
 
 **Step**:
-One thing the app does on a site's page, or waits for there: go to an address, wait for an element, attach the file, type, click, wait for a sign of success.
+One thing the app does on a site's page, or waits for there: go to an address, wait for an element, attach the file, type, click, leave a field, wait for a sign of success.
 _Avoid_: Action, command
 
 **Step list**:
