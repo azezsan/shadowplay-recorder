@@ -113,7 +113,8 @@ impl Edit {
     /// edit time `at` ends. A time on a cut belongs to the part before
     /// it: what ends at a cut ends with the footage before the cut, not
     /// at the start of the footage after it.
-    fn source_until(&self, at: f64) -> f64 {
+    /// Text (#65) ends its texts with it too.
+    pub(super) fn source_until(&self, at: f64) -> f64 {
         // Speed, reverse and hold (#64): each part as long as it plays,
         // and its footage ends where it stops playing.
         let (starts, lengths) = (self.starts(), self.lengths());
@@ -232,26 +233,6 @@ impl Edit {
             .iter()
             .filter(|blur| blur.start - 1e-9 <= source && source < blur.end)
             .map(|blur| blur.area)
-            .collect()
-    }
-
-    /// The row of the timeline each blur's chip goes in, counted from the
-    /// top, with at most `rows` rows. A chip goes in the first row where
-    /// it overlaps none before it; with every row taken it shares the
-    /// last. `None` for a blur that hides nowhere.
-    pub fn blur_rows(&self, rows: usize) -> Vec<Option<usize>> {
-        let mut taken: Vec<Vec<(f64, f64)>> = vec![Vec::new(); rows.max(1)];
-        (0..self.blurs.len())
-            .map(|place| {
-                let (start, end) = self.blur_span(place)?;
-                let free = |row: &Vec<(f64, f64)>| {
-                    row.iter()
-                        .all(|(from, to)| end <= *from + 1e-9 || start >= *to - 1e-9)
-                };
-                let row = taken.iter().position(free).unwrap_or(taken.len() - 1);
-                taken[row].push((start, end));
-                Some(row)
-            })
             .collect()
     }
 }

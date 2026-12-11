@@ -62,7 +62,7 @@ enum Sets {
 
 /// The colours panel: whether it is open, and its sliders.
 pub struct Panel {
-    open: bool,
+    pub(super) open: bool,
     strength: Entity<SliderState>,
     manual: [Entity<SliderState>; 5],
     /// The edit as it was when the drag of a slider began, while one is

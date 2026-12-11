@@ -83,8 +83,10 @@ impl Open {
     /// Whether the edit is something that would be lost: not the whole
     /// video, and not what the last export holds.
     fn is_work(&self) -> bool {
-        let edit = self.history.edit();
-        *edit != self.drafting.untouched && Some(edit) != self.drafting.exported.as_ref()
+        // A text with no words yet is no work (#65).
+        let edit = &self.worded();
+        let exported = self.drafting.exported.as_ref();
+        *edit != self.drafting.untouched && Some(edit) != exported
     }
 
     /// Makes the video's draft what the edit is now.

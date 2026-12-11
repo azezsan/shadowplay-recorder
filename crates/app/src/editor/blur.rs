@@ -62,10 +62,10 @@ pub fn end_id(place: usize) -> ElementId {
 
 const HINT_TEXT: &str = "Drag a box over what to hide";
 /// The chips are packed into at most this many rows.
-const ROWS: usize = 3;
+pub(super) const ROWS: usize = 3;
 /// How high a row of chips is, and how wide the edge of a chip that is
 /// dragged to trim it.
-const ROW_HEIGHT: f32 = 24.;
+pub(super) const ROW_HEIGHT: f32 = 24.;
 const EDGE_WIDTH: f32 = 6.;
 /// A chip let go this near to where it was pressed was clicked, not
 /// dragged.
@@ -167,7 +167,7 @@ impl Open {
 
     /// The edit as the chips show it: with the chip that is dragged where
     /// the drag has it so far.
-    fn edit_with_the_drag(&self) -> Edit {
+    pub(super) fn edit_with_the_drag(&self) -> Edit {
         let mut edit = self.history.edit().clone();
         if let Some(held) = &self.blur.held
             && let Some(request) = held.request(&edit, self.blur.rows.get().size.width)
@@ -233,6 +233,8 @@ impl EditorView {
             if blurs > before {
                 open.blur.chosen = Some(blurs - 1);
                 open.chosen.clear();
+                // Text (#65): one chip is chosen at a time.
+                open.text_let_go();
             } else if was_drawing {
                 // Nothing was added, and the preview is the edit's again.
                 open.show();
@@ -345,6 +347,8 @@ impl EditorView {
             Some(request) => {
                 open.blur.chosen = Some(held.place);
                 open.chosen.clear();
+                // Text (#65): one chip is chosen at a time.
+                open.text_let_go();
                 self.ask(request, cx);
             }
             None => {
@@ -353,6 +357,8 @@ impl EditorView {
                 open.blur.chosen = (!chosen).then_some(held.place);
                 if !chosen {
                     open.chosen.clear();
+                    // Text (#65): one chip is chosen at a time.
+                    open.text_let_go();
                 }
                 cx.notify();
             }
@@ -461,7 +467,8 @@ impl EditorView {
         let edit = open.edit_with_the_drag();
         let length = edit.length().max(0.001);
         let rows = edit.blur_rows(ROWS);
-        let used = rows.iter().flatten().max()? + 1;
+        // Text (#65): its chips share the rows.
+        let used = edit.chip_rows(ROWS).iter().map(|(_, row)| row).max()? + 1;
         let count = edit.blurs.len();
         let chips = rows.iter().enumerate().filter_map(|(place, row)| {
             let (row, (start, end)) = ((*row)?, edit.blur_span(place)?);
@@ -533,7 +540,9 @@ impl EditorView {
                         .left_0()
                         .size_full(),
                 )
-                .children(chips.collect::<Vec<_>>()),
+                .children(chips.collect::<Vec<_>>())
+                // Text (#65).
+                .children(self.text_chips(open, &edit, cx)),
         )
     }
 }

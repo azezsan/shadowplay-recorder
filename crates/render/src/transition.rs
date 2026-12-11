@@ -19,9 +19,10 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use recorder_core::edit::colours::Colours;
+use recorder_core::edit::text::{self as texts, Text};
 use recorder_core::edit::transition::{Kind, Shown, Still};
 use recorder_core::edit::vertical::Framed;
-use recorder_core::edit::{self, Area};
+use recorder_core::edit::{self, Area, Edit};
 use recorder_media::{DecodeOptions, Decoded, Picture};
 
 use crate::canvas::{Frame, extent};
@@ -111,8 +112,13 @@ impl Transitions {
                 edit.colours_at(still_at),
             )
         });
+        // Text (#65): and the texts on show then are laid over it.
+        let still_edit = edit.read(Edit::clone);
+        let texts = still_edit.texts_at(still_at);
+        let looks: Vec<Looks> = texts.iter().map(Looks::of).collect();
         let same = |drawn: &Drawn| {
             drawn.key == key
+                && drawn.texts == looks
                 && drawn.area == area
                 && drawn.blurs == blurs
                 && drawn.colours == colours
@@ -121,7 +127,7 @@ impl Transitions {
         if !self.drawn.as_ref().is_some_and(same) {
             let frame = self
                 .canvas
-                .draw_framed(&still, area, &blurs, &colours, size)?;
+                .draw_framed(&still, area, &blurs, &colours, size, &texts)?;
             self.drawn = Some(Drawn {
                 key,
                 area,
@@ -129,6 +135,7 @@ impl Transitions {
                 colours,
                 size,
                 frame,
+                texts: looks,
             });
         }
         let still_frame = &self.drawn.as_ref().expect("just set").frame;
@@ -153,6 +160,31 @@ struct Drawn {
     colours: Colours,
     size: Size,
     frame: Picture,
+    /// Text (#65): the texts laid over it, as they were.
+    texts: Vec<Looks>,
+}
+
+/// A text as it was laid over a still (#65), kept to tell whether the
+/// still must be drawn again.
+#[derive(PartialEq)]
+struct Looks {
+    text: Text,
+    place: usize,
+    opacity: f64,
+    down: f64,
+    scale: f64,
+}
+
+impl Looks {
+    fn of(shown: &texts::Shown) -> Self {
+        Self {
+            text: shown.text.clone(),
+            place: shown.place,
+            opacity: shown.opacity,
+            down: shown.down,
+            scale: shown.scale,
+        }
+    }
 }
 
 /// Which still: a picture of a video at a time, decoded no wider than a

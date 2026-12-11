@@ -38,6 +38,8 @@ mod pieces;
 mod renderer;
 // Transitions (#71).
 mod transition;
+// Text over the video (#65).
+mod text;
 
 use std::fmt;
 

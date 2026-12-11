@@ -104,6 +104,9 @@ pub enum Request {
     /// Give every cut what that cut has.
     TransitionOnAllCuts,
 
+    // ---- Text (#65) ----
+    /// Add a text at the playhead.
+    Text,
     // ---- Vertical 9:16 (#67) ----
     /// Open the 9:16 sheet, or close it when it is open.
     VerticalSheet,
@@ -140,6 +143,8 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "escape" => StepBack,
         // Colours (#68).
         "c" => Colours,
+        // Text (#65).
+        "t" => Text,
         _ => return None,
     })
 }
@@ -191,5 +196,13 @@ mod tests {
         assert_eq!(key_request("q", false, false), None);
         assert_eq!(key_request("s", true, false), None);
         assert_eq!(key_request("f5", false, false), None);
+    }
+
+    // ---- Text (#65) ----
+
+    #[test]
+    fn t_adds_a_text() {
+        assert_eq!(key_request("t", false, false), Some(Request::Text));
+        assert_eq!(key_request("t", true, false), None);
     }
 }

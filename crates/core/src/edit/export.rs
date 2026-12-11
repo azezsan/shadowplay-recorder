@@ -80,7 +80,12 @@ pub fn plan(
     if edit.changes_colours() {
         return Plan::Encode;
     }
-    if copied { Plan::Copy } else { Plan::Encode }
+    // A text is drawn by the renderer, so its edit is encoded (#65).
+    if copied && !edit.draws_text() {
+        Plan::Copy
+    } else {
+        Plan::Encode
+    }
 }
 
 /// The name an export of `source` is written under until it is whole:
@@ -282,5 +287,19 @@ mod tests {
 
         edit.delete_blur(0);
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+    }
+
+    // ---- Text (#65) ----
+
+    #[test]
+    fn an_edit_with_a_text_to_draw_is_encoded() {
+        let mut edit = ten_seconds();
+        let place = edit.add_text(1.0);
+        // A text with no words draws nothing, so the copy still holds.
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+
+        edit.texts[place].words = "GG".to_string();
+
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
     }
 }

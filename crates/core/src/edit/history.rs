@@ -106,6 +106,28 @@ impl History {
     }
 }
 
+// ---- A change made little by little (#65) ----
+
+impl History {
+    /// Changes the edit as more of the change made last: no new undo
+    /// step, so one undo takes back the whole of it. For what is done in
+    /// many small moves that are one thing to the user: a word being
+    /// typed, a slider or a chip being dragged. With no change before it,
+    /// it is a change like any other. Returns whether the edit changed.
+    pub fn amend(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+        if self.before.is_empty() {
+            return self.change(change);
+        }
+        let before = self.edit.clone();
+        change(&mut self.edit);
+        if self.edit == before {
+            return false;
+        }
+        self.undone.clear();
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -252,5 +274,37 @@ mod tests {
         assert!(history.undo());
         assert_eq!(*history.edit(), from);
         assert!(!history.can_undo());
+    }
+
+    // ---- A change made little by little (#65) ----
+
+    #[test]
+    fn what_is_amended_is_undone_with_the_change_it_went_on_from() {
+        let mut history = History::new(Edit::of(Path::new("v.mp4"), Duration::from_secs(10)));
+        let untouched = history.edit().clone();
+        history.change(|edit| _ = edit.add_text(1.0));
+        let added = history.edit().clone();
+
+        assert!(history.change(|edit| edit.texts[0].words = "G".to_string()));
+        assert!(history.amend(|edit| edit.texts[0].words = "GG".to_string()));
+        assert!(!history.amend(|edit| edit.texts[0].words = "GG".to_string()));
+
+        assert_eq!(history.edit().texts[0].words, "GG");
+        assert!(history.undo());
+        assert_eq!(*history.edit(), added);
+        assert!(history.undo());
+        assert_eq!(*history.edit(), untouched);
+        assert!(history.redo());
+        assert!(history.redo());
+        assert_eq!(history.edit().texts[0].words, "GG");
+    }
+
+    #[test]
+    fn amending_with_nothing_before_it_is_a_change() {
+        let mut history = History::new(Edit::of(Path::new("v.mp4"), Duration::from_secs(10)));
+
+        assert!(history.amend(|edit| _ = edit.add_text(1.0)));
+
+        assert!(history.can_undo());
     }
 }
