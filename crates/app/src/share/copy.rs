@@ -128,6 +128,7 @@ pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<
                         SoundPlan::Keep => CopySound::Keep,
                         SoundPlan::Aac(bits) => CopySound::Aac(bits),
                     },
+                    on_the_processor: encode.stricter,
                 };
                 let mut report = |done: f32| {
                     progress.store((done * 100.) as u32, Ordering::Relaxed);

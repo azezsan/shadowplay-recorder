@@ -63,6 +63,9 @@ pub struct PlayerOptions {
     /// [`DecodeOptions::keep_hdr`] says. For a player whose pictures go
     /// through the renderer.
     pub keep_hdr: bool,
+    /// Which of the file's sound tracks is heard, counting from zero. A
+    /// track the file does not have plays as silence.
+    pub sound_track: usize,
 }
 
 impl Default for PlayerOptions {
@@ -72,6 +75,7 @@ impl Default for PlayerOptions {
             max_width: MAX_PICTURE_WIDTH,
             hardware: true,
             keep_hdr: false,
+            sound_track: 0,
         }
     }
 }
@@ -223,7 +227,7 @@ impl Player {
         let decoder = media.decoder(DecodeOptions {
             max_width: options.max_width,
             sound,
-            sound_track: 0,
+            sound_track: options.sound_track,
             hardware: options.hardware,
             keep_hdr: options.keep_hdr,
         })?;
@@ -451,6 +455,12 @@ impl Player {
         state.shown += 1;
         self.shared.changed.notify_all();
         Some(picture)
+    }
+
+    /// When the video first shows the picture last handed to the window:
+    /// the picture on show. `None` before the first one is taken.
+    pub fn shown_at(&self) -> Option<Duration> {
+        self.shared.lock().shown_at
     }
 
     /// Whether a picture is owed to the window even though nothing is
