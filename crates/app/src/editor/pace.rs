@@ -279,12 +279,14 @@ impl EditorView {
         }
     }
 
-    /// One sheet is beside the picture at a time: the zoom sheet (#66)
-    /// and the colours panel (#68) close when the speed sheet has opened.
+    /// One sheet is beside the picture at a time: the zoom sheet (#66),
+    /// the colours panel (#68) and the transitions sheet (#71) close when
+    /// the speed sheet has opened.
     fn one_sheet(&mut self, cx: &mut Context<Self>) {
-        if !self.open.as_ref().is_some_and(|open| open.pacing.sheet) {
+        let Some(open) = self.open.as_mut().filter(|open| open.pacing.sheet) else {
             return;
-        }
+        };
+        open.transitions = None;
         self.colours.close();
         if self.open.as_ref().is_some_and(|open| open.zoom.is_some()) {
             self.zoom_sheet(cx);

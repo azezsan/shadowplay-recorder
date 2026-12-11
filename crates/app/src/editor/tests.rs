@@ -516,3 +516,5 @@ mod zoom;
 mod blur;
 // Colours (#68).
 mod colours;
+// Transitions (#71).
+mod transitions;

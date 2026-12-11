@@ -36,6 +36,8 @@ pub mod zoom;
 pub mod blur;
 // Colours (#68).
 pub mod colours;
+// Transitions (#71).
+pub mod transitions;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -188,6 +190,9 @@ struct Open {
     // ---- Blur (#69) ----
     /// The box being drawn and the chip chosen or dragged: see `blur`.
     blur: blur::Tool,
+    // ---- Transitions (#71) ----
+    /// The transitions sheet, while it is open.
+    transitions: Option<transitions::Sheet>,
 }
 
 /// What became of the last export.
@@ -317,6 +322,8 @@ impl EditorView {
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
             blur: blur::Tool::default(),
+            // Transitions (#71).
+            transitions: None,
             history: History::new(untouched),
             video,
             title,
@@ -368,9 +375,12 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
-        // One panel beside the picture at a time (#64).
-        if request == Request::Colours
-            && let Some(open) = &mut self.open
+        // One sheet beside the picture at a time (#64): another that
+        // opens shuts the speed sheet.
+        if matches!(
+            request,
+            Request::Colours | Request::ZoomSheet | Request::DrawZoom | Request::TransitionSheet
+        ) && let Some(open) = &mut self.open
         {
             open.close_speed_sheet();
         }
@@ -381,6 +391,10 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
+        // Transitions (#71): one sheet beside the picture at a time.
+        if request == Request::ZoomSheet {
+            open.transitions = None;
+        }
         match request {
             Request::Split => {
                 let at = open.cut_here().as_secs_f64();
@@ -409,6 +423,8 @@ impl EditorView {
                 // out of the choice of a chip.
                 if !self.blur_steps_back(cx)
                     && !self.zoom_steps_back(cx)
+                    // Then out of the transitions sheet (#71).
+                    && !self.transitions_step_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.step_back();
@@ -423,16 +439,8 @@ impl EditorView {
             | Request::Hold
             | Request::HoldLength(_) => return self.pace(request, cx),
             // Zoom (#66).
-            Request::ZoomSheet | Request::DrawZoom => {
-                // One sheet is beside the picture at a time (#64).
-                if let Some(open) = &mut self.open {
-                    open.close_speed_sheet();
-                }
-                return match request {
-                    Request::ZoomSheet => self.zoom_sheet(cx),
-                    _ => self.draw_zoom(cx),
-                };
-            }
+            Request::ZoomSheet => return self.zoom_sheet(cx),
+            Request::DrawZoom => return self.draw_zoom(cx),
             Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
             Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
             Request::RemoveZoom => return self.zoom_to(None, cx),
@@ -451,6 +459,11 @@ impl EditorView {
                     cx,
                 );
             }
+            // Transitions (#71).
+            Request::TransitionSheet => return self.transition_sheet(cx),
+            Request::Transition(kind) => return self.transition_to(kind, cx),
+            Request::TransitionLength(length) => return self.transition_lasting(length, cx),
+            Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -503,6 +516,11 @@ impl EditorView {
             | Request::SetColours(_)
             | Request::DragColours(_)
             | Request::ResetColours => {}
+            // Transitions (#71).
+            Request::TransitionSheet
+            | Request::Transition(_)
+            | Request::TransitionLength(_)
+            | Request::TransitionOnAllCuts => {}
         }
     }
 
@@ -692,6 +710,8 @@ impl EditorView {
             let text = pace::card_text(part, lengths[place]);
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
+            // Transitions (#71): said after it, in the same places.
+            let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
@@ -877,6 +897,8 @@ impl Render for EditorView {
             .children(self.speed_sheet(open, cx))
             // Colours (#68).
             .children(self.colours_panel(cx));
+        // Transitions (#71): its sheet, in the same place.
+        let preview = preview.children(self.transition_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -939,6 +961,8 @@ impl Render for EditorView {
             .children(self.blur_hint(open, cx))
             // Colours (#68).
             .child(self.colours_tile(editable, cx));
+        // Transitions (#71).
+        let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();

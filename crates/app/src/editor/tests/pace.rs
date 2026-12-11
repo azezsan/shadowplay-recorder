@@ -359,4 +359,12 @@ fn one_sheet_is_beside_the_picture_at_a_time(cx: &mut TestAppContext) {
     click(SPEED, cx);
     assert!(is_shown(SHEET, cx));
     assert!(!is_shown(crate::editor::colours::PANEL, cx));
+
+    // And so does the transitions sheet (#71).
+    click(crate::editor::transitions::TILE, cx);
+    assert!(!is_shown(SHEET, cx));
+    assert!(is_shown(crate::editor::transitions::SHEET, cx));
+    click(SPEED, cx);
+    assert!(is_shown(SHEET, cx));
+    assert!(!is_shown(crate::editor::transitions::SHEET, cx));
 }
