@@ -24,11 +24,12 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
+use recorder_core::edit::Edit;
 use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
 use recorder_render::{Renderer, Size};
 
@@ -242,13 +243,53 @@ impl Playback {
 
 // The editor's preview (#61).
 impl Playback {
+    /// When the video first shows the picture on show: where a cut made
+    /// "here" belongs. `None` while the picture for where the video was
+    /// opened or moved to is still on its way.
+    pub fn shown_from(&self) -> Option<Duration> {
+        self.starts.filter(|_| !self.player.picture_due())
+    }
+}
+
+// The editor's preview of an edit that lays something over its pictures
+// (#65).
+
+/// The edit a preview draws, shared with the decoder thread that draws
+/// it. The editor writes the edit as it now is; pictures drawn from then
+/// on are drawn from it.
+pub type Dressed = Arc<Mutex<Edit>>;
+
+/// The renderer's place in a preview: each picture drawn as the frame of
+/// the edit that it is, no larger than the room.
+fn drawn_as(renderer: &Renderer, room: Room, dressed: Dressed) -> PictureFinish {
+    let mut canvas = renderer.canvas();
+    let mut undressed = drawn_by(renderer, room.clone());
+    Box::new(move |picture| {
+        let size = Size::of(&picture).within(room.get());
+        let frame = {
+            let edit = dressed.lock().unwrap_or_else(PoisonError::into_inner);
+            canvas.draw_edit(&edit, &picture, size)
+        };
+        // What cannot be drawn as the edit's frame is shown as the
+        // picture alone, which says why once.
+        frame.unwrap_or_else(|_| undressed(picture))
+    })
+}
+
+impl Playback {
     /// Opens `parts` of `video`, each a stretch of time in the file, to
     /// play one after another as one video: paused on the first picture
     /// and heard, as [`open`](Self::open) does a whole video. Every time
-    /// its player takes or gives is a time in that result.
-    pub fn open_parts(
+    /// its player takes or gives is a time in that result. (This is #61's
+    /// `open_parts`, which drew the pictures alone.)
+    ///
+    /// It is the preview of the edit in `dressed`: every picture is drawn
+    /// with what the edit lays over it at that picture's time, by the
+    /// same call an export makes.
+    pub fn open_edit(
         video: &Path,
         parts: Vec<Range<Duration>>,
+        dressed: Dressed,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -261,7 +302,7 @@ impl Playback {
             ..PlayerOptions::default()
         };
         let finish = match &renderer {
-            Some(renderer) => drawn_by(renderer, room.clone()),
+            Some(renderer) => drawn_as(renderer, room.clone(), dressed),
             None => Box::new(|picture| picture),
         };
         let player = Player::open_parts(video, options, parts, finish)?;
@@ -279,11 +320,10 @@ impl Playback {
         })
     }
 
-    /// When the video first shows the picture on show: where a cut made
-    /// "here" belongs. `None` while the picture for where the video was
-    /// opened or moved to is still on its way.
-    pub fn shown_from(&self) -> Option<Duration> {
-        self.starts.filter(|_| !self.player.picture_due())
+    /// Draws the picture on show again, after the edit in the preview's
+    /// [`Dressed`] changed what is laid over it.
+    pub fn draw_again(&self) {
+        self.player.seek(self.player.position());
     }
 }
 
@@ -413,5 +453,49 @@ mod tests {
         let size = Size::new(1920, 1080);
 
         assert_eq!(size.within(Room::unknown().get()), size);
+    }
+
+    // ---- The preview of an edit (#65) ----
+
+    /// The brightest pixel of the next picture `player` hands out, as its
+    /// lowest colour value: 255 where something white is drawn.
+    fn whitest_of_the_next_picture(player: &Player) -> u8 {
+        let started = Instant::now();
+        let picture = loop {
+            if let Some(picture) = player.take_picture() {
+                break picture;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let pixels = picture.bgra.as_chunks::<4>().0.iter();
+        pixels.map(|p| p[0].min(p[1]).min(p[2])).max().unwrap()
+    }
+
+    #[test]
+    fn the_preview_of_an_edit_shows_its_text_and_follows_the_edit() {
+        let file = TestVideo {
+            shows: TestPicture::Flat([40, 60, 90]),
+            sound_tracks: 0,
+            ..TestVideo::new(TestCodec::H264)
+        }
+        .make();
+        let renderer = crate::renderer::shared().expect("a renderer");
+        let mut edit = Edit::of(file.path(), Duration::from_secs(2));
+        edit.add_text(0.0);
+        edit.texts[0].words = "GG".to_string();
+        let dressed: Dressed = Arc::new(Mutex::new(edit.clone()));
+        let finish = drawn_as(&renderer, Room::unknown(), dressed.clone());
+        let player =
+            Player::open_parts(file.path(), PlayerOptions::default(), edit.footage(), finish)
+                .unwrap();
+
+        assert_eq!(whitest_of_the_next_picture(&player), 255);
+
+        // The words go: the picture on show is drawn again without them.
+        dressed.lock().unwrap().texts.clear();
+        player.seek(player.position());
+
+        assert!(whitest_of_the_next_picture(&player) < 120);
     }
 }

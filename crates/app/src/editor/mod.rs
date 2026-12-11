@@ -26,6 +26,8 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Text (#65).
+pub mod text;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -137,6 +139,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Text (#65).
+    texts: text::Controls,
 }
 
 /// The video in the editor.
@@ -156,6 +160,8 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
+    // Text (#65).
+    texting: text::Texting,
 }
 
 /// What became of the last export.
@@ -189,7 +195,7 @@ impl Open {
             old.close(cx);
         }
         self.footage = self.history.edit().footage();
-        match Playback::open_parts(&self.video, self.footage.clone(), cx) {
+        match self.open_preview(cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -238,6 +244,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            texts: text::Controls::new(cx),
         };
         view.take_asked(&asked, cx);
         view
@@ -274,6 +281,7 @@ impl EditorView {
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
             drafting: drafts::Drafting::of(&untouched, draft),
+            texting: text::Texting::of(&untouched),
             history: History::new(untouched),
             video,
             title,
@@ -323,6 +331,10 @@ impl EditorView {
         if self.asked_a_question(request, cx) {
             return;
         }
+        // Text (#65).
+        if self.ask_of_text(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -369,7 +381,8 @@ impl EditorView {
             | Request::Delete
             | Request::Undo
             | Request::Redo
-            | Request::StepBack => {}
+            | Request::StepBack
+            | Request::Text => {}
         }
     }
 
@@ -388,6 +401,8 @@ impl EditorView {
         // The places are those of other parts now.
         open.chosen.clear();
         open.said = None;
+        // Text (#65).
+        open.texted();
         let after = open.history.edit();
         if after.footage() != open.footage {
             let to = after.edit_time(before.source_time(at));
@@ -503,8 +518,12 @@ impl EditorView {
         .detach();
     }
 
-    fn key_pressed(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // While words are typed only Escape is the editor's (#65).
+        if self.is_typing(window, cx) && keystroke.key != "escape" {
+            return;
+        }
         let modifiers = keystroke.modifiers;
         if modifiers.alt || modifiers.platform || modifiers.function {
             return;
@@ -570,18 +589,22 @@ impl EditorView {
                 }))
         });
         let at = (open.position().as_secs_f64() / length).clamp(0., 1.) as f32;
-        div()
+        // The parts, and under them the chips of the texts (#65), with
+        // the playhead over all of it.
+        v_flex()
             .relative()
             .w_full()
-            .h(px(64.))
+            .gap_1()
             .child(
                 h_flex()
                     .id(PARTS)
                     .test_support()
-                    .size_full()
+                    .w_full()
+                    .h(px(64.))
                     .gap_1()
                     .children(cards),
             )
+            .children(self.text_rows(open, cx))
             .child(
                 div()
                     .id(PLAYHEAD)
@@ -613,6 +636,8 @@ impl Render for EditorView {
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
+        // Text (#65).
+        self.ready_text_controls(window, cx);
         let open = self.open.as_ref().expect("checked above");
         let muted = cx.theme().muted_foreground;
         let ask = |request: Request| cx.listener(move |this, _, _, cx| this.ask(request, cx));
@@ -749,11 +774,15 @@ impl Render for EditorView {
                     .label("Delete")
                     // One part always remains.
                     .disabled(
-                        open.chosen.is_empty()
-                            || open.chosen.len() >= open.history.edit().parts.len(),
+                        // A chosen text can always go (#65).
+                        !open.text_is_chosen()
+                            && (open.chosen.is_empty()
+                                || open.chosen.len() >= open.history.edit().parts.len()),
                     )
                     .on_click(ask(Request::Delete)),
-            );
+            )
+            // Text (#65).
+            .child(self.text_tile(editable, cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
@@ -761,6 +790,9 @@ impl Render for EditorView {
             .test_support()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_pressed))
+            // A chip of a text being dragged (#65).
+            .on_mouse_move(cx.listener(Self::text_dragged))
+            .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(Self::text_dropped))
             .absolute()
             .inset_0()
             // Nothing under the editor is hovered, clicked or scrolled.
@@ -774,7 +806,17 @@ impl Render for EditorView {
                     .gap_3()
                     .px_4()
                     .pb_4()
-                    .child(preview)
+                    // The preview, and beside it the panel of the chosen
+                    // text (#65).
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_3()
+                            .items_stretch()
+                            .child(preview)
+                            .children(self.text_panel(open, cx)),
+                    )
                     .child(transport)
                     .child(tiles)
                     .children(timeline),
