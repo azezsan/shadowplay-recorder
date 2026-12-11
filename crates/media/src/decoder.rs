@@ -20,7 +20,8 @@ use ffmpeg::software::{resampling, scaling};
 use ffmpeg::{ChannelLayout, codec, ffi, frame, media};
 use ffmpeg_next as ffmpeg;
 
-use crate::{Error, Media, open_input};
+use crate::growing::Pieces;
+use crate::{Error, Facts, Media, open_input};
 
 /// The widest picture the window is given. Wider videos are scaled down.
 pub const MAX_PICTURE_WIDTH: u32 = 1920;
@@ -175,6 +176,9 @@ pub struct Decoder {
     /// After a seek: where it asked to be. What comes before is dropped.
     from: Duration,
     ended: bool,
+    /// Look back (#89): the pieces of a recording in progress, for a
+    /// decoder that follows one, and how many of them `input` reads.
+    following: Option<(Pieces, usize)>,
 }
 
 // SAFETY: a decoder owns every FFmpeg object it points at and shares none,
@@ -185,6 +189,66 @@ impl Decoder {
     fn open(path: PathBuf, options: DecodeOptions) -> Result<Self, Error> {
         let input = open_input(&path)?;
         let start = micros(input_start(&input));
+        Self::over(input, start, options, None)
+    }
+
+    /// Opens a recording that is still being written, from its start. It
+    /// decodes as far as the last piece the recorder has finished and then
+    /// has nothing more until [`grown`](Self::grown) finds new pieces. The
+    /// file is only read. Fails for a video that is not written in pieces
+    /// and for a recording with no whole piece yet.
+    pub fn follow(path: &std::path::Path, options: DecodeOptions) -> Result<Self, Error> {
+        let pieces = Pieces::open(path)?;
+        let input = pieces.input_from(0)?;
+        let start = pieces.origin();
+        let read = pieces.count();
+        Self::over(input, start, options, Some((pieces, read)))
+    }
+
+    /// How much of a followed recording is written, as of now. For a
+    /// whole video, nothing.
+    pub fn written(&mut self) -> Duration {
+        self.following
+            .as_mut()
+            .map_or(Duration::ZERO, |(pieces, _)| {
+                pieces.look();
+                pieces.length()
+            })
+    }
+
+    /// Whether more of a followed recording was written since its end was
+    /// reached. If so, [`next`](Self::next) has more to give.
+    pub fn grown(&mut self) -> Result<bool, Error> {
+        let Some((pieces, read)) = &mut self.following else {
+            return Ok(false);
+        };
+        pieces.look();
+        if !self.ended || pieces.count() <= *read {
+            return Ok(!self.ended);
+        }
+        // The pieces written since, read on by the same decoders.
+        self.input = pieces.input_from(*read)?;
+        *read = pieces.count();
+        self.ended = false;
+        Ok(true)
+    }
+
+    /// The video's facts as this decoder's file gives them. A followed
+    /// recording's length is what is written of it.
+    pub(crate) fn facts(&mut self) -> Facts {
+        let mut facts = crate::facts::read(&self.input);
+        if self.following.is_some() {
+            facts.length = self.written();
+        }
+        facts
+    }
+
+    fn over(
+        input: ffmpeg::format::context::Input,
+        start: Duration,
+        options: DecodeOptions,
+        following: Option<(Pieces, usize)>,
+    ) -> Result<Self, Error> {
         let pictures = match input.streams().best(media::Type::Video) {
             Some(stream) => Some(PictureDecoder::open(&stream, options)?),
             None => None,
@@ -207,6 +271,7 @@ impl Decoder {
             ready: VecDeque::new(),
             from: Duration::ZERO,
             ended: false,
+            following,
         })
     }
 
@@ -229,6 +294,16 @@ impl Decoder {
     /// Continues from `to`: the next picture is the one shown at that
     /// time, and the next sound starts there.
     pub fn seek(&mut self, to: Duration) -> Result<(), Error> {
+        if let Some((pieces, read)) = &mut self.following {
+            // FFmpeg knows only the pieces it has read through. The list
+            // of pieces says which one holds the time, and reading starts
+            // over at that piece.
+            pieces.look();
+            self.input = pieces.input_from(pieces.piece_at(to))?;
+            *read = pieces.count();
+            self.restart_at(to);
+            return Ok(());
+        }
         let timestamp = i64::try_from((to + self.start).as_micros()).unwrap_or(i64::MAX);
         // SAFETY: `input` is an open format context. The flag makes FFmpeg
         // land on the last key frame at or before the timestamp.
@@ -246,6 +321,13 @@ impl Decoder {
                 ffmpeg::Error::from(sought),
             ));
         }
+        self.restart_at(to);
+        Ok(())
+    }
+
+    /// Forgets what was decoded for another place: what comes next is
+    /// what is shown and heard from `to`.
+    fn restart_at(&mut self, to: Duration) {
         if let Some(pictures) = &mut self.pictures {
             pictures.decoder.flush();
         }
@@ -255,7 +337,6 @@ impl Decoder {
         self.ready.clear();
         self.from = to;
         self.ended = false;
-        Ok(())
     }
 
     /// The graphics-card decoder that made the last picture, or `None` if
@@ -288,6 +369,9 @@ impl Decoder {
                     }
                 }
             }
+            // The end of what is written of a recording in progress: the
+            // decoders are left as they are, to go on with the next piece.
+            Err(ffmpeg::Error::Eof) if self.following.is_some() => self.ended = true,
             Err(ffmpeg::Error::Eof) => {
                 if let Some(pictures) = &mut self.pictures {
                     let _ = pictures.decoder.send_eof();

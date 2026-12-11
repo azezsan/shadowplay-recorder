@@ -35,6 +35,18 @@ pub trait Decoding: Send {
     fn seek(&mut self, to: Duration) -> Result<(), Error>;
     /// The graphics-card decoder that made the last picture, if one did.
     fn accelerator(&self) -> Option<&'static str>;
+
+    // Look back (#89): a recording that is still being written.
+    /// How much of a followed recording is written, as of now. Nothing
+    /// for anything that is whole.
+    fn written(&mut self) -> Duration {
+        Duration::ZERO
+    }
+    /// Whether more of a followed recording was written since its end was
+    /// reached. Never for anything that is whole.
+    fn grown(&mut self) -> Result<bool, Error> {
+        Ok(false)
+    }
 }
 
 impl Decoding for Decoder {
@@ -48,6 +60,14 @@ impl Decoding for Decoder {
 
     fn accelerator(&self) -> Option<&'static str> {
         Decoder::accelerator(self)
+    }
+
+    fn written(&mut self) -> Duration {
+        Decoder::written(self)
+    }
+
+    fn grown(&mut self) -> Result<bool, Error> {
+        Decoder::grown(self)
     }
 }
 

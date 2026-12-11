@@ -83,6 +83,12 @@ pub enum Command {
     /// whole, by [`Event::ReplaySaved`], or by [`Event::ReplaySaveFailed`].
     SaveReplay { file: PathBuf, quick: bool },
 
+    // Look back (#89).
+    /// Say whether the app's own sounds are being recorded just now, so
+    /// the look-back window knows whether it may play sound. Answered by
+    /// [`Event::AppSound`].
+    AppSound,
+
     // Instant replay on disk (#82).
     /// Seal everything instant replay took so far into its ring file, so
     /// that the app can read a clip out of it. Only for instant replay
@@ -296,6 +302,13 @@ pub enum Event {
     /// recording runs, by an engine that keeps them.
     FrameCounts {
         counts: FrameCounts,
+    },
+
+    // Look back (#89).
+    /// Whether the app's own sounds are being recorded just now: they are
+    /// while all PC sound stands in for the apps' own captures.
+    AppSound {
+        recorded: bool,
     },
 }
 
@@ -776,6 +789,20 @@ mod tests {
         assert_eq!(
             decode::<Event>(&encode(&started(true))),
             Some(started(true))
+        );
+    }
+
+    // Look back (#89).
+    #[test]
+    fn whether_the_app_s_sound_is_recorded_is_asked_and_answered() {
+        assert_eq!(encode(&Command::AppSound), "{\"command\":\"app_sound\"}\n");
+        assert_eq!(
+            encode(&Event::AppSound { recorded: true }),
+            "{\"event\":\"app_sound\",\"recorded\":true}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"app_sound\",\"recorded\":false}"),
+            Some(Event::AppSound { recorded: false })
         );
     }
 }

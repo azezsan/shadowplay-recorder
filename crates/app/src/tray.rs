@@ -1,7 +1,7 @@
 //! The tray icon and its menu. A left click opens the window; the menu
 //! opens the window, starts, pauses or stops a recording, takes a
 //! screenshot, shares the newest video, saves a clip or pauses instant
-//! replay, opens the recordings folder, or quits.
+//! replay, opens the look-back window, opens the recordings folder, or quits.
 //!
 //! GPUI has no tray, so this uses the `tray-icon` crate, which must be
 //! created on the main thread once GPUI's event loop runs.
@@ -23,6 +23,8 @@ const SHARE_LAST: &str = "share-last";
 // Instant replay (#81).
 const SAVE_CLIP: &str = "save-clip";
 const PAUSE_INSTANT_REPLAY: &str = "pause-instant-replay";
+// Look back (#89).
+const LOOK_BACK: &str = "look-back";
 
 /// What the player chose on the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub fn install(
             true,
             None,
         ),
+        // Look back (#89).
+        &MenuItem::with_id(LOOK_BACK, Action::LookBack.name(), true, None),
         &PredefinedMenuItem::separator(),
         &MenuItem::with_id(SHARE_LAST, "Share last", true, None),
         &MenuItem::with_id(OPEN_RECORDINGS, "Open recordings folder", true, None),
@@ -87,6 +91,7 @@ pub fn install(
         SHARE_LAST => on_menu(TrayAction::ShareLast),
         SAVE_CLIP => on_menu(TrayAction::Act(Action::SaveClip)),
         PAUSE_INSTANT_REPLAY => on_menu(TrayAction::Act(Action::PauseInstantReplay)),
+        LOOK_BACK => on_menu(TrayAction::Act(Action::LookBack)),
         _ => {}
     }));
     TrayIconEvent::set_event_handler(Some(move |event| {
