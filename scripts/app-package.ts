@@ -49,6 +49,9 @@ export function ffmpegLibraries(env: NodeJS.ProcessEnv): string | undefined {
   return env.FFMPEG_DIR ? join(env.FFMPEG_DIR, "bin") : undefined;
 }
 
+/** What FFmpeg's licence is called in the package, beside the app's own. */
+const FFMPEG_LICENCE = "LICENSE-FFmpeg.txt";
+
 /** The recorder process's exe, which the app starts from its own folder. */
 const RECORDER_EXE = "recorder-process.exe";
 /**
@@ -61,7 +64,7 @@ const OBS_RUNTIME_LIST = "obs-runtime.txt";
 /**
  * Fills the folder `into` with exactly what is installed: the app, the
  * licence, the notices, every library in the folder `ffmpeg` beside the
- * app, where Windows looks for them, and from the folder `recorder` the
+ * app, where Windows looks for them, with the FFmpeg build's licence, and from the folder `recorder` the
  * recorder process with the OBS runtime, laid out as it was built. Returns
  * the file names.
  */
@@ -86,6 +89,11 @@ export function stage(from: {
       : [];
     if (!libraries.length) throw new Error(`no FFmpeg libraries (*.dll) in ${from.ffmpeg}`);
     for (const name of libraries) files.push([name, join(from.ffmpeg, name)]);
+    // The build's licence, which must ship with its libraries
+    // (docs/apis/ffmpeg.md), sits beside the bin folder.
+    const licence = join(from.ffmpeg, "..", "LICENSE.txt");
+    if (!existsSync(licence)) throw new Error(`FFmpeg's ${licence} does not exist`);
+    files.push([FFMPEG_LICENCE, licence]);
   }
   const list = join(from.recorder, OBS_RUNTIME_LIST);
   if (!existsSync(join(from.recorder, RECORDER_EXE)) || !existsSync(list)) {

@@ -57,7 +57,7 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 ## FFmpeg
 
 - **What**: the libraries that read and decode video files, shipped beside the app as DLLs, unchanged.
-- **Source**: <https://ffmpeg.org> at 9.1, as built by <https://github.com/BtbN/FFmpeg-Builds> (the shared GPL build for 64-bit Windows; the exact file and its checksum are in `scripts/ffmpeg.ts`). The build includes x264 and x265 among other libraries; its own `LICENSE.txt` lists them and ships with the DLLs.
+- **Source**: <https://ffmpeg.org> at 9.1, as built by <https://github.com/BtbN/FFmpeg-Builds> (the shared GPL build for 64-bit Windows; the exact file and its checksum are in `scripts/ffmpeg.ts`). The build includes x264 and x265 among other libraries; its own `LICENSE.txt` lists them and ships with the DLLs, as `LICENSE-FFmpeg.txt`.
 - **Licence**: GNU General Public License, version 3 or later.
 
 ## ffmpeg-next

@@ -31,14 +31,21 @@ function build() {
   };
 }
 
-test("the package holds the app, the licence, the notices and FFmpeg's libraries", () => {
-  const ffmpeg = folder("bin/avcodec-62.dll", "bin/avutil-60.dll", "bin/ffmpeg.exe", "lib/a.lib");
+test("the package holds the app, the licence, the notices and FFmpeg's libraries with their licence", () => {
+  const ffmpeg = folder(
+    "LICENSE.txt",
+    "bin/avcodec-62.dll",
+    "bin/avutil-60.dll",
+    "bin/ffmpeg.exe",
+    "lib/a.lib",
+  );
   const paths = build();
 
   stage({ ...paths, ffmpeg: join(ffmpeg, "bin") });
 
   assert.deepEqual(readdirSync(paths.into).sort(), [
     "LICENSE",
+    "LICENSE-FFmpeg.txt",
     "THIRD-PARTY-NOTICES.md",
     "avcodec-62.dll",
     "avutil-60.dll",
@@ -47,6 +54,12 @@ test("the package holds the app, the licence, the notices and FFmpeg's libraries
     "recorder-process.exe",
   ]);
   assert.equal(readFileSync(join(paths.into, "avutil-60.dll"), "utf8"), "bin/avutil-60.dll");
+  assert.equal(readFileSync(join(paths.into, "LICENSE-FFmpeg.txt"), "utf8"), "LICENSE.txt");
+});
+
+test("FFmpeg's libraries without the licence they came with are refused", () => {
+  const ffmpeg = folder("bin/avcodec-62.dll");
+  assert.throws(() => stage({ ...build(), ffmpeg: join(ffmpeg, "bin") }), /LICENSE\.txt/);
 });
 
 test("a package is rebuilt from nothing, so no file of an older build ships", () => {
@@ -94,7 +107,7 @@ test("a recorder process that was not built, or has no OBS runtime, is refused",
 });
 
 test("a folder with no FFmpeg library in it is refused", () => {
-  const ffmpeg = folder("bin/readme.txt");
+  const ffmpeg = folder("LICENSE.txt", "bin/readme.txt");
   assert.throws(() => stage({ ...build(), ffmpeg: join(ffmpeg, "bin") }), /no FFmpeg libraries/);
 });
 
