@@ -535,7 +535,7 @@ fn the_app_attaches_the_video_the_user_posts_and_only_xs_notice_counts(cx: &mut 
             ["https://x.com/intent/tweet?text=gg%20wp%20%23Deadlock"]
         );
         // A video X plays as it is is not copied.
-        assert_eq!(world.attached, [video.clone()]);
+        assert_eq!(world.attached, std::slice::from_ref(&video));
         // The window was opened out of sight, and came up for the final
         // button only.
         assert_eq!(world.opened, [(None, Placement::OffScreen)]);
@@ -721,7 +721,7 @@ fn a_required_step_that_times_out_hands_over_with_the_file_ready(cx: &mut TestAp
     let to = point(from.x + px(40.), from.y);
     in_window(cx, |window, cx| window.drag(from, to, cx));
     cx.run_until_parked();
-    assert_eq!(*f.dragged.borrow(), [video.clone()]);
+    assert_eq!(*f.dragged.borrow(), std::slice::from_ref(&video));
     click(line::id(IN_PANEL, line::IN_MY_BROWSER), cx);
     assert_eq!(*f.clipboard.borrow(), [video]);
     assert_eq!(
