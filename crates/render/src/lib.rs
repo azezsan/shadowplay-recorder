@@ -7,8 +7,9 @@
 //!   to normal brightness if the picture kept its HDR signal. The player
 //!   passes each of its pictures through one.
 //! - An [`EditCanvas`] draws a picture of an edit as the edit shows it: a
-//!   zoomed part shows its area, and what is under a blur's box is
-//!   hidden. The editor's preview passes each of its
+//!   zoomed part shows its area, what is under a blur's box is hidden,
+//!   and each picture is in the colours the edit has there. The editor's
+//!   preview passes each of its
 //!   player's pictures through one, with the edit shared as a
 //!   [`ShownEdit`] so that a change shows at once.
 //! - [`EditFrames`] draws the frame of an edit at a time, at a size: what

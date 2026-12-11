@@ -3,6 +3,7 @@
 use std::sync::mpsc;
 
 use recorder_core::edit::Area;
+use recorder_core::edit::colours::{Colours, Matrix};
 use recorder_media::{HdrSignal, Picture};
 
 use crate::renderer::FRAME_FORMAT;
@@ -17,6 +18,8 @@ pub struct Canvas {
     frame: Option<Frame>,
     /// The area of the picture that is shown, as the shader reads it.
     shown: wgpu::Buffer,
+    // Colours (#68).
+    colours: ColoursOnCard,
 }
 
 /// The picture being drawn, on the graphics card.
@@ -50,6 +53,7 @@ impl Canvas {
             mapped_at_creation: false,
         });
         Self {
+            colours: ColoursOnCard::new(&renderer),
             renderer,
             source: None,
             frame: None,
@@ -91,6 +95,35 @@ impl Canvas {
         picture: &Picture,
         area: Area,
         blurs: &[Area],
+        size: Size,
+    ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, area, blurs, &Colours::default(), size)
+    }
+
+    // Colours (#68).
+    /// Draws all of `picture` as [`draw`](Self::draw) does, in `colours`.
+    pub fn draw_with_colours(
+        &mut self,
+        picture: &Picture,
+        size: Size,
+        colours: &Colours,
+    ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, Area::WHOLE, &[], colours, size)
+    }
+
+    // Colours (#68).
+    /// Draws `area` of `picture` with `blurs` as
+    /// [`draw_blurred`](Self::draw_blurred) does, in `colours`: a look and
+    /// the manual sliders, applied last, to the picture once it is at
+    /// normal brightness. Every other draw is this one with something
+    /// left out, and this is the one place colours are applied, for a
+    /// preview and an export alike.
+    pub fn draw_dressed(
+        &mut self,
+        picture: &Picture,
+        area: Area,
+        blurs: &[Area],
+        colours: &Colours,
         size: Size,
     ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
@@ -143,6 +176,7 @@ impl Canvas {
 
         let shown = crate::blur::shown_bytes(area, blurs);
         card.queue.write_buffer(&self.shown, 0, &shown);
+        self.colours.set(&self.renderer, colours);
 
         let (width, height) = from.fitted(size);
         let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
@@ -178,6 +212,7 @@ impl Canvas {
             );
             pass.set_pipeline(card.pipeline(picture.hdr));
             pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -327,5 +362,60 @@ fn extent(size: Size) -> wgpu::Extent3d {
         width: size.width,
         height: size.height,
         depth_or_array_layers: 1,
+    }
+}
+
+// Colours (#68).
+/// A canvas's colours where the shader reads them: the twelve numbers of
+/// a [`Matrix`].
+struct ColoursOnCard {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// What the buffer holds, so that it is written only on a change.
+    held: Option<Matrix>,
+}
+
+impl ColoursOnCard {
+    fn new(renderer: &Renderer) -> Self {
+        let card = &*renderer.0;
+        let buffer = card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("colours"),
+            // Three rows of four numbers.
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("colours"),
+            layout: &card.colours_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            buffer,
+            bind_group,
+            held: None,
+        }
+    }
+
+    fn set(&mut self, renderer: &Renderer, colours: &Colours) {
+        let matrix = if colours.changes_nothing() {
+            Matrix::SAME
+        } else {
+            colours.matrix()
+        };
+        if self.held == Some(matrix) {
+            return;
+        }
+        let bytes: Vec<u8> = matrix
+            .0
+            .iter()
+            .flatten()
+            .flat_map(|number| number.to_ne_bytes())
+            .collect();
+        renderer.0.queue.write_buffer(&self.buffer, 0, &bytes);
+        self.held = Some(matrix);
     }
 }

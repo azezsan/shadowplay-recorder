@@ -34,6 +34,8 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -150,6 +152,8 @@ pub struct EditorView {
     _subscriptions: [Subscription; 3],
     // Speed, reverse and hold (#64).
     sliders: pace::Sliders,
+    // Colours (#68).
+    colours: colours::Panel,
 }
 
 /// The video in the editor.
@@ -269,6 +273,7 @@ impl EditorView {
             seeking: false,
             _subscriptions: subscriptions,
             sliders: pace::Sliders::new(cx),
+            colours: colours::Panel::new(cx),
         };
         #[cfg(test)]
         zoom::note_editor(cx);
@@ -363,6 +368,10 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // Colours (#68).
+        if self.asked_of_colours(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -483,6 +492,11 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Colours (#68): carried out by `asked_of_colours`.
+            Request::Colours
+            | Request::SetColours(_)
+            | Request::DragColours(_)
+            | Request::ResetColours => {}
         }
     }
 
@@ -737,6 +751,8 @@ impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
         self.follow_the_edit(window, cx);
+        // Colours (#68).
+        self.follow_the_colours(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -852,7 +868,9 @@ impl Render for EditorView {
             .child(preview.min_w_0())
             .children(self.zoom_sheet_shown(open, cx))
             // The speed sheet opens beside the picture too (#64).
-            .children(self.speed_sheet(open, cx));
+            .children(self.speed_sheet(open, cx))
+            // Colours (#68).
+            .children(self.colours_panel(cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -912,7 +930,9 @@ impl Render for EditorView {
             .child(self.zoom_tile(open, cx))
             // Blur (#69).
             .child(self.blur_tile(open, cx))
-            .children(self.blur_hint(open, cx));
+            .children(self.blur_hint(open, cx))
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
