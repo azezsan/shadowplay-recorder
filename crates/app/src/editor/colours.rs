@@ -7,12 +7,10 @@
 //! (`recorder_core::edit::colours`); the view only passes on what was
 //! asked, as a [`Request`] through [`EditorView::ask`].
 //!
-//! Colours move no footage, so the preview is not opened again for them.
-//! Its pictures are drawn for the edit held in `Open::drawn`
-//! ([`EditColours`](crate::player::EditColours)), which
-//! [`EditorView::follow_the_colours`] brings up to the edit before every
-//! draw of the window, whatever changed it: a click here, an undo, a
-//! draft taken up again.
+//! Colours move no footage, so the preview is not opened again for them:
+//! a change goes through [`EditorView::change`], which has the preview
+//! draw the edit as it now is (`Open::show`, #66). The renderer draws
+//! each picture in the colours the edit has where the picture starts.
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -36,8 +34,6 @@ pub const RESET: &str = "editor-colours-reset";
 /// The strength slider, and the number beside it.
 pub const STRENGTH: &str = "editor-colours-strength";
 pub const STRENGTH_VALUE: &str = "editor-colours-strength-value";
-/// In tests only: the colour in the middle of the picture on show.
-pub const PICTURE_COLOUR: &str = "editor-picture-colour";
 
 /// The button of `look`, or of no look.
 pub fn look_id(look: Option<Look>) -> ElementId {
@@ -173,32 +169,27 @@ impl EditorView {
         if dragged && self.colours.dragged_from.is_none() {
             self.colours.dragged_from = Some(open.history.edit().clone());
         }
-        let changed = match &self.colours.dragged_from {
-            Some(from) => open.history.go_on(from, set),
-            None => open.history.change(set),
-        };
+        let from = self.colours.dragged_from.clone();
         if !dragged {
             self.colours.dragged_from = None;
             // A slider let go of stands where the edit says, which a
             // refused change leaves elsewhere.
             self.colours.stands = None;
         }
-        if changed {
-            open.said = None;
-            self.save_soon(cx);
-        }
+        self.change(
+            |history| match &from {
+                Some(from) => history.go_on(from, set),
+                None => history.change(set),
+            },
+            cx,
+        );
     }
 
-    /// Brings the preview and the panel's sliders up to the edit.
+    /// Brings the panel's sliders up to the edit.
     pub(super) fn follow_the_colours(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &self.open else {
             return;
         };
-        if open.drawn.set(open.history.edit())
-            && let Some(playback) = &open.playback
-        {
-            playback.draw_again();
-        }
         // The sliders go where the edit's colours went, and are otherwise
         // left where the mouse put them: a drag reaches the edit only
         // after the slider moved.
@@ -380,26 +371,6 @@ impl EditorView {
                     colours.look.is_none(),
                 ))
                 .children(sliders),
-        )
-    }
-
-    /// In tests, the colour in the middle of the picture on show, as
-    /// text: a test reads the preview by it.
-    pub(super) fn picture_colour(&self) -> Option<impl IntoElement + use<>> {
-        if !cfg!(test) {
-            return None;
-        }
-        #[cfg(test)]
-        let colour = self.open.as_ref()?.playback.as_ref()?.middle_colour();
-        #[cfg(not(test))]
-        let colour: Option<[u8; 3]> = None;
-        let [red, green, blue] = colour?;
-        Some(
-            div().absolute().child(
-                Label::new(format!("{red},{green},{blue}"))
-                    .id(PICTURE_COLOUR)
-                    .text_xs(),
-            ),
         )
     }
 }

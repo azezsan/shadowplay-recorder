@@ -45,6 +45,7 @@ fn keeping(video: &Path, kept: &[(f64, f64)]) -> Edit {
         .map(|&(start, end)| recorder_core::edit::Part {
             start,
             end,
+            zoom: None,
             colours: None,
         })
         .collect();

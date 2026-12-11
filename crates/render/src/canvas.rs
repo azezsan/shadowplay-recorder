@@ -2,6 +2,7 @@
 
 use std::sync::mpsc;
 
+use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
 use recorder_media::{HdrSignal, Picture};
 
@@ -15,6 +16,8 @@ pub struct Canvas {
     renderer: Renderer,
     source: Option<Source>,
     frame: Option<Frame>,
+    /// The area of the picture that is shown, as the shader reads it.
+    shown: wgpu::Buffer,
     // Colours (#68).
     colours: ColoursOnCard,
 }
@@ -40,11 +43,18 @@ struct Frame {
 
 impl Canvas {
     pub(crate) fn new(renderer: Renderer) -> Self {
+        let shown = renderer.0.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("shown area"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             colours: ColoursOnCard::new(&renderer),
             renderer,
             source: None,
             frame: None,
+            shown,
         }
     }
 
@@ -53,19 +63,45 @@ impl Canvas {
     /// that kept its HDR signal comes out at normal brightness. The frame
     /// has the picture's times.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
-        self.draw_with_colours(picture, size, &Colours::default())
+        self.draw_area(picture, Area::WHOLE, size)
+    }
+
+    /// Draws `area` of `picture` into a frame of `size`, as
+    /// [`draw`](Self::draw) does all of it: the area takes the place in
+    /// the frame that the whole picture would, so a zoom never changes
+    /// where the black is. Between the picture's pixels it is read as a
+    /// blend of its neighbours.
+    pub fn draw_area(
+        &mut self,
+        picture: &Picture,
+        area: Area,
+        size: Size,
+    ) -> Result<Picture, Error> {
+        self.draw_area_in_colours(picture, area, &Colours::default(), size)
     }
 
     // Colours (#68).
-    /// Draws `picture` as [`draw`](Self::draw) does, in `colours`: a look
-    /// and the manual sliders, applied to the picture once it is at
-    /// normal brightness. This is the one place colours are applied, for
-    /// a preview and an export alike.
+    /// Draws all of `picture` as [`draw`](Self::draw) does, in `colours`.
     pub fn draw_with_colours(
         &mut self,
         picture: &Picture,
         size: Size,
         colours: &Colours,
+    ) -> Result<Picture, Error> {
+        self.draw_area_in_colours(picture, Area::WHOLE, colours, size)
+    }
+
+    // Colours (#68).
+    /// Draws `area` of `picture` as [`draw_area`](Self::draw_area) does,
+    /// in `colours`: a look and the manual sliders, applied to the
+    /// picture once it is at normal brightness. This is the one place
+    /// colours are applied, for a preview and an export alike.
+    pub fn draw_area_in_colours(
+        &mut self,
+        picture: &Picture,
+        area: Area,
+        colours: &Colours,
+        size: Size,
     ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
         let from = Size::of(picture);
@@ -88,7 +124,7 @@ impl Canvas {
         }
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
-            self.source = Some(Source::new(&self.renderer, from, picture.hdr));
+            self.source = Some(Source::new(&self.renderer, from, picture.hdr, &self.shown));
         }
         if !matches!(&self.frame, Some(f) if f.size == size) {
             self.frame = Some(Frame::new(&self.renderer, size));
@@ -109,6 +145,11 @@ impl Canvas {
             extent(from),
         );
 
+        let shown: Vec<u8> = [area.left, area.top, area.width, area.height]
+            .iter()
+            .flat_map(|share| (*share as f32).to_ne_bytes())
+            .collect();
+        card.queue.write_buffer(&self.shown, 0, &shown);
         self.colours.set(&self.renderer, colours);
 
         let (width, height) = from.fitted(size);
@@ -170,7 +211,7 @@ impl Canvas {
 }
 
 impl Source {
-    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>) -> Self {
+    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>, shown: &wgpu::Buffer) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
@@ -201,6 +242,10 @@ impl Source {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&card.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: shown.as_entire_binding(),
                 },
             ],
         });

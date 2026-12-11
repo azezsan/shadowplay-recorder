@@ -8,8 +8,7 @@ use recorder_media::{DecodeOptions, Decoded};
 
 use super::*;
 use crate::editor::colours::{
-    COLOURS, PANEL, PICTURE_COLOUR, RESET, STRENGTH, STRENGTH_VALUE, WHOSE, look_id, slider_id,
-    value_id,
+    COLOURS, PANEL, RESET, STRENGTH, STRENGTH_VALUE, WHOSE, look_id, slider_id, value_id,
 };
 use crate::editor::drafts::{LEAVE, QUESTION, SAVE_AFTER};
 
@@ -24,9 +23,16 @@ fn close(a: [u8; 3], b: [u8; 3]) -> bool {
 
 /// The colour in the middle of the picture the preview shows.
 fn preview_colour(cx: &mut TestAppContext) -> Option<[u8; 3]> {
-    let said = crate::app::tests::try_shown(PICTURE_COLOUR, cx)?;
-    let mut levels = said.split(',').map(|level| level.parse::<u8>().unwrap());
-    Some([levels.next()?, levels.next()?, levels.next()?])
+    in_window(cx, |_, cx| {
+        let editor = crate::editor::zoom::shown_editor(cx)?;
+        let open = editor.read(cx).open.as_ref()?;
+        let picture = open.playback.as_ref()?.picture()?;
+        let size = picture.size(0);
+        let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+        let middle = (height / 2 * width + width / 2) * 4;
+        let bgra = picture.as_bytes(0)?;
+        Some([bgra[middle + 2], bgra[middle + 1], bgra[middle]])
+    })
 }
 
 /// Waits until the preview's middle is `colour`.

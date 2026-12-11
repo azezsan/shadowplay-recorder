@@ -20,6 +20,12 @@ pub enum Wait {
     Upload,
     /// Something the user does, such as pressing the final button.
     User,
+
+    // Added by TikTok (#54).
+    /// A prompt the site may or may not put in the way. It is there at
+    /// once or not at all, so a step that dismisses one is optional and
+    /// short.
+    Prompt,
 }
 
 impl Wait {
@@ -29,6 +35,7 @@ impl Wait {
             Wait::PageLoad => Duration::from_secs(60),
             Wait::Upload => Duration::from_secs(15 * 60),
             Wait::User => Duration::from_secs(30 * 60),
+            Wait::Prompt => Duration::from_secs(5),
         }
     }
 }
@@ -86,6 +93,9 @@ pub enum Action {
     Click(Target),
     /// Wait for a sign that the post went through.
     WaitForSuccess(Vec<Sign>),
+    /// Leave the field that has the keyboard, as a user does who clicks
+    /// somewhere else. Instagram keeps a caption only then (#55).
+    LeaveField,
 }
 
 /// One step of a site's flow.
@@ -151,6 +161,10 @@ impl Step {
 
     pub fn wait_for_success(name: &'static str, signs: Vec<Sign>) -> Self {
         Self::new(name, Action::WaitForSuccess(signs), Wait::Small)
+    }
+
+    pub fn leave_field(name: &'static str) -> Self {
+        Self::new(name, Action::LeaveField, Wait::Small)
     }
 
     /// Gives the step a different time limit from its action's usual one.

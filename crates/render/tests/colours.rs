@@ -11,7 +11,7 @@ use recorder_core::edit::Edit;
 use recorder_core::edit::colours::{Colours, LOOKS, Look, SLIDERS, Slider};
 use recorder_media::testing::{TestCodec, TestFile, TestVideo};
 use recorder_media::{DecodeOptions, Decoded};
-use recorder_render::{EditFrames, Exported, Size, export};
+use recorder_render::{EditCanvas, EditFrames, Exported, ShownEdit, Size, export};
 use tempfile::TempDir;
 
 fn whole(file: &TestFile) -> Edit {
@@ -102,12 +102,11 @@ fn a_look_is_drawn_the_same_for_the_preview_and_the_export() {
     looks_like(&export, "bars-sepia-320x240");
     looks_like(&preview, "bars-sepia-200x150");
 
-    // A playing preview draws each picture of its player through a
-    // canvas, with the colours the edit has at the picture's time.
+    // A playing preview hands each picture of its player to an
+    // `EditCanvas`, as `EditFrames` does its own.
     let picture = first_picture(&file);
-    let played = renderer()
-        .canvas()
-        .draw_with_colours(&picture, Size::new(200, 150), &edit.colours_at(0.0))
+    let played = EditCanvas::new(&renderer(), ShownEdit::new(edit.clone()))
+        .draw(&picture, Size::new(200, 150))
         .unwrap();
     assert_eq!(played.bgra, preview.bgra);
 }

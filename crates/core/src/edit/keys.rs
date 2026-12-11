@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use super::Area;
 use super::colours::Colours;
 
 /// How far the arrow keys move the playhead.
@@ -37,6 +38,19 @@ pub enum Request {
     /// Step back: out of what is open, then out of the choice of parts.
     /// It never leaves the editor.
     StepBack,
+
+    // ---- Zoom (#66) ----
+    /// Open the zoom sheet, or close it when it is open.
+    ZoomSheet,
+    /// Zoom the chosen parts, or with none chosen the playing one, into
+    /// the middle of the picture, this many times.
+    ZoomBy(f64),
+    /// Start drawing the area to zoom into over the picture, or stop.
+    DrawZoom,
+    /// Zoom the same parts into the area that was drawn.
+    ZoomTo(Area),
+    /// Show all of the picture in the same parts again.
+    RemoveZoom,
     // Colours (#68).
     /// Open the colours panel, or shut it.
     Colours,

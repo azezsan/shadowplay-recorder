@@ -503,5 +503,7 @@ fn a_file_that_is_no_video_says_so_and_can_be_left(cx: &mut TestAppContext) {
 
 // Drafts (#62).
 mod drafts;
+// Zoom (#66).
+mod zoom;
 // Colours (#68).
 mod colours;

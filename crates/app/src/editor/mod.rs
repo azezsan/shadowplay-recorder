@@ -26,6 +26,8 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Zoom (#66).
+pub mod zoom;
 // Colours (#68).
 pub mod colours;
 
@@ -50,7 +52,7 @@ use recorder_core::edit::{self, Edit, History};
 use recorder_core::library::Kind;
 use recorder_core::share::time_text;
 use recorder_media::Direction;
-use recorder_render::Exported;
+use recorder_render::{Exported, ShownEdit};
 
 use crate::library::LibraryFiles;
 use crate::player::Playback;
@@ -160,9 +162,13 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
-    // Colours (#68).
-    /// The edit as the preview's pictures are drawn for it.
-    drawn: crate::player::EditColours,
+
+    // ---- Zoom (#66) ----
+    /// The edit as the preview draws it, shared with the preview's
+    /// renderer: see `zoom`.
+    shown: ShownEdit,
+    /// The zoom sheet, while it is open.
+    zoom: Option<zoom::Sheet>,
 }
 
 /// What became of the last export.
@@ -196,8 +202,8 @@ impl Open {
             old.close(cx);
         }
         self.footage = self.history.edit().footage();
-        self.drawn.set(self.history.edit());
-        match Playback::open_parts(&self.video, self.footage.clone(), &self.drawn, cx) {
+        self.shown.set(self.edit_to_show());
+        match Playback::open_parts(&self.video, self.footage.clone(), &self.shown, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -248,6 +254,8 @@ impl EditorView {
             _subscriptions: subscriptions,
             colours: colours::Panel::new(cx),
         };
+        #[cfg(test)]
+        zoom::note_editor(cx);
         view.take_asked(&asked, cx);
         view
     }
@@ -282,8 +290,9 @@ impl EditorView {
         let untouched = Edit::of(&video, length);
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
-            drawn: crate::player::EditColours::of(&untouched),
             drafting: drafts::Drafting::of(&untouched, draft),
+            shown: ShownEdit::new(untouched.clone()),
+            zoom: None,
             history: History::new(untouched),
             video,
             title,
@@ -354,7 +363,21 @@ impl EditorView {
             }
             Request::Undo => return self.change(History::undo, cx),
             Request::Redo => return self.change(History::redo, cx),
-            Request::StepBack => return open.chosen.clear(),
+            Request::StepBack => {
+                // Out of the zoom sheet first (#66), then out of the choice.
+                if !self.zoom_steps_back(cx)
+                    && let Some(open) = &mut self.open
+                {
+                    open.chosen.clear();
+                }
+                return;
+            }
+            // Zoom (#66).
+            Request::ZoomSheet => return self.zoom_sheet(cx),
+            Request::DrawZoom => return self.draw_zoom(cx),
+            Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
+            Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
+            Request::RemoveZoom => return self.zoom_to(None, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -384,6 +407,12 @@ impl EditorView {
             | Request::Undo
             | Request::Redo
             | Request::StepBack => {}
+            // Zoom (#66).
+            Request::ZoomSheet
+            | Request::ZoomBy(_)
+            | Request::DrawZoom
+            | Request::ZoomTo(_)
+            | Request::RemoveZoom => {}
             // Colours (#68): carried out by `asked_of_colours`.
             Request::Colours
             | Request::SetColours(_)
@@ -404,13 +433,18 @@ impl EditorView {
         if !change(&mut open.history) {
             return;
         }
-        // The places are those of other parts now.
-        open.chosen.clear();
+        let after = open.history.edit().clone();
+        if after.parts.len() != before.parts.len() {
+            // The places are those of other parts now.
+            open.chosen.clear();
+        }
         open.said = None;
-        let after = open.history.edit();
         if after.footage() != open.footage {
             let to = after.edit_time(before.source_time(at));
             open.preview(edit::time(to), cx);
+        } else if after != before {
+            // Zoom (#66): the same footage, drawn another way.
+            open.show();
         }
         self.save_soon(cx);
         cx.notify();
@@ -566,10 +600,12 @@ impl EditorView {
         let cards = edit.parts.iter().enumerate().map(|(place, part)| {
             let chosen = open.chosen.contains(&place);
             let text = time_text(edit::time(part.length()));
+            // Zoom (#66).
+            let zoomed = zoom::card_note(part);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
-                .aria_label(format!("Part {} of {count}, {text}", place + 1))
+                .aria_label(format!("Part {} of {count}, {text}{zoomed}", place + 1))
                 .aria_selected(chosen)
                 .test_support()
                 .w(relative((part.length() / length) as f32))
@@ -583,6 +619,10 @@ impl EditorView {
                 .cursor_pointer()
                 .p_1()
                 .child(Label::new(text).text_xs())
+                .children(
+                    (!zoomed.is_empty())
+                        .then(|| Label::new(zoomed.trim_start_matches(", ").to_string()).text_xs()),
+                )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let modifiers = event.modifiers();
                     this.choose(place, modifiers.control || modifiers.shift, cx);
@@ -720,10 +760,27 @@ impl Render for EditorView {
             .overflow_hidden()
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // Zoom (#66): the end of a drag that drew an area.
+                if this.zoom_took_the_click() {
+                    return;
+                }
                 this.ask(Request::PlayOrPause, cx);
             }))
             .children(picture)
             .children(error);
+        // Zoom (#66): an area drawn over the picture, and the sheet
+        // beside it.
+        let preview = self.zoom_over(preview, open, cx);
+        let preview = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(preview.min_w_0())
+            .children(self.zoom_sheet_shown(open, cx))
+            // Colours (#68).
+            .children(self.colours_panel(cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -775,17 +832,10 @@ impl Render for EditorView {
                     )
                     .on_click(ask(Request::Delete)),
             )
+            // Zoom (#66).
+            .child(self.zoom_tile(open, cx))
             // Colours (#68).
             .child(self.colours_tile(editable, cx));
-        // What is open beside the preview: the colours panel (#68).
-        let preview = h_flex()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .gap_3()
-            .items_stretch()
-            .child(preview)
-            .children(self.colours_panel(cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
@@ -812,8 +862,6 @@ impl Render for EditorView {
                     .children(timeline),
             )
             .children(self.question(cx))
-            // Colours (#68).
-            .children(self.picture_colour())
             .into_any_element()
     }
 }
