@@ -247,6 +247,66 @@ fn kill(id: u32) {
     assert!(status.unwrap().success());
 }
 
+// Screenshots (#83).
+
+#[test]
+fn the_stand_in_takes_a_screenshot_of_a_made_up_picture_with_nothing_recording() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("Deadlock 2026-12-10 14.03.22.png");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Screenshot { file: file.clone() })
+        .unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::Screenshot {
+            file: file.clone(),
+            silent: false
+        }
+    );
+    let picture = recorder_process::screenshot::read(&file).unwrap();
+    assert_eq!((picture.width, picture.height), (320, 180));
+    // White on the left, black on the right.
+    assert_eq!(picture.rgb[..3], [255, 255, 255]);
+    assert_eq!(picture.rgb[319 * 3..320 * 3], [0, 0, 0]);
+    // Only the screenshot is in the folder: its temporary name is gone.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn the_built_in_recorder_gets_a_screenshot_from_the_real_process() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shot.png");
+    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc::default());
+    recorder.set_recordings_folder(folder.path());
+    let began = Instant::now();
+    while recorder.take_screenshot(&file).is_err() {
+        assert!(began.elapsed() < WAIT, "the recorder process never came up");
+        std::thread::sleep(Duration::from_millis(20));
+        recorder.tick(began.elapsed());
+    }
+
+    let shot = loop {
+        assert!(began.elapsed() < WAIT, "no screenshot came");
+        recorder.tick(began.elapsed());
+        if let Some(shot) = recorder.shots().pop() {
+            break shot;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert_eq!(
+        shot,
+        recorder_core::recorder::Shot::Taken {
+            file: file.clone(),
+            silent: false
+        }
+    );
+    assert!(file.exists());
+}
+
 // HDR recordings (#88).
 #[test]
 fn an_hdr_start_reaches_the_process_and_its_answer_says_hdr() {

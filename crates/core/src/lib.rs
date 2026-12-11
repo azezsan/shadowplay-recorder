@@ -41,6 +41,11 @@ pub mod sound;
 pub mod start_with_windows;
 pub mod steam;
 pub mod tail;
+#[cfg(test)]
+mod test_log;
 pub mod test_recording;
 pub mod tray;
 pub mod update;
+
+// The editor's data (#60 and the editor tickets).
+pub mod edit;

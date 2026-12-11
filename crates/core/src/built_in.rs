@@ -62,7 +62,7 @@ use crate::encoders::{self, LeftOut, LeftOutFor, PcFacts, Remembered};
 use crate::game::GameIdentity;
 use crate::platform::{self, DiskSpace};
 use crate::quality::{Quality, Screen};
-use crate::recorder::{Capabilities, Recorder, RecorderCheck, StartState};
+use crate::recorder::{Capabilities, Recorder, RecorderCheck, Shot, StartState};
 use crate::recorder_process::protocol::{
     Capture, Command, EngineKind, Event, FollowedGame, VideoSettings,
 };
@@ -381,6 +381,10 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// Game row records.
     game_process: Option<String>,
 
+    /// What came of the screenshots asked for, until the engine takes them
+    /// (#83).
+    shots: Vec<Shot>,
+
     /// Why recordings are made without HDR though HDR is chosen, while
     /// that is so (#88).
     no_hdr: Option<notices::NoHdr>,
@@ -452,6 +456,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
 
             sound: SoundSettings::default(),
             game_process: None,
+
+            shots: Vec::new(),
             no_hdr: None,
         }
     }
@@ -979,6 +985,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                 log::warn!("the recording could not be paused or resumed: {reason}");
                 self.set_paused_now(false);
             }
+            // Screenshots (#83).
+            Notice::Event(Event::Screenshot { file, silent }) => {
+                self.shots.push(Shot::Taken { file, silent });
+            }
+            Notice::Event(Event::ScreenshotFailed { file, reason }) => {
+                self.shots.push(Shot::Failed { file, reason });
+            }
         }
     }
 
@@ -1342,12 +1355,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
 }
 
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
-    /// Instant replay and screenshots come with later work.
+    /// Instant replay comes with later work.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             pause: true,
             play_sessions: true,
             game_folders: true,
+            screenshots: true,
             ..Capabilities::default()
         }
     }
@@ -1364,6 +1378,24 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
 
     fn is_paused(&self) -> bool {
         self.paused && matches!(self.recording, Recording::Running { .. })
+    }
+
+    // Screenshots (#83).
+    /// The recorder process takes it from whichever capture gives the
+    /// picture just now. Nothing else is sent, so nothing about the capture
+    /// changes for it.
+    fn take_screenshot(&mut self, file: &Path) -> Result<(), String> {
+        if !matches!(self.process, Process::Ready { .. }) {
+            return Err("the recorder is not ready".into());
+        }
+        let file = file.to_path_buf();
+        self.link
+            .send(&Command::Screenshot { file })
+            .map_err(|e| format!("the recorder could not be asked: {e}"))
+    }
+
+    fn shots(&mut self) -> Vec<Shot> {
+        std::mem::take(&mut self.shots)
     }
 
     fn setup_checks(&self) -> &'static [RecorderCheck] {
@@ -1552,6 +1584,8 @@ mod tests {
         answers_stop: bool,
         answers_rebuild: bool,
         pause_fails: bool,
+        /// What it answers a screenshot with. `None` is no answer.
+        on_screenshot: Option<Result<bool, &'static str>>,
         /// Whether a recording is encoded by the graphics card.
         hardware: bool,
         short: Result<ShortRecording, String>,
@@ -1691,6 +1725,19 @@ mod tests {
                     false => Event::Paused { paused: *paused },
                 }),
                 Command::Sound { .. } => None,
+                Command::Screenshot { file } => wire.on_screenshot.map(|taken| match taken {
+                    Ok(silent) => {
+                        fs::write(file, b"a picture").unwrap();
+                        Event::Screenshot {
+                            file: file.clone(),
+                            silent,
+                        }
+                    }
+                    Err(reason) => Event::ScreenshotFailed {
+                        file: file.clone(),
+                        reason: reason.into(),
+                    },
+                }),
             };
             wire.notices.extend(answer.map(Notice::Event));
             Ok(())
@@ -1813,6 +1860,7 @@ mod tests {
                 answers_stop: true,
                 answers_rebuild: true,
                 pause_fails: false,
+                on_screenshot: Some(Ok(false)),
                 hardware: true,
                 short: Err("not set up".into()),
                 broken: Vec::new(),
@@ -3328,6 +3376,94 @@ mod tests {
             .map(|attempt| (attempt.encoder.clone(), attempt.b_frames))
             .collect();
         assert_eq!(asked, ways(&[(NVENC, 2), (NVENC, 0), (X264, 2)]));
+    }
+
+    // Screenshots (#83).
+
+    #[test]
+    fn a_screenshot_is_taken_while_nothing_records_and_no_game_is_attached_to_for_it() {
+        let mut f = Fixture::new();
+        f.run(1);
+        let file = f.folder.path().join("shot.png");
+        let sent_before = f.wire.borrow().sent.len();
+
+        assert_eq!(f.recorder.take_screenshot(&file), Ok(()));
+        assert_eq!(f.recorder.shots(), [], "not before the process answered");
+        f.run(1);
+
+        assert_eq!(
+            f.recorder.shots(),
+            [Shot::Taken {
+                file: file.clone(),
+                silent: false
+            }]
+        );
+        assert_eq!(f.recorder.shots(), [], "told once");
+        // The one thing asked of the recorder process was the screenshot:
+        // no start, and no word about which game to capture.
+        let asked: Vec<_> = f.wire.borrow().sent[sent_before..]
+            .iter()
+            .filter(|command| **command != Command::Progress)
+            .cloned()
+            .collect();
+        assert_eq!(asked, [Command::Screenshot { file }]);
+        assert!(f.recorder.capabilities().screenshots);
+    }
+
+    #[test]
+    fn a_screenshot_during_a_recording_leaves_the_recording_going() {
+        let mut f = Fixture::new();
+        f.record();
+        let file = f.folder.path().join("shot.png");
+
+        f.recorder.take_screenshot(&file).unwrap();
+
+        assert_eq!(f.run_recording(3), StartState::Started);
+        assert_eq!(f.recorder.shots().len(), 1);
+        assert_eq!(f.sent(&Command::Stop), 0);
+    }
+
+    #[test]
+    fn a_screenshot_is_not_asked_of_a_recorder_process_that_is_not_up() {
+        let mut f = Fixture::new();
+        let file = f.folder.path().join("shot.png");
+
+        // Before the first tick nothing runs.
+        assert_eq!(
+            f.recorder.take_screenshot(&file),
+            Err("the recorder is not ready".into())
+        );
+        f.run(1);
+
+        assert_eq!(f.sent(&Command::Screenshot { file }), 0);
+        assert_eq!(f.recorder.shots(), []);
+    }
+
+    #[test]
+    fn a_screenshot_that_fails_says_why_and_one_in_a_recording_of_every_sound_is_silent() {
+        let mut f = Fixture::new();
+        f.run(1);
+        let (a, b) = (f.folder.path().join("a.png"), f.folder.path().join("b.png"));
+
+        f.wire.borrow_mut().on_screenshot = Some(Err("there is no picture to take"));
+        f.recorder.take_screenshot(&a).unwrap();
+        f.wire.borrow_mut().on_screenshot = Some(Ok(true));
+        f.recorder.take_screenshot(&b).unwrap();
+        f.run(1);
+
+        assert_eq!(
+            f.recorder.shots(),
+            [
+                Shot::Failed {
+                    file: a,
+                    reason: "there is no picture to take".into()
+                },
+                Shot::Taken {
+                    file: b,
+                    silent: true
+                }
+            ]
+        );
     }
 
     // HDR recordings (#88).

@@ -31,6 +31,20 @@ pub struct TestVideo {
     pub sound_tracks: u32,
     /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020).
     pub hdr: bool,
+    /// What the pictures show.
+    pub shows: TestPicture,
+}
+
+/// What a test video's pictures show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestPicture {
+    /// One flat colour per second, in the order of [`COLOURS`].
+    Colours,
+    /// One flat colour (red, green, blue) throughout.
+    Flat([u8; 3]),
+    /// Colour bars over grey ramps (FFmpeg's `smptehdbars`), the same in
+    /// every picture: something for a drawn frame to be compared by.
+    Bars,
 }
 
 impl TestVideo {
@@ -45,6 +59,7 @@ impl TestVideo {
             seconds: 2,
             sound_tracks: 1,
             hdr: false,
+            shows: TestPicture::Colours,
         }
     }
 
@@ -66,17 +81,30 @@ impl TestVideo {
         let mut command = Command::new(ffmpeg_program());
         command.args(["-hide_banner", "-loglevel", "error", "-y"]);
         let mut filter = String::new();
-        for second in 0..self.seconds {
-            let [r, g, b] = COLOURS[second as usize % COLOURS.len()];
-            filter += &format!(
-                "color=c=0x{r:02x}{g:02x}{b:02x}:s={}x{}:r={}:d=1[c{second}];",
-                self.width, self.height, self.frame_rate
-            );
+        let (size, rate) = (format!("{}x{}", self.width, self.height), self.frame_rate);
+        match self.shows {
+            TestPicture::Colours => {
+                for second in 0..self.seconds {
+                    let [r, g, b] = COLOURS[second as usize % COLOURS.len()];
+                    filter += &format!(
+                        "color=c=0x{r:02x}{g:02x}{b:02x}:s={size}:r={rate}:d=1[c{second}];"
+                    );
+                }
+                for second in 0..self.seconds {
+                    filter += &format!("[c{second}]");
+                }
+                filter += &format!("concat=n={}", self.seconds);
+            }
+            TestPicture::Flat([r, g, b]) => {
+                filter += &format!(
+                    "color=c=0x{r:02x}{g:02x}{b:02x}:s={size}:r={rate}:d={}",
+                    self.seconds
+                );
+            }
+            TestPicture::Bars => {
+                filter += &format!("smptehdbars=s={size}:r={rate}:d={}", self.seconds);
+            }
         }
-        for second in 0..self.seconds {
-            filter += &format!("[c{second}]");
-        }
-        filter += &format!("concat=n={}", self.seconds);
         if self.hdr {
             // Tagged in the filter: the output options alone do not reach
             // the file.

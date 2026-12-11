@@ -88,6 +88,12 @@ impl SoundSources {
         self.apply(context, scene);
     }
 
+    /// Whether all PC sound stands in just now. The app's own sounds are in
+    /// it, which no app capture can leave out.
+    pub fn hears_the_app(&self) -> bool {
+        self.told.0
+    }
+
     /// Looks at the PC when that is due, and follows what it finds.
     pub fn tick(&mut self, context: &ObsContext, scene: &mut ObsSceneRef) {
         let now = self.now();

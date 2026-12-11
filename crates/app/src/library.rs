@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
-use recorder_core::library::{Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+use recorder_core::library::{self, Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
@@ -29,6 +29,22 @@ const LATEST_STILL: Duration = Duration::from_secs(10);
 pub struct LibraryFiles {
     index: Arc<Mutex<Index>>,
     pub thumbnails: Thumbnails,
+    /// Where deleted items go.
+    pub bin: Arc<dyn Bin>,
+}
+
+/// The computer's Recycle Bin. A test never reaches it: there the bin is a
+/// folder beside the test's data, unless the test brings its own.
+#[cfg(not(test))]
+fn bin(_data_folder: &Path) -> Arc<dyn Bin> {
+    Arc::new(recorder_core::library::SystemBin)
+}
+
+#[cfg(test)]
+fn bin(data_folder: &Path) -> Arc<dyn Bin> {
+    Arc::new(recorder_core::library::testing::FakeBin::new(
+        data_folder.join("bin"),
+    ))
 }
 
 impl LibraryFiles {
@@ -37,6 +53,7 @@ impl LibraryFiles {
         Self {
             index: Arc::new(Mutex::new(Index::open(&data_folder.join(INDEX_FILE)))),
             thumbnails: Thumbnails::new(data_folder.join(THUMBNAIL_FOLDER)),
+            bin: bin(data_folder),
         }
     }
 
@@ -46,7 +63,15 @@ impl LibraryFiles {
         Self {
             index: Arc::new(Mutex::new(Index::in_memory())),
             thumbnails: Thumbnails::new(folder.join(THUMBNAIL_FOLDER)),
+            bin: bin(&folder),
         }
+    }
+
+    /// The same files with another Recycle Bin.
+    #[cfg(test)]
+    pub fn with_bin(mut self, bin: impl Bin + 'static) -> Self {
+        self.bin = Arc::new(bin);
+        self
     }
 
     /// Works on the index. It is one SQLite connection, so one thread at a
@@ -55,6 +80,14 @@ impl LibraryFiles {
         // A panic elsewhere leaves the index usable: each call is one
         // whole transaction.
         work(&mut self.index.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The library under `root` as it is now, or `None` when the folder
+    /// cannot be read. The folder is walked before the index is taken, so
+    /// a slow disk holds nobody else up.
+    pub fn items(&self, root: &Path) -> Option<Vec<Item>> {
+        let files = library::scan(root).ok()?;
+        Some(self.index(|index| index.list(root, files)))
     }
 }
 
@@ -112,8 +145,16 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             .as_ref()
             .map(|picture| (picture.width, picture.height)),
     };
-    let still = media
-        .still((read.length / 10).min(LATEST_STILL), THUMBNAIL_WIDTH)
+    let at = (read.length / 10).min(LATEST_STILL);
+    // An HDR video's picture is brought down to normal brightness by the
+    // renderer. A normal one the renderer would hand back as it is.
+    let hdr = read.picture.as_ref().is_some_and(|picture| picture.hdr);
+    let drawn = crate::renderer::shared()
+        .filter(|_| hdr)
+        .and_then(|renderer| drawn_still(&renderer, file, at));
+    let still = drawn
+        .map(Ok)
+        .unwrap_or_else(|| media.still(at, THUMBNAIL_WIDTH))
         .inspect_err(|e| log::debug!("no thumbnail for a video: {e}"))
         .ok()
         .and_then(|picture| {
@@ -122,6 +163,23 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             RgbaImage::from_raw(picture.width, picture.height, pixels)
         });
     (facts, still.map(DynamicImage::ImageRgba8))
+}
+
+/// The frame of `file` at `at` as the renderer draws it, thumbnail sized.
+fn drawn_still(
+    renderer: &recorder_render::Renderer,
+    file: &Path,
+    at: std::time::Duration,
+) -> Option<recorder_media::Picture> {
+    use recorder_render::{EditFrames, Size};
+    let edit = recorder_core::edit::Edit::of(file);
+    let drawn = EditFrames::open(renderer, &edit, THUMBNAIL_WIDTH).and_then(|mut frames| {
+        let size = frames.size().within(Size::new(THUMBNAIL_WIDTH, u32::MAX));
+        frames.frame(at, size)
+    });
+    drawn
+        .inspect_err(|e| log::debug!("no drawn thumbnail for a video: {e}"))
+        .ok()
 }
 
 fn from_picture(file: &Path) -> (Facts, Option<DynamicImage>) {
@@ -163,5 +221,31 @@ fn for_gpui(picture: DynamicImage) -> RgbaImage {
 fn swap_red_and_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod renderer_tests {
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
+
+    use super::from_video;
+
+    #[test]
+    fn an_hdr_video_s_thumbnail_is_at_normal_brightness() {
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let file = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        }
+        .make();
+
+        let (_, thumbnail) = from_video(file.path());
+
+        let thumbnail = thumbnail.expect("a thumbnail").into_rgba8();
+        assert_eq!(thumbnail.dimensions(), (320, 240));
+        let middle = thumbnail.get_pixel(160, 120).0;
+        assert!(middle[..3].iter().all(|&level| level > 230), "{middle:?}");
     }
 }

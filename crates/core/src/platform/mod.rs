@@ -1,8 +1,9 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, a file's hidden mark, keeping the PC awake, counting its
-//! wakes from sleep, the signs of other recorders, running a command with
+//! free space, a file's hidden mark, the Recycle Bin, keeping the PC awake,
+//! counting its wakes from sleep, the signs of other recorders, running a
+//! command with
 //! administrator rights, the command Windows runs at login, listing the
 //! windows that are open, the time of day where the PC is, the keys that
 //! are down with the hotkeys Windows reports, and what Windows knows about
@@ -121,6 +122,31 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
 /// dot is hidden everywhere and is not this function's business.
 pub fn is_hidden(file: &std::fs::Metadata) -> bool {
     imp::is_hidden(file)
+}
+
+/// Why the Recycle Bin did not take a file. In every case the file is
+/// still where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinError {
+    /// Another program holds the file open.
+    InUse,
+    /// The bin will not take this file: it is too big for the bin, or its
+    /// disk has none. Only deleting it for good would remove it.
+    Refused,
+    Failed(String),
+}
+
+/// Moves `file` to the Recycle Bin. It never deletes a file for good: a
+/// file the bin will not take is [`BinError::Refused`] and left alone. May
+/// take a moment, so call it off the main thread.
+pub fn recycle(file: &Path) -> Result<(), BinError> {
+    imp::recycle(file)
+}
+
+/// True if a file operation failed because another program holds the file
+/// open.
+pub fn is_in_use(error: &io::Error) -> bool {
+    imp::is_in_use(error)
 }
 
 /// Keeps the PC from going to sleep or turning its screen off, or lets it

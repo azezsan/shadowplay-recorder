@@ -1,7 +1,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{DiskSpace, ElevationError, OpenWindow};
+use super::{BinError, DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 use crate::sound::SoundDevice;
 
@@ -60,6 +60,39 @@ pub fn disk_space(_path: &Path) -> Option<DiskSpace> {
 }
 
 pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// On macOS the bin is the user's Trash, so that the app can be tried
+/// there. A file on another disk than the Trash is refused, as Windows's
+/// bin refuses a file too big for it. Elsewhere there is no bin.
+pub fn recycle(file: &Path) -> Result<(), BinError> {
+    let failed = |e: io::Error| BinError::Failed(e.to_string());
+    let trash = std::env::var_os("HOME")
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|home| PathBuf::from(home).join(".Trash"))
+        .ok_or_else(|| BinError::Failed("this system has no Recycle Bin".into()))?;
+    let name = file
+        .file_name()
+        .ok_or_else(|| BinError::Failed("the file has no name".into()))?;
+    for number in 1..1000 {
+        let mut name = name.to_os_string();
+        if number > 1 {
+            name.push(format!(" {number}"));
+        }
+        // A link fails where a file of that name is in the Trash already,
+        // which a move would replace.
+        match std::fs::hard_link(file, trash.join(name)) {
+            Ok(()) => return std::fs::remove_file(file).map_err(failed),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => return Err(BinError::Refused),
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err(BinError::Failed("the Trash is full of this name".into()))
+}
+
+pub fn is_in_use(_error: &io::Error) -> bool {
     false
 }
 

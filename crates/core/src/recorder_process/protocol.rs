@@ -62,6 +62,14 @@ pub enum Command {
         sound: SoundSettings,
         game: Option<String>,
     },
+
+    // Screenshots (#83).
+    /// Save a still of the picture as it is now into `file`, a PNG that
+    /// must not exist yet, at the size of whichever capture gives the
+    /// picture. It works while nothing records too, and changes nothing
+    /// about what is captured. Answered by [`Event::Screenshot`] or
+    /// [`Event::ScreenshotFailed`].
+    Screenshot { file: PathBuf },
 }
 
 /// How many apps can be chosen to record instead of the full screen.
@@ -174,6 +182,22 @@ pub enum Event {
     /// Sent before the start's own answer, once per encoder that failed.
     EncoderFailed {
         encoder: String,
+        reason: String,
+    },
+
+    // Screenshots (#83).
+    /// The screenshot is in `file`, whole.
+    Screenshot {
+        file: PathBuf,
+        /// The app's own sounds are being recorded just now, so a shutter
+        /// sound would be in the recording. Left out of the message when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
+    },
+    /// No screenshot came of it, and nothing is left at `file`.
+    ScreenshotFailed {
+        file: PathBuf,
         reason: String,
     },
 }
@@ -446,6 +470,29 @@ mod tests {
         assert_eq!(
             encode(&Event::Paused { paused: false }),
             "{\"event\":\"paused\",\"paused\":false}\n"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_names_its_file_both_ways() {
+        let file = PathBuf::from("C:/Videos/Deadlock 2026-12-10 14.03.22.png");
+        assert_eq!(
+            encode(&Command::Screenshot { file: file.clone() }),
+            "{\"command\":\"screenshot\",\"file\":\"C:/Videos/Deadlock 2026-12-10 14.03.22.png\"}\n"
+        );
+        assert_eq!(
+            encode(&Event::Screenshot {
+                file: PathBuf::from("a.png"),
+                silent: false
+            }),
+            "{\"event\":\"screenshot\",\"file\":\"a.png\"}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"screenshot\",\"file\":\"a.png\",\"silent\":true}"),
+            Some(Event::Screenshot {
+                file: PathBuf::from("a.png"),
+                silent: true
+            })
         );
     }
 

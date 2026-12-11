@@ -148,6 +148,10 @@ _Avoid_: Highlight, replay
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot
 
+**Shutter sound**:
+The short click the app plays when a screenshot was taken. It is never in a recording.
+_Avoid_: Camera sound, beep
+
 **Look-back**:
 Watching the recording in progress in a small window over the game, without stopping the recording.
 _Avoid_: Rewind, review
@@ -319,6 +323,14 @@ _Avoid_: Autosave, project
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
+
+**Renderer**:
+The one piece of code that draws every frame, on the graphics card: for the player, for the editor's preview and for an export.
+_Avoid_: Compositor, preview renderer, export renderer
+
+**Frame**:
+One picture of an edit as the renderer draws it, at the size asked for. A picture is what a video file holds; a frame is what is shown or exported.
+_Avoid_: Rendered image, output picture
 
 ### NVIDIA
 

@@ -32,6 +32,8 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm",
   "Win32_Storage_FileSystem",
+  # The Recycle Bin is reached through the shell's COM file operation.
+  "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Power",
   "Win32_System_Registry",
@@ -50,6 +52,9 @@ windows = { version = "0.62", features = [
   # Whether the screen is in Windows HDR (`platform::main_screen_hdr`).
   "Win32_Devices_Display",
 ] }
+# Named by the code `windows::core::implement` writes, for the watch the
+# Recycle Bin call hands the shell. The version `windows` 0.62 is built on.
+windows-core = "0.62"
 # The safe registry API, for the login entry. The version Tauri's autostart
 # plugin already locks.
 windows-registry = "0.6"
