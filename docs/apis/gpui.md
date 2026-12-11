@@ -53,6 +53,7 @@ How the library page (`crates/app/src/pages/library.rs`) shows thousands of card
 
 How a playback (`crates/app/src/player/playback.rs`) puts decoded pictures on screen:
 
+- **Every picture is drawn by the renderer first** (`crates/render`), on the player's decoder thread, at no more than the window's size in the screen's pixels (`Window::viewport_size` times `Window::scale_factor`). What GPUI is handed is the frame the renderer read back.
 - **A picture is an image made from memory.** `RenderImage::new` takes BGRA bytes wrapped in the `image` crate's RGBA type, and `img(Arc<RenderImage>)` draws it. GPUI uploads each new image to a texture of its own. There is no way to hand GPUI a texture that is already on the graphics card.
 - **The old image must be dropped by hand.** `Window::drop_image` removes an image's texture; without it every picture stays in GPUI's texture store. The playback drops the picture it replaces in the same step that sets the new one. `App::drop_image` does the same from outside a draw.
 - **`Window::request_animation_frame`** asks for the view to be drawn again on the screen's next refresh. The playback calls it on every draw while a video plays, and takes the picture that is due each time.

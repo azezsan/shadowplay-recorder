@@ -39,7 +39,12 @@ impl Renderer {
     }
 
     async fn find() -> Result<Self, Error> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut how = wgpu::InstanceDescriptor::new_without_display_handle();
+        // Direct3D 12's shaders are compiled by the compiler Windows has
+        // built in. Left to choose, wgpu would load a `dxcompiler.dll` from
+        // wherever the path has one.
+        how.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
+        let instance = wgpu::Instance::new(how);
         let mut adapter = None;
         for force_fallback_adapter in [false, true] {
             let options = wgpu::RequestAdapterOptions {
