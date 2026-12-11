@@ -414,6 +414,22 @@ mod hdr_tests {
     }
 }
 
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, for finding the
+/// address a phone on the home network can reach
+/// (`share::phone::home_address`).
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    imp::network_adapters()
+}
+
+/// Leaves the window with this handle (an `HWND`) out of screen captures
+/// and recordings, or puts it back: it shows as nothing there. False
+/// when it could not be done, as on every system but Windows.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    imp::hide_window_from_capture(window, hidden)
+}
+
 /// The real controllers, for hearing the controller combinations: the four
 /// places XInput has. Off Windows there is never a controller.
 #[derive(Default)]
