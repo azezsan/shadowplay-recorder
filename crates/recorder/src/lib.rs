@@ -42,7 +42,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use recorder_core::recorder_process::protocol::{
-    self, Command, EngineKind, Event, FollowedGame, VideoSettings,
+    self, Command, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
 
@@ -124,6 +124,13 @@ pub trait Engine {
     /// shutter sound would be heard in a recording.
     fn hears_the_app(&self) -> bool {
         false
+    }
+
+    // Recording lighter (#85).
+    /// The engine's frame counters: pictures drawn late and pictures the
+    /// encoder did not take. `None` for an engine that keeps none.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        None
     }
 }
 
@@ -253,12 +260,21 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Follow { game } => engine.follow(game),
-            Command::Progress => say(Event::Progress {
-                frames: match recording {
-                    Some(_) => engine.frames(),
-                    None => Some(0),
-                },
-            }),
+            Command::Progress => {
+                say(Event::Progress {
+                    frames: match recording {
+                        Some(_) => engine.frames(),
+                        None => Some(0),
+                    },
+                });
+                // Recording lighter (#85): the counters say nothing of a
+                // game while nothing is recorded.
+                if recording.is_some()
+                    && let Some(counts) = engine.frame_counts()
+                {
+                    say(Event::FrameCounts { counts });
+                }
+            }
             Command::Shutdown => break,
             // Recovery (#84).
             Command::Rebuild => {
@@ -361,6 +377,8 @@ mod tests {
         picture: Option<Picture>,
         /// The app's own sounds are being recorded.
         hears_the_app: bool,
+        /// Its frame counters, if it keeps any.
+        counts: Option<FrameCounts>,
     }
 
     impl Engine for FakeEngine {
@@ -412,6 +430,10 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn frame_counts(&mut self) -> Option<FrameCounts> {
+            self.counts
         }
 
         fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
@@ -693,7 +715,10 @@ mod tests {
             engine,
             &[Command::Start {
                 file: "a.mp4".into(),
-                video: VideoSettings { attempts: ways },
+                video: VideoSettings {
+                    attempts: ways,
+                    lighter: false,
+                },
             }],
         );
 
@@ -1006,5 +1031,58 @@ mod tests {
         let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
 
         assert_eq!(events[1..], [Event::Screenshot { file, silent: true }]);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn frame_counts_follow_progress_only_while_recording() {
+        let counts = FrameCounts {
+            rendered: 600,
+            lagged: 90,
+            encoded: 600,
+            skipped: 4,
+        };
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            counts: Some(counts),
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[ask.clone(), start("a.mp4"), ask.clone(), Command::Stop, ask],
+        );
+
+        let after_ready: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Progress { .. } | Event::FrameCounts { .. }))
+            .collect();
+        assert_eq!(
+            after_ready,
+            [
+                &Event::Progress { frames: Some(0) },
+                &Event::Progress { frames: Some(61) },
+                &Event::FrameCounts { counts },
+                &Event::Progress { frames: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_keeps_no_counters_sends_none() {
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4"), Command::Progress]);
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::FrameCounts { .. }))
+        );
     }
 }

@@ -196,6 +196,28 @@ pub enum Event {
         file: PathBuf,
         reason: String,
     },
+
+    // Recording lighter (#85).
+    /// The engine's frame counters, sent after [`Event::Progress`] while a
+    /// recording runs, by an engine that keeps them.
+    FrameCounts {
+        counts: FrameCounts,
+    },
+}
+
+/// The engine's frame counters. Each only grows, until the engine sets its
+/// video up again and they start from nothing. What matters is how much
+/// they grew between two readings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameCounts {
+    /// The pictures the engine was due to draw.
+    pub rendered: u64,
+    /// Those of them it did not draw in time: the graphics card was busy.
+    pub lagged: u64,
+    /// The pictures the encoder was due to take.
+    pub encoded: u64,
+    /// Those of them it did not take: the encoder was busy.
+    pub skipped: u64,
 }
 
 /// What gives the recording its picture.
@@ -229,6 +251,13 @@ pub enum EngineKind {
 pub struct VideoSettings {
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+
+    // Recording lighter (#85).
+    /// Each encoder is asked to work less for a picture than it usually
+    /// is, because the game makes recording fall behind. Left out of the
+    /// message when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lighter: bool,
 }
 
 /// One way to make a recording: an encoder and what it is asked for.
@@ -412,6 +441,7 @@ mod tests {
                     top_kbps: 24_357,
                     b_frames: 2,
                 }],
+                lighter: false,
             },
         };
 
@@ -482,5 +512,37 @@ mod tests {
                 silent: true
             })
         );
+    }
+
+    #[test]
+    fn a_lighter_start_says_so_and_frame_counts_are_an_event() {
+        let start = Command::Start {
+            file: PathBuf::from("a.mp4"),
+            video: VideoSettings {
+                attempts: Vec::new(),
+                lighter: true,
+            },
+        };
+        assert_eq!(
+            encode(&start),
+            "{\"command\":\"start\",\"file\":\"a.mp4\",\"video\":{\"attempts\":[],\
+             \"lighter\":true}}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&start)), Some(start));
+
+        let counts = Event::FrameCounts {
+            counts: FrameCounts {
+                rendered: 600,
+                lagged: 12,
+                encoded: 590,
+                skipped: 3,
+            },
+        };
+        assert_eq!(
+            encode(&counts),
+            "{\"event\":\"frame_counts\",\"counts\":{\"rendered\":600,\"lagged\":12,\
+             \"encoded\":590,\"skipped\":3}}\n"
+        );
+        assert_eq!(decode::<Event>(&encode(&counts)), Some(counts));
     }
 }

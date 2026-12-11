@@ -47,6 +47,16 @@
 //!   (`encoders::LeftOut`).
 //! - A change of quality is used from the next start. A recording in
 //!   progress keeps the quality it began with.
+//! - A game whose recording falls behind for a minute (`lighter`) is
+//!   recorded one step lighter from its next start. The recording that
+//!   fell behind goes on as it began, so nothing of it is lost, and it
+//!   leads to one step at most. Other games are recorded as chosen.
+//! - Nothing is said on the Status page about a step. The user is told
+//!   when a game falls behind and no step is left, or the last one did not
+//!   help. That holds until a recording does not fall behind.
+//! - A step that has the processor encode is not the fallback notice's
+//!   business: the graphics card's encoder did not fail.
+//! - Choosing a quality again has every game recorded as chosen again.
 //!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
@@ -60,11 +70,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::encoders::{self, LeftOut, LeftOutFor, PcFacts, Remembered};
 use crate::game::GameIdentity;
+use crate::lighter::{self, Games, Machine, Outcome, Watch};
 use crate::platform::{self, DiskSpace};
 use crate::quality::{Quality, Screen};
 use crate::recorder::{Capabilities, Recorder, RecorderCheck, Shot, StartState};
 use crate::recorder_process::protocol::{
-    Capture, Command, EngineKind, Event, FollowedGame, VideoSettings,
+    Capture, Command, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
 };
 use crate::recorder_process::{Notice, RecorderProcess, ShortRecording};
 use crate::retention::GIB;
@@ -126,6 +137,9 @@ const ASK_EVERY: Duration = Duration::from_secs(10);
 const NOT_LOOKING: Duration = Duration::from_secs(5);
 /// How long the setup checklist's test recording is.
 const TEST_LENGTH: Duration = Duration::from_secs(5);
+/// The file beside the encoder memory that keeps each game's steps towards
+/// a lighter recording.
+const LIGHTER_FILE: &str = "lighter.json";
 
 /// The recorder process, as far as the built-in recorder needs it. A fake
 /// stands in for it in tests, saying what OBS's engine would.
@@ -376,6 +390,20 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// What came of the screenshots asked for, until the engine takes them
     /// (#83).
     shots: Vec<Shot>,
+
+    // Recording lighter (#85).
+    /// Each game's steps towards a lighter recording.
+    lighter: Games,
+    /// Where `lighter` is kept between runs of the app.
+    lighter_file: Option<PathBuf>,
+    /// Watches the running recording's frame counters.
+    watch: Watch,
+    /// The running recording fell behind, and what came of it is decided.
+    fell_behind: bool,
+    /// The last recording that fell behind had no step left to take.
+    no_step_left: bool,
+    /// The last start asked for the processor's encoder because of a step.
+    processor_by_step: bool,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -398,6 +426,19 @@ fn load_memory(path: &Path) -> Remembered {
         .and_then(|text| {
             serde_json::from_str(&text)
                 .inspect_err(|e| log::warn!("the encoder memory is unreadable, starting over: {e}"))
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+/// Each game's steps towards a lighter recording, as the file at `path`
+/// keeps them. None when it is missing or cannot be read.
+fn load_lighter(path: &Path) -> Games {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str(&text)
+                .inspect_err(|e| log::warn!("the games' steps are unreadable, starting over: {e}"))
                 .ok()
         })
         .unwrap_or_default()
@@ -446,6 +487,13 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             game_process: None,
 
             shots: Vec::new(),
+
+            lighter: Games::default(),
+            lighter_file: None,
+            watch: Watch::default(),
+            fell_behind: false,
+            no_step_left: false,
+            processor_by_step: false,
         }
     }
 
@@ -468,6 +516,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     /// from what an earlier run of the app left there.
     pub fn with_memory(mut self, file: PathBuf) -> Self {
         self.left_out = LeftOut::new(load_memory(&file), &self.pc.facts(), self.pc.wall());
+        let lighter = file.with_file_name(LIGHTER_FILE);
+        self.lighter = load_lighter(&lighter);
+        self.lighter_file = Some(lighter);
         self.memory = Some(file);
         self.save_memory();
         self
@@ -490,23 +541,153 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         }
     }
 
-    /// The ways to make the next recording, first to last.
+    /// The ways to make the next recording of the game being followed,
+    /// first to last.
     fn video(&self) -> VideoSettings {
+        self.video_for(self.game_steps())
+    }
+
+    /// The ways to make a recording of a game with the steps `game`.
+    fn video_for(&self, game: lighter::Game) -> VideoSettings {
         let Process::Ready { encoders, .. } = &self.process else {
             return VideoSettings::default();
         };
+        let lightened = game.lightened(&self.quality.unwrap_or_default());
         let screen = self.pc.screen().unwrap_or_else(|| {
             log::warn!("Windows does not say what the screen is; taking it for 1920×1080 at 60");
             Screen::ASSUMED
         });
         let (now, wall) = (self.now, self.pc.wall());
-        let attempts = encoders::plan(
-            &self.quality.unwrap_or_default(),
-            screen,
-            encoders,
-            |encoder| self.left_out.is_left_out(encoder, now, wall),
-        );
-        VideoSettings { attempts }
+        let attempts = encoders::plan(&lightened.quality, screen, encoders, |encoder| {
+            self.left_out.is_left_out(encoder, now, wall)
+                || (lightened.processor && encoders::is_hardware(encoder))
+        });
+        VideoSettings {
+            attempts,
+            lighter: lightened.lighter_settings,
+        }
+    }
+
+    /// The steps of the game being followed. None for no game.
+    fn game_steps(&self) -> lighter::Game {
+        self.game_process
+            .as_deref()
+            .map(|process| self.lighter.of(process))
+            .unwrap_or_default()
+    }
+
+    /// What of this PC decides which steps change a recording.
+    fn machine(&self) -> Machine {
+        let encoders: &[String] = match &self.process {
+            Process::Ready { encoders, .. } => encoders,
+            _ => &[],
+        };
+        Machine {
+            screen: self.pc.screen().unwrap_or(Screen::ASSUMED),
+            card: encoders.iter().any(|id| encoders::is_hardware(id)),
+            processor: encoders
+                .iter()
+                .any(|id| encoders::card(id) == Some(encoders::Card::Processor)),
+        }
+    }
+
+    fn save_lighter(&self) {
+        let Some(file) = &self.lighter_file else {
+            return;
+        };
+        let saved = serde_json::to_string_pretty(&self.lighter)
+            .map_err(io::Error::from)
+            .and_then(|text| {
+                if let Some(folder) = file.parent() {
+                    std::fs::create_dir_all(folder)?;
+                }
+                std::fs::write(file, text)
+            });
+        if let Err(e) = saved {
+            log::warn!("could not keep how lightly each game is recorded: {e}");
+        }
+    }
+
+    /// Takes one step back for the game being followed when it last fell
+    /// behind a day ago or more.
+    fn ease(&mut self) {
+        let Some(process) = self.game_process.clone() else {
+            return;
+        };
+        let mut game = self.lighter.of(&process);
+        let quality = self.quality.unwrap_or_default();
+        if !game.ease(self.pc.wall(), &quality, self.machine()) {
+            return;
+        }
+        match game.step {
+            Some(step) => log::info!(
+                "{} did not make recording fall behind for a day; it is recorded one step \
+                 less light again (now: {})",
+                self.game,
+                step.name()
+            ),
+            None => log::info!(
+                "{} did not make recording fall behind for a day; it is recorded as chosen again",
+                self.game
+            ),
+        }
+        self.lighter.keep(&process, game);
+        self.save_lighter();
+    }
+
+    /// Takes the engine's frame counters of the running recording, and
+    /// decides the game's next step when they show a minute of falling
+    /// behind. One recording leads to one step at most: the step is not in
+    /// use before the next start, so more loss in this one says nothing
+    /// about it.
+    fn hear_counts(&mut self, counts: FrameCounts) {
+        if !matches!(self.recording, Recording::Running { .. }) || self.paused {
+            return;
+        }
+        let Some(loss) = self.watch.sample(self.now, counts) else {
+            return;
+        };
+        if std::mem::replace(&mut self.fell_behind, true) {
+            return;
+        }
+        let share = loss / 10;
+        let Some(process) = self.game_process.clone() else {
+            log::info!(
+                "recording falls behind: {share}% of the pictures lagged or were skipped for a \
+                 minute"
+            );
+            return;
+        };
+        let mut game = self.lighter.of(&process);
+        let quality = self.quality.unwrap_or_default();
+        let outcome = game.fell_behind(loss, self.pc.wall(), &quality, self.machine());
+        self.lighter.keep(&process, game);
+        self.save_lighter();
+        let name = &self.game;
+        match outcome {
+            Outcome::Stepped(step) => log::info!(
+                "{name} makes recording fall behind: {share}% of the pictures lagged or were \
+                 skipped for a minute. From its next recording it is recorded lighter: {}",
+                step.name()
+            ),
+            Outcome::DidNotHelp(step) => {
+                self.no_step_left = true;
+                log::warn!(
+                    "{name} still makes recording fall behind ({share}% of the pictures lagged \
+                     or were skipped for a minute); recording it lighter ({}) did not help, so \
+                     it is not made lighter still",
+                    step.name()
+                );
+            }
+            Outcome::NoStepLeft => {
+                self.no_step_left = true;
+                log::warn!(
+                    "{name} still makes recording fall behind ({share}% of the pictures lagged \
+                     or were skipped for a minute), and it is already recorded as lightly as \
+                     the recorder can"
+                );
+            }
+        }
     }
 
     /// Notes that `encoder` did not record, and leaves it out for a while.
@@ -550,8 +731,11 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         } else if let Some(why) = &self.start_trouble {
             holding.push(Notice::EncoderFailed { why: why.clone() });
         }
-        if self.on_processor {
+        if self.on_processor && !self.processor_by_step {
             holding.push(Notice::EncoderFallback);
+        }
+        if self.no_step_left {
+            holding.push(Notice::FallingBehind);
         }
         if let Some(why) = &self.capture_trouble {
             holding.push(Notice::CaptureFallback { why: why.clone() });
@@ -622,6 +806,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
     fn forgive_the_gap(&mut self) {
         let now = self.now;
         self.heard_at = now;
+        self.watch = Watch::default();
         match &mut self.recording {
             Recording::Running {
                 last_picture_at, ..
@@ -956,6 +1141,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Notice::Event(Event::ScreenshotFailed { file, reason }) => {
                 self.shots.push(Shot::Failed { file, reason });
             }
+            // Recording lighter (#85).
+            Notice::Event(Event::FrameCounts { counts }) => self.hear_counts(counts),
         }
     }
 
@@ -970,6 +1157,8 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             return;
         };
         *last_picture_at = now;
+        // Whatever was counted while paused says nothing of the game.
+        self.watch = Watch::default();
         if self.paused != paused {
             self.paused = paused;
             self.pc.keep_awake(!paused);
@@ -1021,6 +1210,11 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     next_disk_check: now + DISK_CHECK_INTERVAL,
                 };
                 self.pc.keep_awake(true);
+                self.watch = Watch::default();
+                // A recording that kept up is the end of what was told.
+                if !std::mem::take(&mut self.fell_behind) {
+                    self.no_step_left = false;
+                }
                 // An encoder that records is no longer one that fails.
                 if let Some(encoder) = &self.encoder
                     && self.left_out.worked(encoder)
@@ -1093,6 +1287,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
                     file: file.clone(),
                     video: self.video(),
                 };
+                self.processor_by_step = self.game_steps().step == Some(lighter::Step::Processor);
                 // A start that cannot be sent means the process is going;
                 // its exit is heard next and a new one gets the start.
                 if self.link.send(&start).is_ok()
@@ -1301,6 +1496,11 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             Some(_) => {
                 self.left_out.fresh_choice();
                 self.save_memory();
+                if self.lighter != Games::default() {
+                    self.lighter.fresh_choice();
+                    self.save_lighter();
+                }
+                self.no_step_left = false;
                 if matches!(self.recording, Recording::Idle) {
                     log::info!("the quality changed: {quality:?}");
                 } else {
@@ -1387,6 +1587,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         if self.game_process != process {
             self.game_process = process;
             self.tell_sound();
+            // What was told was about the other game.
+            self.no_step_left = false;
         }
     }
 
@@ -1403,6 +1605,7 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
             self.recording = Recording::Idle;
             return;
         }
+        self.ease();
         // In the error state the start waits for the next try.
         let from = self.error_until.map_or(now, |until| until.max(now));
         self.recording = Recording::Starting {
@@ -1494,7 +1697,8 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         log::info!("test recording: starting");
         let recording = self
             .link
-            .record_for(file, self.video(), TEST_LENGTH)
+            // As chosen: the test is of the PC, not of a game.
+            .record_for(file, self.video_for(lighter::Game::default()), TEST_LENGTH)
             .inspect_err(|reason| log::warn!("test recording: failed: {reason}"))
             .map_err(failed)?;
         log::info!("test recording: passed, recorded {:?}", recording.file);
@@ -1553,6 +1757,8 @@ mod tests {
         broken: Vec<&'static str>,
         /// What the last short recording was asked for.
         short_video: Option<VideoSettings>,
+        /// The frame counters it sends after each progress.
+        counts: Option<FrameCounts>,
     }
 
     #[derive(Clone)]
@@ -1647,7 +1853,12 @@ mod tests {
                     }),
                     OnStart::Silent => None,
                 },
-                Command::Progress => wire.frames.map(|frames| Event::Progress { frames }),
+                Command::Progress => {
+                    let frames = wire.frames;
+                    wire.notices
+                        .extend(frames.map(|frames| Notice::Event(Event::Progress { frames })));
+                    wire.counts.map(|counts| Event::FrameCounts { counts })
+                }
                 Command::Stop if !wire.answers_stop => None,
                 Command::Stop => Some(match wire.recording.take() {
                     Some(file) => {
@@ -1732,6 +1943,8 @@ mod tests {
         driver: &'static str,
         /// The PC woke from sleep and nobody asked yet.
         woke: bool,
+        /// How many seconds the time of day has moved on.
+        later: u64,
     }
 
     #[derive(Clone)]
@@ -1762,7 +1975,7 @@ mod tests {
         }
 
         fn wall(&self) -> u64 {
-            1_000_600
+            1_000_600 + self.0.borrow().later
         }
 
         fn woke(&mut self) -> bool {
@@ -1807,6 +2020,7 @@ mod tests {
                 short: Err("not set up".into()),
                 broken: Vec::new(),
                 short_video: None,
+                counts: None,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
@@ -1818,6 +2032,7 @@ mod tests {
                 }),
                 driver,
                 woke: false,
+                later: 0,
             }));
             let folder = tempfile::tempdir().unwrap();
             let mut recorder = BuiltInRecorder::new(FakeLink(wire.clone()), FakePc(disk.clone()));
@@ -3401,5 +3616,301 @@ mod tests {
                 }
             ]
         );
+    }
+
+    // Recording lighter (#85).
+
+    impl Fixture {
+        /// The recording runs for `seconds`, with `lost` of every 60
+        /// pictures a second lagging.
+        fn run_losing(&mut self, seconds: u64, lost: u64) {
+            for _ in 0..seconds {
+                {
+                    let mut wire = self.wire.borrow_mut();
+                    let mut counts = wire.counts.unwrap_or_default();
+                    counts.rendered += 60;
+                    counts.encoded += 60;
+                    counts.lagged += lost;
+                    wire.counts = Some(counts);
+                }
+                self.run_recording(1);
+            }
+        }
+
+        /// A recording of 90 s that loses `lost` of every 60 pictures.
+        fn record_losing(&mut self, lost: u64) {
+            self.record();
+            self.run_losing(90, lost);
+            self.finish();
+        }
+
+        /// What each start asked for: the first attempt's encoder, its
+        /// frames a second, and whether lighter settings were asked for.
+        fn starts(&self) -> Vec<(String, u32, bool)> {
+            let wire = self.wire.borrow();
+            wire.sent
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Start { video, .. } => {
+                        let first = video.attempts.first().expect("a way to record");
+                        Some((
+                            first.encoder.clone(),
+                            first.frames_per_second,
+                            video.lighter,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn falling_behind_is_told(&self) -> bool {
+            self.recorder
+                .notices()
+                .contains(&notices::Notice::FallingBehind)
+        }
+    }
+
+    fn start(encoder: &str, frames_per_second: u32, lighter: bool) -> (String, u32, bool) {
+        (encoder.to_string(), frames_per_second, lighter)
+    }
+
+    #[test]
+    fn a_game_that_falls_behind_is_recorded_lighter_from_its_next_recording() {
+        let mut f = Fixture::new();
+        f.record();
+
+        f.run_losing(300, 30);
+
+        // The recording that fell behind goes on as it began.
+        assert_eq!(f.starts(), vec![start(NVENC, 60, false)]);
+        assert_eq!(f.sent(&Command::Stop), 0);
+        assert_eq!(f.sent(&Command::Rebuild), 0);
+        assert_eq!(f.recorder.start_state(f.now), StartState::Started);
+        assert!(!f.falling_behind_is_told());
+
+        f.finish();
+        f.record();
+
+        // One step, however long the first recording fell behind.
+        assert_eq!(f.starts()[1], start(NVENC, 60, true));
+    }
+
+    #[test]
+    fn a_recording_that_keeps_up_changes_nothing() {
+        let mut f = Fixture::new();
+
+        // A twentieth of the pictures lag: under the tenth that counts.
+        f.record_losing(3);
+        f.record();
+
+        assert_eq!(f.starts()[1], start(NVENC, 60, false));
+    }
+
+    #[test]
+    fn under_a_minute_of_falling_behind_changes_nothing() {
+        let mut f = Fixture::new();
+        f.record();
+
+        f.run_losing(35, 30);
+        f.run_losing(60, 0);
+        f.run_losing(35, 30);
+        f.finish();
+        f.record();
+
+        assert_eq!(f.starts()[1], start(NVENC, 60, false));
+    }
+
+    #[test]
+    fn each_recording_that_falls_behind_takes_the_next_step() {
+        let mut f = Fixture::new();
+
+        // Each step helps: the loss goes down by a third or more.
+        f.record_losing(45);
+        f.record_losing(30);
+        f.record_losing(18);
+        f.record();
+
+        assert_eq!(
+            f.starts(),
+            vec![
+                start(NVENC, 60, false),
+                start(NVENC, 60, true),
+                // On a 1080p screen at 60, 30 frames a second comes next.
+                start(NVENC, 30, true),
+                start(X264, 30, true),
+            ]
+        );
+        // Every way listed for the last one is the processor's.
+        assert_eq!(f.plans()[3], ways(&[(X264, 2)]));
+    }
+
+    #[test]
+    fn another_game_is_recorded_as_chosen() {
+        let mut f = Fixture::new();
+        f.record_losing(30);
+
+        f.recorder.follow(&GameIdentity {
+            name: "Another".into(),
+            process: "another.exe".into(),
+            ..DEADLOCK
+        });
+        f.record();
+        f.finish();
+        f.recorder.follow(&DEADLOCK);
+        f.record();
+
+        assert_eq!(
+            f.starts(),
+            vec![
+                start(NVENC, 60, false),
+                start(NVENC, 60, false),
+                start(NVENC, 60, true),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_user_is_told_only_when_no_step_is_left() {
+        let mut f = Fixture::new();
+        for lost in [45, 30, 18] {
+            f.record_losing(lost);
+            assert!(!f.falling_behind_is_told(), "told at {lost} of 60 lost");
+        }
+
+        // Recorded by the processor at 30 frames a second, and still behind.
+        f.record();
+        f.run_losing(90, 10);
+
+        assert!(f.falling_behind_is_told());
+        // The processor encodes because of a step, not because the
+        // graphics card's encoder failed.
+        assert!(
+            !f.recorder
+                .notices()
+                .contains(&notices::Notice::EncoderFallback)
+        );
+        assert_eq!(f.sent(&Command::Stop), 3);
+
+        // It holds until a recording keeps up.
+        f.finish();
+        f.record();
+        assert!(f.falling_behind_is_told());
+        f.run_losing(90, 0);
+        f.finish();
+        f.record();
+        assert!(!f.falling_behind_is_told());
+    }
+
+    #[test]
+    fn stepping_stops_and_the_user_is_told_when_a_step_did_not_help() {
+        let mut f = Fixture::new();
+        f.record_losing(30);
+        assert!(!f.falling_behind_is_told());
+
+        // Lighter settings, and as much is lost as before.
+        f.record();
+        f.run_losing(90, 30);
+
+        assert!(f.falling_behind_is_told());
+        f.finish();
+        f.record_losing(30);
+        f.record();
+        let starts = f.starts();
+        assert_eq!(starts.len(), 4);
+        assert!(starts[1..].iter().all(|way| *way == start(NVENC, 60, true)));
+    }
+
+    #[test]
+    fn a_quiet_day_eases_one_step() {
+        let mut f = Fixture::new();
+        f.record_losing(45);
+        f.record_losing(30);
+
+        // Most of a day later it is still at its second step.
+        f.disk.borrow_mut().later = 23 * 60 * 60;
+        f.record();
+        f.finish();
+        f.disk.borrow_mut().later = 25 * 60 * 60;
+        f.record();
+        f.finish();
+        // Only one step for that day.
+        f.record();
+        f.finish();
+        f.disk.borrow_mut().later = 50 * 60 * 60;
+        f.record();
+
+        assert_eq!(
+            f.starts()[2..],
+            [
+                start(NVENC, 30, true),
+                start(NVENC, 60, true),
+                start(NVENC, 60, true),
+                start(NVENC, 60, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_paused_recording_is_not_watched() {
+        let mut f = Fixture::new();
+        f.record();
+
+        // Half a minute behind on each side of a pause in which the
+        // counters go on as badly.
+        f.run_losing(30, 30);
+        assert!(f.recorder.set_paused(true));
+        f.run_losing(60, 30);
+        assert!(f.recorder.set_paused(false));
+        f.run_losing(30, 30);
+        f.finish();
+        f.record();
+
+        assert_eq!(f.starts()[1], start(NVENC, 60, false));
+    }
+
+    #[test]
+    fn the_steps_are_kept_between_runs_of_the_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let memory = dir.path().join("encoders.json");
+        let mut f = Fixture::on_pc(Some(&memory), "32.0.15.6094");
+        f.record_losing(30);
+
+        let mut next_run = Fixture::on_pc(Some(&memory), "32.0.15.6094");
+        next_run.record();
+
+        assert_eq!(next_run.starts(), vec![start(NVENC, 60, true)]);
+        assert!(
+            fs::read_to_string(dir.path().join("lighter.json"))
+                .unwrap()
+                .contains("deadlock.exe")
+        );
+    }
+
+    #[test]
+    fn choosing_a_quality_again_records_every_game_as_chosen() {
+        let mut f = Fixture::new();
+        f.choose(Quality::default());
+        f.record_losing(30);
+
+        f.choose(Quality {
+            level: crate::quality::Level::High,
+            ..Quality::default()
+        });
+        f.record();
+
+        assert_eq!(f.starts()[1], start(NVENC, 60, false));
+    }
+
+    #[test]
+    fn a_test_recording_is_made_as_chosen_whatever_the_game_s_steps() {
+        let mut f = Fixture::new();
+        f.record_losing(30);
+
+        let _ = f.recorder.test_recording();
+
+        let wire = f.wire.borrow();
+        let asked = wire.short_video.as_ref().expect("a short recording");
+        assert!(!asked.lighter);
     }
 }
