@@ -108,10 +108,10 @@ fn main() -> ExitCode {
 
     let settings_path =
         dirs::config_dir().map(|folder| folder.join(DATA_FOLDER).join(SETTINGS_FILE));
-    let settings = settings_path
+    let (settings, root_change) = settings_path
         .as_deref()
         .map(load_settings)
-        .unwrap_or_default();
+        .unwrap_or_else(|| (Settings::default(), RootChange::None));
     let report = Report::new(
         ReportSource {
             log_folder: log_folder.unwrap_or_default(),
@@ -146,6 +146,19 @@ fn main() -> ExitCode {
                 Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
                 None => LibraryFiles::in_memory(),
             };
+            // The folder today's app recorded in has just become a game's
+            // folder: its match recordings stay the retention rule's to
+            // delete.
+            if let RootChange::MovedUp { from, .. } = &root_change {
+                let adopted = library.index(|index| {
+                    recorder_core::retention::adopt_todays_recordings(Path::new(from), index)
+                });
+                if adopted > 0 {
+                    log::info!(
+                        "{adopted} match recordings from before are counted by the retention rule"
+                    );
+                }
+            }
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
             let marks_file = dirs::data_local_dir()
@@ -211,7 +224,7 @@ fn main() -> ExitCode {
 /// names one game's folder, where this app's recordings folder holds every
 /// game's, so the first launch moves the setting up to that folder's
 /// parent and says so in the activity.
-fn load_settings(path: &Path) -> Settings {
+fn load_settings(path: &Path) -> (Settings, RootChange) {
     let replaced = path
         .parent()
         .and_then(Path::parent)
@@ -219,12 +232,13 @@ fn load_settings(path: &Path) -> Settings {
     let mut settings = Settings::load_or_import(path, replaced.as_deref(), || {
         default_recordings_folder(&DEADLOCK)
     });
-    if settings.take_library_root(KNOWN_GAMES) != RootChange::None
+    let change = settings.take_library_root(KNOWN_GAMES);
+    if change != RootChange::None
         && let Err(e) = settings.save(path)
     {
         log::warn!("could not save the settings file: {e}");
     }
-    settings
+    (settings, change)
 }
 
 /// `None` if the claim could not be made at all; the app then runs without
