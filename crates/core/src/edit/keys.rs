@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use super::colours::Colours;
+
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
 /// How far they move it with Shift held.
@@ -35,6 +37,17 @@ pub enum Request {
     /// Step back: out of what is open, then out of the choice of parts.
     /// It never leaves the editor.
     StepBack,
+    // Colours (#68).
+    /// Open the colours panel, or shut it.
+    Colours,
+    /// Give the chosen parts, or with none chosen the whole video, these
+    /// colours.
+    SetColours(Colours),
+    /// The same while a slider is being dragged: the whole drag is one
+    /// undo step.
+    DragColours(Colours),
+    /// Take the colours of the chosen parts, or of the whole video, back.
+    ResetColours,
 }
 
 /// What a key asks for. `key` is the key's name as GPUI gives it (`space`,
@@ -64,6 +77,8 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "s" => Split,
         "delete" | "backspace" => Delete,
         "escape" => StepBack,
+        // Colours (#68).
+        "c" => Colours,
         _ => return None,
     })
 }
@@ -88,6 +103,8 @@ mod tests {
             ("delete", Request::Delete),
             ("backspace", Request::Delete),
             ("escape", Request::StepBack),
+            // Colours (#68).
+            ("c", Request::Colours),
         ];
         for (key, request) in plain {
             assert_eq!(key_request(key, false, false), Some(request), "{key}");

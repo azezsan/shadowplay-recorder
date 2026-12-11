@@ -64,6 +64,8 @@ use seek_preview::SeekPreview;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub use playback::Playback;
+// Colours (#68).
+pub use playback::EditColours;
 
 /// Element ids of what the player shows.
 pub const PLAYER: &str = "player";

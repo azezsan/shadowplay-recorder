@@ -33,6 +33,10 @@ use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, P
 use recorder_render::{Renderer, Size};
 
 use super::sound;
+// Colours (#68).
+use recorder_core::edit::Edit;
+use recorder_core::edit::colours::Colours;
+use std::sync::{Mutex, PoisonError};
 
 pub struct Playback {
     player: Player,
@@ -73,11 +77,21 @@ impl Room {
 /// The renderer's place in a player: each decoded picture drawn into a
 /// frame of its own shape, no larger than the room.
 fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
+    drawn_in(renderer, room, None)
+}
+
+/// The same, with each picture in the colours `edit` has where it starts
+/// (#68).
+fn drawn_in(renderer: &Renderer, room: Room, edit: Option<EditColours>) -> PictureFinish {
     let mut canvas = renderer.canvas();
     let mut failed = false;
     Box::new(move |picture| {
         let size = Size::of(&picture).within(room.get());
-        match canvas.draw(&picture, size) {
+        let colours = edit
+            .as_ref()
+            .map(|edit| edit.at(picture.starts))
+            .unwrap_or_default();
+        match canvas.draw_with_colours(&picture, size, &colours) {
             Ok(frame) => frame,
             Err(e) => {
                 if !failed {
@@ -249,6 +263,7 @@ impl Playback {
     pub fn open_parts(
         video: &Path,
         parts: Vec<Range<Duration>>,
+        colours: &EditColours,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -261,7 +276,7 @@ impl Playback {
             ..PlayerOptions::default()
         };
         let finish = match &renderer {
-            Some(renderer) => drawn_by(renderer, room.clone()),
+            Some(renderer) => drawn_in(renderer, room.clone(), Some(colours.clone())),
             None => Box::new(|picture| picture),
         };
         let player = Player::open_parts(video, options, parts, finish)?;
@@ -284,6 +299,68 @@ impl Playback {
     /// opened or moved to is still on its way.
     pub fn shown_from(&self) -> Option<Duration> {
         self.starts.filter(|_| !self.player.picture_due())
+    }
+}
+
+// Colours (#68).
+/// The colours a preview's pictures are drawn in: the edit's, shared
+/// between the editor, which changes them, and the decoder thread, which
+/// draws. A picture is drawn in the colours the edit has at the time the
+/// picture starts (`Edit::colours_at`), as an export's frame is.
+#[derive(Clone)]
+pub struct EditColours(Arc<Mutex<Edit>>);
+
+impl EditColours {
+    pub fn of(edit: &Edit) -> Self {
+        Self(Arc::new(Mutex::new(edit.clone())))
+    }
+
+    /// Makes `edit` the one pictures are drawn for from now on. Returns
+    /// whether any picture is drawn differently for it.
+    pub fn set(&self, edit: &Edit) -> bool {
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = Self::stretches(&held) != Self::stretches(edit);
+        *held = edit.clone();
+        changed
+    }
+
+    fn at(&self, starts: Duration) -> Colours {
+        let held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        held.colours_at(starts.as_secs_f64())
+    }
+
+    /// Where in the edit the colours change, and to what.
+    fn stretches(edit: &Edit) -> Vec<(f64, Colours)> {
+        let mut stretches: Vec<(f64, Colours)> = Vec::new();
+        for (place, start) in edit.starts().into_iter().enumerate() {
+            let colours = edit.colours_of(&[place]);
+            if stretches.last().is_none_or(|last| last.1 != colours) {
+                stretches.push((start, colours));
+            }
+        }
+        stretches
+    }
+}
+
+impl Playback {
+    /// Shows the picture on show again, drawn anew, when the video is
+    /// paused: a playing one draws its next pictures anew by itself.
+    pub fn draw_again(&self) {
+        if !self.player.is_playing() {
+            self.player.seek(self.player.position());
+        }
+    }
+
+    /// The colour (red, green, blue) in the middle of the picture on
+    /// show.
+    #[cfg(test)]
+    pub fn middle_colour(&self) -> Option<[u8; 3]> {
+        let picture = self.picture.as_ref()?;
+        let size = picture.size(0);
+        let (width, height) = (size.width.0 as usize, size.height.0 as usize);
+        let bytes = picture.as_bytes(0)?;
+        let middle = (height / 2 * width + width / 2) * 4;
+        Some([bytes[middle + 2], bytes[middle + 1], bytes[middle]])
     }
 }
 

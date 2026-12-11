@@ -73,15 +73,19 @@ impl History {
 
 // Colours (#68): a slider drag is one step.
 impl History {
-    /// Goes on with the change last made: changes the edit with `change`
-    /// without making a new undo step, so that everything a drag did is
-    /// taken back by one undo. A drag that ends where it began leaves no
-    /// step. Returns whether the edit changed.
-    pub fn go_on(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+    /// Goes on with a change that began when the edit was `from`: changes
+    /// the edit with `change`, and keeps everything done since `from` as
+    /// one undo step, however many times this is called. A drag that ends
+    /// where it began leaves no step. Returns whether the edit changed.
+    pub fn go_on(&mut self, from: &Edit, change: impl FnOnce(&mut Edit)) -> bool {
         let before = self.edit.clone();
         change(&mut self.edit);
-        if self.before.last() == Some(&self.edit) {
+        let stepped = self.before.last() == Some(from);
+        if stepped && self.edit == *from {
             self.before.pop();
+        } else if !stepped && self.edit != *from {
+            self.before.push(from.clone());
+            self.undone.clear();
         }
         self.edit != before
     }
@@ -177,23 +181,34 @@ mod tests {
         let mut history = history();
         let whole = history.edit().clone();
         assert!(history.change(|edit| _ = edit.split(2.0)));
-        assert!(history.change(|edit| edit.parts[0].end = 1.0));
-        assert!(history.go_on(|edit| edit.parts[0].end = 1.5));
-        assert!(history.go_on(|edit| edit.parts[0].end = 1.7));
-        assert!(!history.go_on(|edit| edit.parts[0].end = 1.7));
+        let from = history.edit().clone();
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.0));
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.5));
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.7));
+        assert!(!history.go_on(&from, |edit| edit.parts[0].end = 1.7));
         assert_eq!(history.edit().parts[0].end, 1.7);
 
         assert!(history.undo());
-        assert_eq!(history.edit().parts[0].end, 2.0);
+        assert_eq!(*history.edit(), from);
         assert!(history.undo());
         assert_eq!(*history.edit(), whole);
+        assert!(history.redo());
+        assert!(history.redo());
+        assert_eq!(history.edit().parts[0].end, 1.7);
     }
 
     #[test]
     fn a_change_gone_on_with_back_to_where_it_began_is_no_step() {
         let mut history = history();
-        history.change(|edit| edit.parts[0].end = 5.0);
-        history.go_on(|edit| edit.parts[0].end = 600.0);
+        let from = history.edit().clone();
+        history.go_on(&from, |edit| edit.parts[0].end = 5.0);
+        assert!(history.can_undo());
+        history.go_on(&from, |edit| edit.parts[0].end = 600.0);
+        assert!(!history.can_undo());
+        // And on again from there: a step once more, back to the start.
+        history.go_on(&from, |edit| edit.parts[0].end = 7.0);
+        assert!(history.undo());
+        assert_eq!(*history.edit(), from);
         assert!(!history.can_undo());
     }
 }

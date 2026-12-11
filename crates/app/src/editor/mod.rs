@@ -26,6 +26,8 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Colours (#68).
+pub mod colours;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -137,6 +139,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Colours (#68).
+    colours: colours::Panel,
 }
 
 /// The video in the editor.
@@ -156,6 +160,9 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
+    // Colours (#68).
+    /// The edit as the preview's pictures are drawn for it.
+    drawn: crate::player::EditColours,
 }
 
 /// What became of the last export.
@@ -189,7 +196,8 @@ impl Open {
             old.close(cx);
         }
         self.footage = self.history.edit().footage();
-        match Playback::open_parts(&self.video, self.footage.clone(), cx) {
+        self.drawn.set(self.history.edit());
+        match Playback::open_parts(&self.video, self.footage.clone(), &self.drawn, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -238,6 +246,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            colours: colours::Panel::new(cx),
         };
         view.take_asked(&asked, cx);
         view
@@ -273,6 +282,7 @@ impl EditorView {
         let untouched = Edit::of(&video, length);
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
+            drawn: crate::player::EditColours::of(&untouched),
             drafting: drafts::Drafting::of(&untouched, draft),
             history: History::new(untouched),
             video,
@@ -323,6 +333,10 @@ impl EditorView {
         if self.asked_a_question(request, cx) {
             return;
         }
+        // Colours (#68).
+        if self.asked_of_colours(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -370,6 +384,11 @@ impl EditorView {
             | Request::Undo
             | Request::Redo
             | Request::StepBack => {}
+            // Colours (#68): carried out by `asked_of_colours`.
+            Request::Colours
+            | Request::SetColours(_)
+            | Request::DragColours(_)
+            | Request::ResetColours => {}
         }
     }
 
@@ -607,6 +626,8 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        // Colours (#68).
+        self.follow_the_colours(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -753,7 +774,18 @@ impl Render for EditorView {
                             || open.chosen.len() >= open.history.edit().parts.len(),
                     )
                     .on_click(ask(Request::Delete)),
-            );
+            )
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx));
+        // What is open beside the preview: the colours panel (#68).
+        let preview = h_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap_3()
+            .items_stretch()
+            .child(preview)
+            .children(self.colours_panel(cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
@@ -780,6 +812,8 @@ impl Render for EditorView {
                     .children(timeline),
             )
             .children(self.question(cx))
+            // Colours (#68).
+            .children(self.picture_colour())
             .into_any_element()
     }
 }
