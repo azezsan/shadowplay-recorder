@@ -368,7 +368,9 @@ fn an_export_holds_nothing_to_read_under_the_box(cx: &mut TestAppContext) {
     drag_over_the_picture(CLOCK.0, CLOCK.1, cx);
     assert_eq!(chips(cx), ["Blur 1 of 1, 0:00.0 to 0:02.0"]);
 
+    // Export opens its options (#63); as they are, they start it.
     click(EXPORT, cx);
+    click(crate::editor::export_panel::START, cx);
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
 
     assert_eq!(shown(EXPORT_STATE, cx), "Saved as words (edited).mp4");
