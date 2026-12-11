@@ -404,19 +404,30 @@ impl PictureDecoder {
         let failed = |e| Error::new("could not decode the video's picture", e);
         let parameters = stream.parameters();
         let id = parameters.id();
-        let mut context = codec::Context::from_parameters(parameters).map_err(failed)?;
+        let mut context = codec::Context::from_parameters(parameters.clone()).map_err(failed)?;
+        let usual = codec::decoder::find(id);
         // FFmpeg prefers dav1d for AV1, which is processor only. Its own
         // AV1 decoder is the one that can use a graphics card.
-        let codec = (options.hardware && id == codec::Id::AV1)
+        let for_a_card = (options.hardware && id == codec::Id::AV1)
             .then(|| codec::decoder::find_by_name("av1"))
-            .flatten()
-            .or_else(|| codec::decoder::find(id))
+            .flatten();
+        let mut codec = for_a_card
+            .or(usual)
             .ok_or_else(|| failed(ffmpeg::Error::DecoderNotFound))?;
         let keep_hdr = options.keep_hdr;
         let hardware_format = options
             .hardware
             .then(|| attach_accelerator(&mut context, &codec))
             .flatten();
+        // FFmpeg's own AV1 decoder makes no picture and reports no error
+        // without a graphics card, so with no device it is not used.
+        if hardware_format.is_none()
+            && for_a_card.is_some()
+            && let Some(usual) = usual
+        {
+            codec = usual;
+            context = codec::Context::from_parameters(parameters).map_err(failed)?;
+        }
         if hardware_format.is_none() {
             context.set_threading(codec::threading::Config::kind(
                 codec::threading::Type::Frame,
