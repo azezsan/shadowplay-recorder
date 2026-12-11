@@ -218,7 +218,10 @@ mod tests {
     #[test]
     fn a_title_is_the_caption_on_one_line_without_angle_brackets() {
         assert_eq!(title("gg wp #Deadlock #gaming"), "gg wp #Deadlock #gaming");
-        assert_eq!(title("  1 > 0,\n<b>what</b> a\tround  "), "1 0, bwhat/b a round");
+        assert_eq!(
+            title("  1 > 0,\n<b>what</b> a\tround  "),
+            "1 0, bwhat/b a round"
+        );
         assert_eq!(title(""), "");
         assert_eq!(title(" <>\n"), "");
     }

@@ -269,9 +269,7 @@ fn a_part_longer_than_youtube_takes_is_cut_to_its_fifteen_minutes(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn the_app_attaches_the_video_and_writes_the_title_and_the_user_publishes(
-    cx: &mut TestAppContext,
-) {
+fn the_app_attaches_the_video_and_writes_the_title_and_the_user_publishes(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     let tube = share_to_youtube(&mut f, &video, true, cx);

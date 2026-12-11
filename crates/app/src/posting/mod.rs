@@ -253,11 +253,9 @@ impl Posting {
         let post = self.post.as_ref()?;
         let held_back = post.stage.needs_you() && !post.on_screen && crate::app::game_running(cx);
         Some(Line {
-            text: post.stage.text_with(
-                post.listed.label,
-                sites::last_step(post.listed),
-                held_back,
-            ),
+            text: post
+                .stage
+                .text_with(post.listed.label, sites::last_step(post.listed), held_back),
             stage: post.stage.clone(),
             held_back,
         })
@@ -810,8 +808,7 @@ fn refused(page: &mut dyn recorder_core::site_browser::page::Page) -> bool {
         return false;
     };
     signs::is_refused(&look)
-        || (signs::is_googles_sign_in(&look)
-            && page.has_text(signs::REFUSED_TEXT).unwrap_or(false))
+        || (signs::is_googles_sign_in(&look) && page.has_text(signs::REFUSED_TEXT).unwrap_or(false))
 }
 
 /// Opens the site's window off screen and starts the driver on a thread

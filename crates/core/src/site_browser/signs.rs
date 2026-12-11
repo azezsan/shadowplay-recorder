@@ -55,8 +55,9 @@ pub fn is_googles_sign_in(look: &Look) -> bool {
 /// True if the page's address is that of Google's refusal to sign in here.
 /// No waiting gets past it: the user's own browser is the way.
 pub fn is_refused(look: &Look) -> bool {
-    host_and_path(&look.address)
-        .is_some_and(|(host, path)| host == GOOGLE_ACCOUNTS_HOST && path.contains(REFUSED_PATH_WORD))
+    host_and_path(&look.address).is_some_and(|(host, path)| {
+        host == GOOGLE_ACCOUNTS_HOST && path.contains(REFUSED_PATH_WORD)
+    })
 }
 
 /// An address's host and its path, in lower case, without port, query or
