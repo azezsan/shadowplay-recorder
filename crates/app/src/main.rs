@@ -37,6 +37,7 @@ mod engine;
 mod hotkeys;
 mod library;
 mod pages;
+mod player;
 mod settings;
 mod site_window;
 mod tray;
@@ -51,10 +52,10 @@ use std::time::SystemTime;
 use async_channel::Sender;
 use gpui_kit::QuitMode;
 use recorder_core::engine::Status;
-use recorder_core::game::DEADLOCK;
+use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::platform;
 use recorder_core::report::ReportSource;
-use recorder_core::settings::Settings;
+use recorder_core::settings::{RootChange, Settings};
 use recorder_core::setup::default_recordings_folder;
 use recorder_core::single_instance::{self, Claim};
 use recorder_core::start_with_windows::LoginEntry;
@@ -72,6 +73,8 @@ use crate::tray::TrayAction;
 /// The app's own folder name inside the OS data folders. The app's name is
 /// not chosen yet, so nothing else may depend on this.
 const DATA_FOLDER: &str = "recorder-app";
+/// How loud videos play, kept in the data folder between runs.
+const LOUDNESS_FILE: &str = "player.json";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
 /// The file in the data folder that remembers which other recorders the
@@ -81,6 +84,9 @@ const TOLD_FILE: &str = "other-recorders-told.txt";
 /// read once, on this app's first launch, and never written.
 const TAURI_APP_FOLDER: &str = "com.swarlet.shadowplay-recorder";
 const SETTINGS_FILE: &str = "settings.json";
+/// What the recorder remembers about video encoders that fail, in the
+/// app's local data folder: it is about this PC's graphics card.
+const ENCODER_MEMORY_FILE: &str = "encoders.json";
 
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
@@ -121,6 +127,8 @@ fn main() -> ExitCode {
     let after_update = relaunch_marker
         .as_deref()
         .is_some_and(|marker| take_relaunch_mark(marker, SystemTime::now()));
+    let encoder_memory =
+        dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(ENCODER_MEMORY_FILE));
     let hidden = starts_hidden(std::env::args(), false, after_update);
     // `--play <video>` plays a video file at start.
     if let Some(video) = std::env::args().skip_while(|arg| arg != "--play").nth(1) {
@@ -134,11 +142,22 @@ fn main() -> ExitCode {
         .run(move |cx| {
             gpui_kit::init(cx);
             let status = Status::idle();
+            let library = match dirs::data_local_dir() {
+                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
+                None => LibraryFiles::in_memory(),
+            };
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
             let marks_file = dirs::data_local_dir()
                 .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
-            let engine = engine::spawn(settings.clone(), told_file, marks_file, events.clone());
+            let engine = engine::spawn(
+                settings.clone(),
+                told_file,
+                encoder_memory,
+                marks_file,
+                library.clone(),
+                events.clone(),
+            );
             hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
             pages::test_recording::install(engine.clone(), cx);
             pages::capture::install(cx);
@@ -149,6 +168,7 @@ fn main() -> ExitCode {
                 engine: Some(engine.clone()),
                 disk_total: |folder| platform::disk_space(folder).map(|space| space.total),
                 start_with_windows: Rc::new(LoginEntry::for_running_app(DATA_FOLDER)),
+                screen: platform::main_screen,
             };
             let tray = tray::install(&status, move |action| {
                 let event = match action {
@@ -170,10 +190,9 @@ fn main() -> ExitCode {
             })
             .inspect_err(|e| log::error!("could not add the tray icon: {e}"))
             .ok();
-            let library = match dirs::data_local_dir() {
-                Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
-                None => LibraryFiles::in_memory(),
-            };
+            if let Some(folder) = dirs::data_local_dir() {
+                player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
+            }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
             );
@@ -188,7 +207,10 @@ fn main() -> ExitCode {
 }
 
 /// The app's own settings. On its first launch they start from the Tauri
-/// app's, or from ShadowPlay's usual folder when there are none.
+/// app's, or from ShadowPlay's usual folder when there are none. Either
+/// names one game's folder, where this app's recordings folder holds every
+/// game's, so the first launch moves the setting up to that folder's
+/// parent and says so in the activity.
 fn load_settings(path: &Path) -> Settings {
     let replaced = path
         .parent()
@@ -197,8 +219,7 @@ fn load_settings(path: &Path) -> Settings {
     let mut settings = Settings::load_or_import(path, replaced.as_deref(), || {
         default_recordings_folder(&DEADLOCK)
     });
-    // Heals a folder set to the game folder's parent.
-    if settings.use_game_subfolder(&DEADLOCK)
+    if settings.take_library_root(KNOWN_GAMES) != RootChange::None
         && let Err(e) = settings.save(path)
     {
         log::warn!("could not save the settings file: {e}");

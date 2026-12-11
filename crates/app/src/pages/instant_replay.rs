@@ -327,6 +327,7 @@ mod tests {
                 path: Some(path.clone()),
                 engine: Some(requests),
                 disk_total: |_| None,
+                screen: || None,
                 start_with_windows: Rc::new(FakeStartWithWindows::default()),
             };
             cx.update(|cx| {

@@ -13,7 +13,9 @@
 //! recording starts and while it runs, and later calls `stop` and then
 //! `finished_file`. A recording that stops answering [`StartState::Started`]
 //! ended by itself; the session then saves what there is of it. The session
-//! names the file with [`name_recording`].
+//! names the file: with `recording_name::file` for a recorder whose
+//! recordings go in a folder per game ([`Capabilities::game_folders`]), and
+//! with [`name_recording`] for ShadowPlay.
 //!
 //! The engine also calls `tick` on every step, in a match or not, for a
 //! recorder that has something to keep going between recordings.
@@ -42,6 +44,14 @@ pub struct Capabilities {
     /// A game without a detector can be recorded, one recording per play
     /// session. ShadowPlay cannot: it is set up for Deadlock's matches.
     pub play_sessions: bool,
+
+    // The recordings folder as the library's root (#38).
+    /// A recording can be saved in any folder, so the recordings folder
+    /// holds one folder per game and a recording is named with its game and
+    /// its start (`recording_name`). ShadowPlay cannot: it saves each game's
+    /// recordings in the one folder it is set to, which today's app takes
+    /// as its recordings folder.
+    pub game_folders: bool,
 }
 
 /// A check of the setup checklist that only some recorders need. A recorder
@@ -188,8 +198,9 @@ pub trait Recorder {
 /// How many recordings of one match are told apart by a number.
 const MOST_PARTS: u32 = 99;
 
-/// Names a finished recording after its match id (or, for a play session,
-/// after its game), keeping its extension and folder. A match recorded before keeps that recording: this one gets a
+/// Names a finished recording after its match id, keeping its extension and
+/// folder. This is the name today's app gives, in the one folder ShadowPlay
+/// saves in. A match recorded before keeps that recording: this one gets a
 /// number after the id, as in `81038409 (2).mp4`. Returns the new path, or
 /// `None` if the file keeps its old name.
 pub fn name_recording(recording: &Path, match_id: &str) -> Option<PathBuf> {

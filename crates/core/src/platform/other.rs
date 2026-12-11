@@ -1,8 +1,9 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{DiskSpace, ElevationError, OpenWindow};
+use super::{BinError, DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
+use crate::sound::SoundDevice;
 
 pub fn is_process_running(_name: &str) -> bool {
     false
@@ -62,6 +63,39 @@ pub fn is_hidden(_file: &std::fs::Metadata) -> bool {
     false
 }
 
+/// On macOS the bin is the user's Trash, so that the app can be tried
+/// there. A file on another disk than the Trash is refused, as Windows's
+/// bin refuses a file too big for it. Elsewhere there is no bin.
+pub fn recycle(file: &Path) -> Result<(), BinError> {
+    let failed = |e: io::Error| BinError::Failed(e.to_string());
+    let trash = std::env::var_os("HOME")
+        .filter(|_| cfg!(target_os = "macos"))
+        .map(|home| PathBuf::from(home).join(".Trash"))
+        .ok_or_else(|| BinError::Failed("this system has no Recycle Bin".into()))?;
+    let name = file
+        .file_name()
+        .ok_or_else(|| BinError::Failed("the file has no name".into()))?;
+    for number in 1..1000 {
+        let mut name = name.to_os_string();
+        if number > 1 {
+            name.push(format!(" {number}"));
+        }
+        // A link fails where a file of that name is in the Trash already,
+        // which a move would replace.
+        match std::fs::hard_link(file, trash.join(name)) {
+            Ok(()) => return std::fs::remove_file(file).map_err(failed),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => return Err(BinError::Refused),
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err(BinError::Failed("the Trash is full of this name".into()))
+}
+
+pub fn is_in_use(_error: &io::Error) -> bool {
+    false
+}
+
 pub fn keep_awake(_awake: bool) {}
 
 pub fn wakes_from_sleep() -> u32 {
@@ -74,6 +108,18 @@ pub fn game_bar_records_in_background() -> bool {
 
 pub fn shadowplay_instant_replay_is_on() -> bool {
     false
+}
+
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    None
+}
+
+pub fn graphics_drivers() -> String {
+    String::new()
+}
+
+pub fn pc_started() -> u64 {
+    0
 }
 
 pub fn hide_console(_process: &mut std::process::Command) {}
@@ -91,6 +137,18 @@ fn not_windows() -> io::Error {
         io::ErrorKind::Unsupported,
         "starting at login is only available on Windows",
     )
+}
+
+pub fn microphones() -> Vec<SoundDevice> {
+    Vec::new()
+}
+
+pub fn apps_playing_sound() -> Vec<String> {
+    Vec::new()
+}
+
+pub fn apps_with_a_window() -> Vec<String> {
+    Vec::new()
 }
 
 pub fn local_now() -> super::LocalTime {

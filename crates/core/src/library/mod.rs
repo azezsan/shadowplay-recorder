@@ -15,10 +15,16 @@
 //! - [`Thumbnails`] names each item's cached thumbnail file.
 //! - [`watch`] says when the folder has changed and gone quiet again.
 //!
+//! What a person does to items is beside those: [`Index::keep`] marks one
+//! as kept, [`rename`] gives one another title, [`recycle`] sends some to
+//! the Recycle Bin (a [`Bin`]) and [`delete_permanently`] does what it
+//! says. The rules that keep a file from being lost are in `actions.rs`.
+//!
 //! Nothing here opens a video. What is slow to read from one (its length,
 //! its picture's size) is read by the caller for the cards on screen and
 //! handed to [`Index::remember`].
 
+mod actions;
 mod index;
 mod listing;
 mod scan;
@@ -29,10 +35,17 @@ mod watch;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::recording_name;
+
+pub use actions::{
+    Bin, BinError, Removed, RenameError, SystemBin, delete_permanently, recycle, rename, testing,
+};
 pub use index::Index;
 pub use listing::{Counts, Filter, Heading, Listing, Row, Show, columns};
 pub use scan::{DEPTH, File, scan};
 pub use text::{length_text, size_text, when_text};
+// #44
+pub use text::match_text;
 pub use thumbnails::{THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, THUMBNAILS_HELD, Thumbnails};
 pub use watch::{QUIET, Watcher, watch};
 
@@ -94,6 +107,11 @@ pub struct Item {
     /// The app or its recorder made the file. Another program's file is
     /// listed and never deleted by a retention rule.
     pub made_by_the_app: bool,
+    /// The item is kept: no retention rule deletes or counts it.
+    pub kept: bool,
+    /// The match a match recording is of (#44): from the file's name, or
+    /// what the index kept when the name no longer says.
+    pub match_id: Option<String>,
 }
 
 impl Item {
@@ -132,24 +150,31 @@ fn millis(time: SystemTime) -> i64 {
     }
 }
 
-/// The file name without its extension, the date the app puts in a name
-/// (`Game 2026-12-10 21-03-11`), and the " (2)" of a second file with the
-/// same name.
+/// The file name without its extension and without what the app puts
+/// after the title in a name (`recording_name`): the start
+/// (`Game 2026-12-10 21-03-11`), the match (` match 81038409`), the " (2)"
+/// of a second file with the same name, and an export's " (edited)". A file
+/// named only with a match id is titled after its game, Deadlock.
 fn title(path: &Path) -> String {
-    use std::sync::LazyLock;
-
-    use regex::Regex;
-
-    static DATED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(.+?) \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}(?: \(\d+\))?( \(edited\))?$")
-            .unwrap()
-    });
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    match DATED.captures(&stem) {
-        Some(dated) => dated[1].to_string(),
+    let recording = stem.strip_suffix(EDITED).unwrap_or(&stem);
+    match recording_name::read(recording) {
+        Some(named) => named.title,
         None => stem.into_owned(),
     }
 }
+
+/// The match id a file's name carries, in the name the app gives a match
+/// recording or in today's app's (the id alone). An export of a match
+/// recording carries its match's.
+pub fn match_id_in_name(path: &Path) -> Option<String> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let recording = stem.strip_suffix(EDITED).unwrap_or(&stem);
+    recording_name::read(recording)?.match_id
+}
+
+/// What the editor adds to the name of the video an export was made from.
+const EDITED: &str = " (edited)";
 
 /// A file's kind when the index does not know what made it: a picture is a
 /// screenshot, a video the editor named is an export, any other video is a
@@ -158,7 +183,7 @@ fn kind_by_name(file: &File) -> Kind {
     let stem = file.path.file_stem().unwrap_or_default().to_string_lossy();
     if file.picture {
         Kind::Screenshot
-    } else if stem.ends_with(" (edited)") {
+    } else if stem.ends_with(EDITED) {
         Kind::Export
     } else {
         Kind::Recording
@@ -175,6 +200,18 @@ mod tests {
 
         assert_eq!(title("Deadlock 2026-12-10 21-03-11.mp4"), "Deadlock");
         assert_eq!(title("Deadlock 2026-12-10 21-03-11 (2).mp4"), "Deadlock");
+        assert_eq!(
+            title("Deadlock 2026-12-10 21-03-11 match 81038409.mp4"),
+            "Deadlock"
+        );
+        assert_eq!(
+            title("Deadlock 2026-12-10 21-03-11 match 81038409 (2) (edited).mp4"),
+            "Deadlock"
+        );
+        // Today's app's name for a Deadlock match recording: the card
+        // shows the match id beside the title, not as it.
+        assert_eq!(title("81038409.mp4"), "Deadlock");
+        assert_eq!(title("81038409 (2).mp4"), "Deadlock");
         assert_eq!(
             title("Hades II 2026-12-10 21-03-11 (edited).mp4"),
             "Hades II"

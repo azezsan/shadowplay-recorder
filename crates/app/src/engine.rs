@@ -4,6 +4,8 @@
 //! After every step it works out the one notice the Status page shows, from
 //! what the recorder lists and the other recorders found running, and sends
 //! it when it changes.
+//! It also notes each recording the engine saved in the library's index as
+//! one the app made.
 //!
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
@@ -15,18 +17,22 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use recorder_core::built_in::BuiltInRecorder;
-use recorder_core::engine::{Engine, STEP_INTERVAL, Status, SystemHost};
+use recorder_core::engine::{ClipNews, Engine, Host, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::hotkeys::Action;
+use recorder_core::library::Kind;
 use recorder_core::notices::{self, OtherRecorders};
 use recorder_core::platform::ProcessWindow;
 use recorder_core::recorder::Recorder;
 use recorder_core::recorder_process::ShortRecording;
+use recorder_core::session::GameWindow;
 use recorder_core::session::Phase;
+use recorder_core::session::Saved;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
 use crate::app::AppEvent;
+use crate::library::LibraryFiles;
 use crate::pages::test_recording;
 
 /// How often the setup checklist is checked again. A check reads Steam's
@@ -56,7 +62,11 @@ pub enum EngineRequest {
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
+    // Where the recorder keeps what it learns about video encoders that
+    // fail; without one that is forgotten at exit.
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    library: LibraryFiles,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
@@ -66,7 +76,9 @@ pub fn spawn(
             run(
                 settings,
                 told_file.as_deref(),
+                encoder_memory,
                 marks_file,
+                &library,
                 &events,
                 &received,
             )
@@ -78,13 +90,18 @@ pub fn spawn(
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
+    library: &LibraryFiles,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
 ) {
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
-    let recorder = BuiltInRecorder::beside_current_exe();
+    let mut recorder = BuiltInRecorder::beside_current_exe();
+    if let Some(file) = encoder_memory {
+        recorder = recorder.with_memory(file);
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
@@ -124,6 +141,7 @@ fn run(
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
+        note_saved(&mut engine, library);
         if others_looked.is_none_or(|at| at.elapsed() >= OTHER_RECORDERS_INTERVAL) {
             others_looked = Some(Instant::now());
             let game_running = sent.phase != Phase::Idle;
@@ -149,9 +167,7 @@ fn run(
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Instant replay (#81).
-        for news in engine.take_clip_news() {
-            let _ = events.send_blocking(AppEvent::Clip(news));
-        }
+        note_clips(engine.take_clip_news(), library, events);
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {
             Ok(EngineRequest::ApplySettings(saved)) => {
@@ -179,10 +195,9 @@ fn run(
             }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
-                // A clip the app waited for on its way out is still told.
-                for news in engine.take_clip_news() {
-                    log::info!("{}", news.confirmation());
-                }
+                note_saved(&mut engine, library);
+                // A clip the app waited for on its way out.
+                note_clips(engine.take_clip_news(), library, events);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -196,5 +211,107 @@ fn run(
             // Nobody is left to ask for anything; keep stepping.
             Err(RecvTimeoutError::Disconnected) => thread::sleep(STEP_INTERVAL),
         }
+    }
+}
+
+/// Notes the recordings the engine has just saved in the library's index,
+/// so the library knows the app made them.
+fn note_saved<R: Recorder, W: GameWindow, H: Host>(
+    engine: &mut Engine<R, W, H>,
+    library: &LibraryFiles,
+) {
+    for saved in engine.take_saved_recordings() {
+        library.index(|index| index.made(&saved.file, Kind::Recording));
+        note_match(&saved, library);
+    }
+}
+
+/// Instant replay (#81): notes the clips the engine has just saved in the
+/// library's index, and tells the window what became of each save.
+fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppEvent>) {
+    for news in clips {
+        if let ClipNews::Saved { file } = &news {
+            library.index(|index| index.made(file, Kind::Clip));
+        }
+        let _ = events.send_blocking(AppEvent::Clip(news));
+    }
+}
+
+/// Notes a match recording's match id in the library's index (#44). The
+/// file's name carries it too, unless the recording could not be named.
+fn note_match(saved: &Saved, library: &LibraryFiles) {
+    if let Some(match_id) = &saved.match_id {
+        library.index(|index| index.of_match(&saved.file, match_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_saved_match_recording_s_match_id_goes_into_the_library_s_index() {
+        let folder = tempfile::TempDir::new().unwrap();
+        // A recording that could not be named stays as the recorder wrote it.
+        let file = folder.path().join("recording-1796756580.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let saved = Saved {
+            file: file.clone(),
+            marks: Vec::new(),
+            game: Some("Deadlock".into()),
+            started: SystemTime::now(),
+            match_id: Some("81038409".into()),
+        };
+
+        note_match(&saved, &library);
+        note_match(
+            &Saved {
+                file: folder.path().join("by hand.mp4"),
+                match_id: None,
+                ..saved
+            },
+            &library,
+        );
+
+        let noted = |name: &str| library.index(|index| index.match_id(&folder.path().join(name)));
+        assert_eq!(
+            noted("recording-1796756580.mp4").as_deref(),
+            Some("81038409")
+        );
+        assert_eq!(noted("by hand.mp4"), None);
+    }
+
+    // Instant replay (#81).
+    #[test]
+    fn a_saved_clip_is_noted_as_a_clip_and_every_save_is_told() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Hollow Mole 2026-12-10 21-04-09.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let (events, told) = async_channel::unbounded();
+        let refused = ClipNews::NotSaved {
+            why: "Instant replay is off.".into(),
+        };
+
+        note_clips(
+            vec![ClipNews::Saved { file: file.clone() }, refused.clone()],
+            &library,
+            &events,
+        );
+
+        assert_eq!(
+            library.index(|index| index.made_as(&file)),
+            Some(Kind::Clip)
+        );
+        let told: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .map(|event| match event {
+                AppEvent::Clip(news) => news,
+                other => panic!("told {other:?}"),
+            })
+            .collect();
+        assert_eq!(told, [ClipNews::Saved { file }, refused]);
     }
 }

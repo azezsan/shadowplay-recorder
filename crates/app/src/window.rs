@@ -1,5 +1,5 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown.
+//! shown, and above both the player while a video is open.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -21,10 +21,11 @@ use crate::pages::games::{self, GamesPage};
 use crate::pages::hotkeys::{self, HotkeysPage};
 use crate::pages::instant_replay::{self, Confirmation, InstantReplayPage};
 use crate::pages::library::{self, LibraryPage};
-use crate::pages::player::{self, PlayerPage};
+use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
 use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
+use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
@@ -59,9 +60,11 @@ pub struct MainWindow {
     /// The position in `pages` of the page shown.
     shown: usize,
     library: Entity<LibraryPage>,
+    /// Drawn over the sidebar and the page while a video is open.
+    player: Entity<PlayerView>,
+    _asked_in_the_player: Subscription,
     /// What became of the last save of a clip, for a few seconds.
     confirmation: Entity<instant_replay::Shown>,
-    _video_asked_for: Subscription,
     _confirmation_changed: Subscription,
 }
 
@@ -77,9 +80,6 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        // Read before the player page is made, which takes the video.
-        let video = player::asked(cx);
-        let video_waiting = video.read(cx).is_waiting();
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
         let replay_settings = settings.clone();
@@ -109,7 +109,6 @@ impl MainWindow {
                 IconName::Settings,
                 cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
             ),
-            Page::new(player::PAGE, IconName::Play, cx.new(PlayerPage::new)),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
             Page::new(
                 capture::PAGE,
@@ -119,7 +118,13 @@ impl MainWindow {
             Page::new(
                 hotkeys::PAGE,
                 IconName::Keyboard,
-                cx.new(|cx| HotkeysPage::new(settings, window, cx)),
+                cx.new(|cx| HotkeysPage::new(settings.clone(), window, cx)),
+            ),
+            // Quality and encoders (#78).
+            Page::new(
+                quality::PAGE,
+                IconName::SlidersHorizontal,
+                cx.new(|cx| QualityPage::new(settings, window, cx)),
             ),
             // Instant replay (#81).
             Page::new(
@@ -128,20 +133,25 @@ impl MainWindow {
                 cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
             ),
         ];
-        // Asking for a video to be played brings the player page forward,
-        // also when it was asked for before the window opened.
-        let player_page = pages.iter().position(|page| page.name == player::PAGE);
-        let shown = player_page.filter(|_| video_waiting).unwrap_or(0);
+        // A video asked for before the window opened is taken by the
+        // player as it is made.
+        let player = cx.new(PlayerView::new);
+        // What is asked in the player about the item it plays is the
+        // library's to do: the library owns the items.
+        let asked_in_the_player = cx.subscribe(&player, {
+            let library = library.clone();
+            move |_, event: &PlayerEvent, cx| {
+                library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
         cx.new(|cx| Self {
             pages,
-            shown,
+            shown: 0,
             library,
+            player,
+            _asked_in_the_player: asked_in_the_player,
             _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
             confirmation,
-            _video_asked_for: cx.observe(&video, move |window: &mut Self, _, cx| {
-                window.shown = player_page.unwrap_or(window.shown);
-                cx.notify();
-            }),
         })
     }
 
@@ -190,7 +200,7 @@ impl Render for MainWindow {
             .collapsible(SidebarCollapsible::None)
             .w(SIDEBAR_WIDTH)
             .child(SidebarMenu::new().children(pages));
-        h_flex()
+        let pages = h_flex()
             .size_full()
             .items_start()
             .bg(cx.theme().background)
@@ -208,7 +218,12 @@ impl Render for MainWindow {
                             .w_full()
                             .child(self.pages[self.shown].view.clone()),
                     ),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .child(pages)
+            .child(self.player.clone())
     }
 }
 

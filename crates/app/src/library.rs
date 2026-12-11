@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
-use recorder_core::library::{Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+use recorder_core::library::{Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
@@ -29,6 +29,22 @@ const LATEST_STILL: Duration = Duration::from_secs(10);
 pub struct LibraryFiles {
     index: Arc<Mutex<Index>>,
     pub thumbnails: Thumbnails,
+    /// Where deleted items go.
+    pub bin: Arc<dyn Bin>,
+}
+
+/// The computer's Recycle Bin. A test never reaches it: there the bin is a
+/// folder beside the test's data, unless the test brings its own.
+#[cfg(not(test))]
+fn bin(_data_folder: &Path) -> Arc<dyn Bin> {
+    Arc::new(recorder_core::library::SystemBin)
+}
+
+#[cfg(test)]
+fn bin(data_folder: &Path) -> Arc<dyn Bin> {
+    Arc::new(recorder_core::library::testing::FakeBin::new(
+        data_folder.join("bin"),
+    ))
 }
 
 impl LibraryFiles {
@@ -37,6 +53,7 @@ impl LibraryFiles {
         Self {
             index: Arc::new(Mutex::new(Index::open(&data_folder.join(INDEX_FILE)))),
             thumbnails: Thumbnails::new(data_folder.join(THUMBNAIL_FOLDER)),
+            bin: bin(data_folder),
         }
     }
 
@@ -46,7 +63,15 @@ impl LibraryFiles {
         Self {
             index: Arc::new(Mutex::new(Index::in_memory())),
             thumbnails: Thumbnails::new(folder.join(THUMBNAIL_FOLDER)),
+            bin: bin(&folder),
         }
+    }
+
+    /// The same files with another Recycle Bin.
+    #[cfg(test)]
+    pub fn with_bin(mut self, bin: impl Bin + 'static) -> Self {
+        self.bin = Arc::new(bin);
+        self
     }
 
     /// Works on the index. It is one SQLite connection, so one thread at a

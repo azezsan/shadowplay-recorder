@@ -9,12 +9,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::game::GameIdentity;
+use crate::game::{GameIdentity, KnownGame};
 use crate::hotkeys::Hotkeys;
+use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
 use crate::instant_replay;
 use crate::recorder::ReplayLengths;
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
+use crate::sound::SoundSettings;
 
 /// The longest stop delay the app honours.
 const MAX_STOP_DELAY_SECONDS: u32 = 600;
@@ -56,7 +58,10 @@ pub struct GameChoice {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
-    /// Where ShadowPlay saves recordings. Nothing is recorded while unset.
+    /// Where recordings are saved. Nothing is recorded while unset. For
+    /// today's app it is the one folder ShadowPlay saves a game's
+    /// recordings in; for the new app it holds one folder per game (see
+    /// `holds_game_folders`).
     pub recordings_folder: Option<String>,
     pub retention_rule: RetentionRule,
     /// Size cap for the recordings folder, in GB. Kept while fill the disk
@@ -93,6 +98,21 @@ pub struct Settings {
     /// has hotkeys, so the Tauri window's types leave it out.
     #[specta(skip)]
     pub hotkeys: Hotkeys,
+    /// The sound rows the built-in recorder records, and their switches.
+    pub sound: SoundSettings,
+
+    // The recordings folder as the library's root (#38).
+    /// The recordings folder is the one that holds the games' folders, as
+    /// the new app means it. False in a file today's app wrote, where it is
+    /// the one folder ShadowPlay saves a game's recordings in; the new app
+    /// sets it the first time it runs (`take_library_root`).
+    pub holds_game_folders: bool,
+
+    // Quality and encoders (#78).
+    /// How recordings look and how big they are. The new app's; today's
+    /// window does not show it.
+    #[specta(skip)]
+    pub quality: Quality,
 
     // Instant replay (#81).
     /// Only the new app has instant replay, so the Tauri window's types
@@ -161,10 +181,26 @@ impl Default for Settings {
             chosen_apps: Vec::new(),
 
             hotkeys: Hotkeys::default(),
+            sound: SoundSettings::default(),
+
+            holds_game_folders: false,
+            quality: Quality::default(),
 
             instant_replay: InstantReplay::default(),
         }
     }
+}
+
+/// What [`Settings::take_library_root`] changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootChange {
+    /// Nothing: the settings already had the new meaning.
+    None,
+    /// The settings now have the new meaning, and the folder was right for
+    /// it as it was (or none is set).
+    Marked,
+    /// The recordings folder was one game's folder and is now its parent.
+    MovedUp { from: String, to: String },
 }
 
 impl Settings {
@@ -212,6 +248,9 @@ impl Settings {
         }
         self.chosen_apps = distinct_apps(&self.chosen_apps);
         self.chosen_apps.truncate(MOST_APPS);
+
+        self.sound = self.sound.normalized();
+        self.quality = self.quality.normalized();
         let replay = &mut self.instant_replay;
         replay.seconds = instant_replay::nearest(&instant_replay::LENGTHS, replay.seconds);
         replay.quick_seconds =
@@ -226,6 +265,52 @@ impl Settings {
             CaptureMode::FullScreen => &[],
             CaptureMode::Apps => &self.chosen_apps,
         }
+    }
+
+    /// Gives the recordings folder its new meaning, once: the folder that
+    /// holds the games' folders. Today's app pointed it at one game's
+    /// folder, the one ShadowPlay saves in (`Videos\NVIDIA\Deadlock`); such
+    /// a setting moves up to that folder's parent, so the folder it named
+    /// becomes that game's folder and its recordings stay where they are.
+    ///
+    /// Only the setting changes. No file or folder is moved, renamed or
+    /// made. The setting moves only when the folder's own name is the name
+    /// of one of the `known` games, and never up to the top of a disk, which
+    /// would make the whole disk the library. Any other folder is taken as
+    /// the library's root as it is.
+    pub fn take_library_root(&mut self, known: &[KnownGame]) -> RootChange {
+        if std::mem::replace(&mut self.holds_game_folders, true) {
+            return RootChange::None;
+        }
+        let Some(folder) = self.recordings_folder.clone() else {
+            return RootChange::Marked;
+        };
+        let path = Path::new(&folder);
+        let game = path.file_name().and_then(|name| {
+            let name = name.to_string_lossy();
+            let named = |game: &&KnownGame| game.identity.name.eq_ignore_ascii_case(&name);
+            known.iter().find(named)
+        });
+        let Some(game) = game else {
+            return RootChange::Marked;
+        };
+        let game = &game.identity.name;
+        // A folder at the top of a disk has a parent that has none.
+        let parent = path.parent().filter(|parent| parent.parent().is_some());
+        let Some(parent) = parent else {
+            log::info!(
+                "the recordings folder {folder} is {game}'s folder at the top of a disk; \
+                 it stays the recordings folder, and each game gets a folder inside it"
+            );
+            return RootChange::Marked;
+        };
+        let to = parent.to_string_lossy().into_owned();
+        log::info!(
+            "the recordings folder now holds one folder per game: it moved up from \
+             {folder} to {to}. {game}'s recordings stay where they are, in {folder}"
+        );
+        self.recordings_folder = Some(to.clone());
+        RootChange::MovedUp { from: folder, to }
     }
 
     /// ShadowPlay saves each game's recordings in a subfolder named after
@@ -366,6 +451,10 @@ pub enum Field {
     MaxSizeGb,
     ReserveGb,
     StopDelaySeconds,
+
+    // Quality and encoders (#78).
+    CustomQuality,
+    CustomTopMbps,
 }
 
 /// Why a value in the window was not accepted. The message is a sentence
@@ -391,6 +480,70 @@ pub struct Draft {
     pub stop_delay_seconds: String,
     pub focus_on_match_start: bool,
     pub console_log: Option<String>,
+
+    /// The sound rows. Nothing in them is typed as a number, so nothing in
+    /// them is refused.
+    pub sound: SoundSettings,
+
+    // Quality and encoders (#78).
+    pub quality: QualityDraft,
+}
+
+/// The quality settings as the Quality page's controls hold them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QualityDraft {
+    pub level: Level,
+    pub codec: Codec,
+    pub resolution: Resolution,
+    pub frames_per_second: u32,
+    pub custom_quality: String,
+    pub custom_top_mbps: String,
+}
+
+impl QualityDraft {
+    pub fn of(quality: &Quality) -> Self {
+        Self {
+            level: quality.level,
+            codec: quality.codec,
+            resolution: quality.resolution,
+            frames_per_second: quality.frames_per_second,
+            custom_quality: quality.custom_quality.to_string(),
+            custom_top_mbps: quality.custom_top_mbps.to_string(),
+        }
+    }
+
+    /// The quality this draft asks for. Custom's two numbers are only
+    /// remembered under another level, so one that cannot be read then
+    /// keeps its value from `saved` instead of being refused.
+    fn check(&self, saved: &Quality, mut refuse: impl FnMut(Field, &str)) -> Quality {
+        let custom = self.level == Level::Custom;
+        let mut custom_quality = saved.custom_quality;
+        match self.custom_quality.trim().parse::<u8>() {
+            Ok(quality) if CUSTOM_QUALITY.contains(&quality) => custom_quality = quality,
+            _ if !custom => {}
+            _ => refuse(
+                Field::CustomQuality,
+                "Enter a whole number from 12 (sharpest) to 45.",
+            ),
+        }
+        let mut custom_top_mbps = saved.custom_top_mbps;
+        match self.custom_top_mbps.trim().parse::<u32>() {
+            Ok(mbps) if CUSTOM_TOP_MBPS.contains(&mbps) => custom_top_mbps = mbps,
+            _ if !custom => {}
+            _ => refuse(
+                Field::CustomTopMbps,
+                "Enter a whole number of Mbps, from 5 to 200.",
+            ),
+        }
+        Quality {
+            level: self.level,
+            codec: self.codec,
+            resolution: self.resolution,
+            frames_per_second: self.frames_per_second,
+            custom_quality,
+            custom_top_mbps,
+        }
+    }
 }
 
 impl Draft {
@@ -404,6 +557,10 @@ impl Draft {
             stop_delay_seconds: settings.stop_delay_seconds.to_string(),
             focus_on_match_start: settings.focus_on_match_start,
             console_log: settings.console_log.clone(),
+
+            sound: settings.sound.clone(),
+
+            quality: QualityDraft::of(&settings.quality),
         }
     }
 
@@ -450,6 +607,7 @@ impl Draft {
                 saved.stop_delay_seconds
             }
         };
+        let quality = self.quality.check(&saved.quality, &mut refuse);
 
         let settings = Settings {
             recordings_folder: self.recordings_folder.clone(),
@@ -471,6 +629,11 @@ impl Draft {
 
             // Not the draft's: see the field.
             hotkeys: saved.hotkeys.clone(),
+            sound: self.sound.clone(),
+
+            // Set once by the app, never by the window.
+            holds_game_folders: saved.holds_game_folders,
+            quality,
 
             // Not the draft's either: the Instant replay page saves it as
             // it is changed.
@@ -511,7 +674,7 @@ fn size_in_gb(text: &str) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::DEADLOCK;
+    use crate::game::{DEADLOCK, KNOWN_GAMES};
 
     fn no_disk(_: &Path) -> Option<u64> {
         None
@@ -537,6 +700,14 @@ mod tests {
             stop_delay_seconds: 45,
             focus_on_match_start: false,
             console_log: Some(r"D:\console.log".into()),
+            quality: Quality {
+                level: Level::Custom,
+                codec: Codec::Av1,
+                resolution: Resolution::P1080,
+                frames_per_second: 120,
+                custom_quality: 18,
+                custom_top_mbps: 75,
+            },
             ..Settings::default()
         };
         let draft = Draft::of(&settings);
@@ -779,6 +950,79 @@ mod tests {
     }
 
     #[test]
+    fn custom_s_numbers_are_refused_out_of_range_only_while_custom_is_chosen() {
+        let custom = |quality: &str, top: &str, level| Draft {
+            quality: QualityDraft {
+                level,
+                custom_quality: quality.into(),
+                custom_top_mbps: top.into(),
+                ..QualityDraft::of(&Quality::default())
+            },
+            ..Draft::of(&Settings::default())
+        };
+        assert_eq!(
+            refusals(&custom("11", "201", Level::Custom)),
+            [
+                (
+                    Field::CustomQuality,
+                    "Enter a whole number from 12 (sharpest) to 45.".to_string()
+                ),
+                (
+                    Field::CustomTopMbps,
+                    "Enter a whole number of Mbps, from 5 to 200.".to_string()
+                ),
+            ]
+        );
+        for (quality, top) in [
+            ("46", "40"),
+            ("", "40"),
+            ("22", "4"),
+            ("22", "fast"),
+            ("2.5", "40"),
+        ] {
+            assert_eq!(
+                refusals(&custom(quality, top, Level::Custom)).len(),
+                1,
+                "{quality:?} {top:?}"
+            );
+        }
+        let saved = custom(" 12 ", " 200 ", Level::Custom)
+            .check(&Settings::default(), no_disk)
+            .unwrap();
+        assert_eq!(
+            (saved.quality.custom_quality, saved.quality.custom_top_mbps),
+            (12, 200)
+        );
+
+        // Under another level they are only remembered.
+        let kept = custom("", "9000", Level::High)
+            .check(&Settings::default(), no_disk)
+            .unwrap();
+        assert_eq!(kept.quality.level, Level::High);
+        assert_eq!(
+            (kept.quality.custom_quality, kept.quality.custom_top_mbps),
+            (22, 40)
+        );
+    }
+
+    #[test]
+    fn a_settings_file_from_before_quality_gets_the_new_install_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, r#"{"maxSizeGb": 20}"#).unwrap();
+        assert_eq!(Settings::load(&path).quality, Quality::default());
+
+        fs::write(
+            &path,
+            r#"{"quality": {"codec": "hevc", "framesPerSecond": 61}}"#,
+        )
+        .unwrap();
+        let quality = Settings::load(&path).quality;
+        assert_eq!(quality.codec, Codec::Hevc);
+        assert_eq!(quality.frames_per_second, 60);
+    }
+
+    #[test]
     fn a_first_launch_takes_the_replaced_apps_settings_and_leaves_its_file_alone() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new").join("settings.json");
@@ -959,6 +1203,158 @@ mod tests {
         assert!(!Settings::default().use_game_subfolder(&DEADLOCK));
     }
 
+    fn with_folder(folder: &Path) -> Settings {
+        Settings {
+            recordings_folder: Some(folder.to_string_lossy().into_owned()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_recordings_folder_that_is_a_games_folder_moves_up_to_its_parent_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let nvidia = dir.path().join("NVIDIA");
+        let deadlock = nvidia.join("Deadlock");
+        fs::create_dir_all(&deadlock).unwrap();
+        fs::write(deadlock.join("81038409.mp4"), b"video").unwrap();
+        let mut settings = with_folder(&deadlock);
+
+        let change = settings.take_library_root(KNOWN_GAMES);
+
+        assert_eq!(
+            change,
+            RootChange::MovedUp {
+                from: deadlock.to_string_lossy().into_owned(),
+                to: nvidia.to_string_lossy().into_owned(),
+            }
+        );
+        assert_eq!(settings, {
+            let mut moved = with_folder(&nvidia);
+            moved.holds_game_folders = true;
+            moved
+        });
+        // Only the setting moved.
+        assert_eq!(fs::read(deadlock.join("81038409.mp4")).unwrap(), b"video");
+        assert_eq!(fs::read_dir(&nvidia).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_move_up_happens_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        // The user keeps everything in a folder that is itself called
+        // Deadlock, and after the move chooses its Deadlock folder again.
+        let outer = dir.path().join("Deadlock");
+        let inner = outer.join("Deadlock");
+        let mut settings = with_folder(&inner);
+        assert!(matches!(
+            settings.take_library_root(KNOWN_GAMES),
+            RootChange::MovedUp { .. }
+        ));
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&outer).recordings_folder
+        );
+
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&outer).recordings_folder
+        );
+
+        settings.recordings_folder = with_folder(&inner).recordings_folder;
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&inner).recordings_folder
+        );
+    }
+
+    #[test]
+    fn the_move_up_survives_the_settings_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let videos = dir.path().join("Videos");
+        let mut settings = with_folder(&videos.join("deadlock"));
+        settings.take_library_root(KNOWN_GAMES);
+        settings.save(&path).unwrap();
+
+        let mut loaded = Settings::load(&path);
+
+        assert_eq!(loaded.take_library_root(KNOWN_GAMES), RootChange::None);
+        assert_eq!(
+            loaded.recordings_folder,
+            with_folder(&videos).recordings_folder
+        );
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_games_folder_is_the_librarys_root_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["Clips", "Deadlock clips", "Deadlock2", "NVIDIA"] {
+            let folder = dir.path().join(name);
+            let mut settings = with_folder(&folder);
+
+            assert_eq!(
+                settings.take_library_root(KNOWN_GAMES),
+                RootChange::Marked,
+                "{name}"
+            );
+
+            assert_eq!(
+                settings.recordings_folder,
+                with_folder(&folder).recordings_folder
+            );
+            assert!(settings.holds_game_folders);
+        }
+        // A folder that holds a Deadlock folder is already the root.
+        fs::create_dir_all(dir.path().join("Clips").join("Deadlock")).unwrap();
+        let mut settings = with_folder(&dir.path().join("Clips"));
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&dir.path().join("Clips")).recordings_folder
+        );
+    }
+
+    #[test]
+    fn no_folder_or_a_games_folder_at_the_top_of_a_disk_moves_nowhere() {
+        let mut none = Settings::default();
+        assert_eq!(none.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(none.recordings_folder, None);
+        assert!(none.holds_game_folders);
+
+        // Its parent is the whole disk, which is no library.
+        let top = Path::new(std::path::MAIN_SEPARATOR_STR).join("Deadlock");
+        let mut settings = with_folder(&top);
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(
+            settings.recordings_folder,
+            with_folder(&top).recordings_folder
+        );
+
+        // A bare name has no parent to move to.
+        let mut settings = with_folder(Path::new("Deadlock"));
+        assert_eq!(settings.take_library_root(KNOWN_GAMES), RootChange::Marked);
+        assert_eq!(settings.recordings_folder.as_deref(), Some("Deadlock"));
+    }
+
+    #[test]
+    fn a_settings_file_from_todays_app_has_the_old_meaning() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"recordingsFolder": "D:\\Videos\\Deadlock"}"#).unwrap();
+        assert!(!settings.holds_game_folders);
+    }
+
+    #[test]
+    fn saving_a_draft_keeps_the_folders_meaning() {
+        let mut saved = Settings::default();
+        saved.take_library_root(KNOWN_GAMES);
+        let draft = Draft::of(&Settings::default());
+
+        assert!(draft.check(&saved, no_disk).unwrap().holds_game_folders);
+    }
+
     #[test]
     fn instant_replay_keeps_five_minutes_in_a_game_until_changed() {
         let replay = Settings::default().instant_replay;
@@ -1001,6 +1397,44 @@ mod tests {
         assert_eq!(settings.max_size_gb, 1.0);
         assert_eq!(settings.reserve_gb, 1.0);
         assert_eq!(settings.stop_delay_seconds, 600);
+    }
+
+    #[test]
+    fn the_sound_rows_are_saved_with_the_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.sound.rows[1].level = 140;
+        settings.sound.rows[2].muted = true;
+        settings.sound.add_app("spotify.exe");
+        settings.sound.remove_microphone_noise = true;
+
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_sound_rows_gets_the_standard_four() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, "{\"stopDelaySeconds\": 30}").unwrap();
+
+        let settings = Settings::load(&path);
+
+        assert_eq!(settings.stop_delay_seconds, 30);
+        assert_eq!(settings.sound, SoundSettings::default());
+    }
+
+    #[test]
+    fn a_draft_carries_the_sound_rows_through_a_save() {
+        let saved = Settings::default();
+        let mut draft = Draft::of(&saved);
+        draft.sound.rows[0].level = 999;
+
+        let checked = draft.check(&saved, |_| None).unwrap();
+
+        assert_eq!(checked.sound.rows[0].level, 200, "brought into range");
     }
 
     #[test]

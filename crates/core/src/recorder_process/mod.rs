@@ -268,6 +268,10 @@ impl RecorderProcess {
                 }
                 // An answer to a question asked before this exchange began.
                 Some(Notice::Event(Event::Progress { .. } | Event::Rebuilt)) => {}
+                // Said on the way to the start's own answer.
+                Some(Notice::Event(Event::EncoderFailed { encoder, reason })) => {
+                    log::warn!("the encoder {encoder} did not start: {reason}");
+                }
                 // Instant replay (#81) goes on beside the exchange.
                 Some(Notice::Event(
                     Event::ReplayStarted
