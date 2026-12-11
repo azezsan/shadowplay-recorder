@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::{
-    DecodeOptions, Decoded, Decoding, EditSound, Error, Facts, PacedDecoder, Piece, PictureFinish,
+    DecodeOptions, Decoded, Decoding, EditSound, Error, Facts, PacedDecoder, PictureFinish, Piece,
     Player, PlayerOptions, Sound, SoundFormat, SoundPlan,
 };
 
@@ -211,7 +211,9 @@ impl Clips {
     }
 
     fn accelerator(&self) -> Option<&'static str> {
-        self.open.as_ref().and_then(|(_, decoder)| decoder.accelerator())
+        self.open
+            .as_ref()
+            .and_then(|(_, decoder)| decoder.accelerator())
     }
 }
 

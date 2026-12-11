@@ -581,7 +581,10 @@ mod tests {
 
         let clips = edit.clips();
         let files: Vec<_> = clips.iter().map(|clip| clip.file.clone()).collect();
-        assert_eq!(files, [PathBuf::from("video.mp4"), PathBuf::from("other.mp4")]);
+        assert_eq!(
+            files,
+            [PathBuf::from("video.mp4"), PathBuf::from("other.mp4")]
+        );
         let spans = |clip: &Clip| (clip.runs[0].source, clip.runs.last().unwrap().until);
         assert_eq!(spans(&clips[0]), (0.0, 10.0));
         assert_eq!(spans(&clips[1]), (2.0, 6.0));
@@ -629,7 +632,10 @@ mod tests {
 
         assert_eq!(heard.stretches.len(), 3);
         assert!(heard.stretches.iter().all(|stretch| !stretch.follows));
-        assert!(matches!(heard.stretches[1].runs[0].way, Way::Backward { .. }));
+        assert!(matches!(
+            heard.stretches[1].runs[0].way,
+            Way::Backward { .. }
+        ));
     }
 
     #[test]

@@ -389,7 +389,11 @@ impl Feed {
         let formats = vec![format; tracks];
         let paced = match tracks {
             0 => None,
-            _ => Some(PacedSound::new(media.sound_reader(&formats)?, &formats, pieces)),
+            _ => Some(PacedSound::new(
+                media.sound_reader(&formats)?,
+                &formats,
+                pieces,
+            )),
         };
         Ok(Self {
             paced,
