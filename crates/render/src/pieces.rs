@@ -10,11 +10,6 @@ use recorder_core::edit::pace::{Run, Way};
 use recorder_core::edit::{self, Edit};
 use recorder_media::{Pace, Piece, VideoPieces};
 
-/// The pieces `edit` plays, in order.
-pub fn pieces(edit: &Edit) -> Vec<Piece> {
-    edit.runs().iter().map(piece).collect()
-}
-
 /// The pieces `edit` plays, as the videos they are of (#70): each
 /// video's parts that follow each other in the edit together, in order.
 pub fn video_pieces(edit: &Edit) -> Vec<VideoPieces> {
@@ -25,7 +20,7 @@ pub fn video_pieces(edit: &Edit) -> Vec<VideoPieces> {
 }
 
 /// One run as the piece the media crate plays.
-pub fn piece(run: &Run) -> Piece {
+pub(crate) fn piece(run: &Run) -> Piece {
     let (from, to) = (edit::time(run.source), edit::time(run.until));
     Piece {
         source: from.min(to)..from.max(to),

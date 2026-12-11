@@ -62,7 +62,7 @@ pub use export::{export_with, is_copyable, source_of};
 pub use export::sound_plan;
 pub use renderer::Renderer;
 // Speed, reverse and hold (#64).
-pub use pieces::{piece, pieces, video_pieces};
+pub use pieces::video_pieces;
 // A screenshot's edit (#72).
 pub use picture_canvas::PictureCanvas;
 

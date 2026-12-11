@@ -81,6 +81,14 @@ pub(super) fn picture_in(area: Bounds<Pixels>, shape: f32) -> Bounds<Pixels> {
     )
 }
 
+/// Where the window's point `at` is in a picture shown at `place`, in
+/// shares of the picture's width and height.
+pub(super) fn share_in(place: Bounds<Pixels>, at: Point<Pixels>) -> (f64, f64) {
+    let across = (at.x - place.origin.x).as_f32() / place.size.width.as_f32();
+    let down = (at.y - place.origin.y).as_f32() / place.size.height.as_f32();
+    (f64::from(across), f64::from(down))
+}
+
 impl Open {
     /// Closes the zoom sheet, and stops drawing an area if one was.
     pub(super) fn close_zoom_sheet(&mut self) {
@@ -161,12 +169,7 @@ impl Open {
     /// The area a drag between two places in the window asks for.
     fn area_between(&self, from: Point<Pixels>, to: Point<Pixels>) -> Option<Area> {
         let place = self.picture_place()?;
-        let share = |at: Point<Pixels>| {
-            let across = (at.x - place.origin.x).as_f32() / place.size.width.as_f32();
-            let down = (at.y - place.origin.y).as_f32() / place.size.height.as_f32();
-            (f64::from(across), f64::from(down))
-        };
-        Some(Area::drawn(share(from), share(to)))
+        Some(Area::drawn(share_in(place, from), share_in(place, to)))
     }
 }
 

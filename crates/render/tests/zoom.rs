@@ -9,9 +9,9 @@ mod common;
 use std::path::Path;
 use std::time::Duration;
 
-use common::{bars, colour_at, looks_like, looks_like_once_encoded, renderer};
-use recorder_core::edit::{Area, Edit, Part};
-use recorder_media::{DecodeOptions, Decoded, PartsDecoder, Picture};
+use common::{bars, colour_at, decoded, looks_like, looks_like_once_encoded, renderer};
+use recorder_core::edit::{Area, Edit};
+use recorder_media::Picture;
 use recorder_render::{EditCanvas, EditFrames, Exported, ShownEdit, Size, export};
 use tempfile::TempDir;
 
@@ -65,27 +65,6 @@ fn quarters() -> Picture {
         bgra,
         hdr: None,
     }
-}
-
-/// The picture the preview's player hands its renderer for the edit time
-/// `at`: decoded from the edit's parts, not yet drawn.
-fn decoded(edit: &Edit, at: Duration) -> Picture {
-    let options = DecodeOptions {
-        keep_hdr: true,
-        ..DecodeOptions::default()
-    };
-    let parts = edit.parts.iter().map(Part::range).collect();
-    let mut decoder = PartsDecoder::open(&edit.source, options, parts).unwrap();
-    let mut shown = None;
-    while let Some(decoded) = decoder.next().unwrap() {
-        if let Decoded::Picture(picture) = decoded {
-            if picture.starts > at {
-                break;
-            }
-            shown = Some(picture);
-        }
-    }
-    shown.expect("a picture at that time")
 }
 
 /// Whether two frames are near enough the same picture to pass for each

@@ -534,7 +534,7 @@ pub fn sound_plan(edit: &Edit) -> Result<SoundPlan, Error> {
         stretches.push(SoundStretch {
             file: stretch.file,
             // Each at its pace (#64).
-            pieces: stretch.runs.iter().map(crate::piece).collect(),
+            pieces: stretch.runs.iter().map(crate::pieces::piece).collect(),
             mix: weights.mix,
             own: weights.own,
             follows: stretch.follows,
