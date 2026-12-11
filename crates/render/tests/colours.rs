@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 use common::{bars, colour_at, first_picture, flat, looks_like, renderer};
@@ -180,7 +180,7 @@ fn a_part_with_colours_of_its_own_is_drawn_with_them_and_the_rest_as_the_video()
     assert!(close(colour(990), [255, 0, 0], 12), "{:?}", colour(990));
 }
 
-fn middles(file: &PathBuf) -> Vec<[u8; 3]> {
+fn middles(file: &Path) -> Vec<[u8; 3]> {
     let mut decoder = recorder_media::open(file)
         .unwrap()
         .decoder(DecodeOptions::default())
