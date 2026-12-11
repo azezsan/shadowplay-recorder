@@ -97,7 +97,6 @@ impl CopySize {
             Self::Mb500 => Some(500_000_000),
         }
     }
-
 }
 
 /// The bytes a copy is planned to have under a limit.
@@ -485,7 +484,8 @@ pub fn copy_file(
 /// Whether `copy` can stand in for a new copy of `video`: it exists, has
 /// something in it and was made after the video last changed.
 pub fn can_reuse(copy: &Path, video: &Path) -> bool {
-    let changed = |file: &Path| fs::metadata(file).and_then(|file| Ok((file.len(), file.modified()?)));
+    let changed =
+        |file: &Path| fs::metadata(file).and_then(|file| Ok((file.len(), file.modified()?)));
     match (changed(copy), changed(video)) {
         (Ok((bytes, copied)), Ok((_, made))) => bytes > 0 && copied >= made,
         _ => false,
@@ -741,10 +741,7 @@ mod tests {
         let mb20 = CopySize::Mb20.limit();
         let first = plan(&source, cut(0., 60.), mb20);
 
-        assert_eq!(
-            check(&source, &first, mb20, 20_000_000),
-            Checked::Fits
-        );
+        assert_eq!(check(&source, &first, mb20, 20_000_000), Checked::Fits);
         // 23 MB against a budget of 18.4 MB: the picture gets 0.8 of the
         // bits it had, less a tenth.
         let Checked::Again(second) = check(&source, &first, mb20, 23_000_000) else {
@@ -769,10 +766,7 @@ mod tests {
                 fits: seconds(47.314285714)
             }
         );
-        assert_eq!(
-            check(&source, &second, mb20, 19_999_999),
-            Checked::Fits
-        );
+        assert_eq!(check(&source, &second, mb20, 19_999_999), Checked::Fits);
     }
 
     #[test]
@@ -798,10 +792,7 @@ mod tests {
         let source = a_minute();
         let original = plan(&source, cut(0., 5.), None);
 
-        assert_eq!(
-            check(&source, &original, None, u64::MAX),
-            Checked::Fits
-        );
+        assert_eq!(check(&source, &original, None, u64::MAX), Checked::Fits);
     }
 
     #[test]

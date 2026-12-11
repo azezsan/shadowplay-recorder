@@ -214,7 +214,9 @@ enum Drag {
     Start,
     End,
     /// The whole cut, held this far after its start.
-    Middle { held: Duration },
+    Middle {
+        held: Duration,
+    },
 }
 
 /// The video in the panel.
@@ -581,9 +583,8 @@ impl ShareView {
         };
         let cut = open.cut;
         let a_second = f32::from(self.strip.size.width) / source.length.as_secs_f32().max(0.1);
-        let pixels = |from: Duration, to: Duration| {
-            (to.as_secs_f32() - from.as_secs_f32()) * a_second
-        };
+        let pixels =
+            |from: Duration, to: Duration| (to.as_secs_f32() - from.as_secs_f32()) * a_second;
         let (to_start, to_end) = (pixels(cut.start, at), pixels(at, cut.end));
         let drag = if to_start.abs() <= HANDLE_REACH && to_start <= to_end {
             Drag::Start
@@ -679,7 +680,13 @@ impl ShareView {
                         .test_support()
                 }))
         });
-        let dim = || div().absolute().top_0().bottom_0().bg(gpui_kit::black().opacity(0.65));
+        let dim = || {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .bg(gpui_kit::black().opacity(0.65))
+        };
         let handle = |id: &'static str| {
             div()
                 .id(id)
@@ -826,13 +833,18 @@ impl Render for ShareView {
 
         let player = open.playback.as_ref().map(Playback::player);
         let preview_state = player.map(|player| {
-            let state = if player.is_playing() { "Playing" } else { "Paused" };
+            let state = if player.is_playing() {
+                "Playing"
+            } else {
+                "Paused"
+            };
             let text = format!("{state} at {}", share::time_text(player.position()));
-            div()
-                .absolute()
-                .bottom_1()
-                .left_2()
-                .child(Label::new(text).id(PREVIEW_STATE).text_xs().text_color(muted))
+            div().absolute().bottom_1().left_2().child(
+                Label::new(text)
+                    .id(PREVIEW_STATE)
+                    .text_xs()
+                    .text_color(muted),
+            )
         });
         let picture = open
             .playback

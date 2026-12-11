@@ -226,7 +226,11 @@ fn sound_that_is_kept_is_in_the_copy_as_it_was() {
         copy.sound_tracks[0].channels,
         source.sound_tracks[0].channels
     );
-    assert!((seconds(copy.length) - 2.).abs() < 0.15, "{:?}", copy.length);
+    assert!(
+        (seconds(copy.length) - 2.).abs() < 0.15,
+        "{:?}",
+        copy.length
+    );
     assert!(index_comes_first(&to));
 }
 
@@ -433,7 +437,12 @@ fn a_file_that_is_no_video_is_refused_and_leaves_nothing() {
     let not_a_video = folder.file("notes.mp4");
     fs::write(&not_a_video, b"not a video").unwrap();
 
-    let cut = copy::cut_out(&not_a_video, part(0., 1.), &folder.file("cut.mp4"), &never());
+    let cut = copy::cut_out(
+        &not_a_video,
+        part(0., 1.),
+        &folder.file("cut.mp4"),
+        &never(),
+    );
 
     assert!(cut.is_err());
     assert_eq!(folder.names(), ["notes.mp4"]);

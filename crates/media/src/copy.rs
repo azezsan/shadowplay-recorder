@@ -228,10 +228,7 @@ fn read(error: ffmpeg::Error) -> Error {
 }
 
 /// A new stream in `output` that carries `stream`'s packets as they are.
-fn carry(
-    output: &mut format::context::Output,
-    stream: &ffmpeg::Stream,
-) -> Result<usize, Error> {
+fn carry(output: &mut format::context::Output, stream: &ffmpeg::Stream) -> Result<usize, Error> {
     let mut carried = output
         .add_stream(encoder::find(codec::Id::None))
         .map_err(written)?;
@@ -391,7 +388,10 @@ fn write_encoded(
     decoder.seek(part.start)?;
 
     let mut output = mp4(file)?;
-    let global_header = output.format().flags().contains(format::Flags::GLOBAL_HEADER);
+    let global_header = output
+        .format()
+        .flags()
+        .contains(format::Flags::GLOBAL_HEADER);
     let colours = Colours::of(video)?;
     let mut picture = PictureEncoder::open(&mut output, recipe, &colours, global_header)?;
     let mut sound = match recipe.sound {
@@ -420,7 +420,10 @@ fn write_encoded(
         SoundCopy::Silent => {}
     }
 
-    let length = part.end.saturating_sub(part.start).max(Duration::from_millis(1));
+    let length = part
+        .end
+        .saturating_sub(part.start)
+        .max(Duration::from_millis(1));
     let mut picture_done = false;
     let mut sound_done = !matches!(sound, SoundCopy::Encoded(_));
     while !(picture_done && sound_done) {
@@ -612,8 +615,7 @@ impl PictureEncoder {
         output: &mut format::context::Output,
     ) -> Result<(), Error> {
         let failed = |e| Error::new("could not encode the copy", e);
-        let frames_a_second =
-            f64::from(self.rate.numerator()) / f64::from(self.rate.denominator());
+        let frames_a_second = f64::from(self.rate.numerator()) / f64::from(self.rate.denominator());
         // A little past the picture's own time, so that one due exactly
         // on a frame is not rounded into the frame before.
         let number = (at.as_secs_f64() * frames_a_second + 0.01).floor() as i64;
@@ -851,11 +853,7 @@ impl SoundEncoder {
     }
 
     /// Encodes one frame of interleaved samples.
-    fn send(
-        &mut self,
-        samples: &[f32],
-        output: &mut format::context::Output,
-    ) -> Result<(), Error> {
+    fn send(&mut self, samples: &[f32], output: &mut format::context::Output) -> Result<(), Error> {
         let channels = usize::from(SOUND.channels);
         let count = samples.len() / channels;
         let mut frame = frame::Audio::new(

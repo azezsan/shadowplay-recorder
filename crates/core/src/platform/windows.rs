@@ -1181,9 +1181,7 @@ pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
 unsafe fn put_on_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
     use windows::Win32::Foundation::{GlobalFree, HANDLE};
     use windows::Win32::System::DataExchange::SetClipboardData;
-    use windows::Win32::System::Memory::{
-        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
-    };
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 
     // SAFETY: the block is `bytes.len()` long and locked while written.
     // The clipboard owns it once it has taken it; until then it is ours

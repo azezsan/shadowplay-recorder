@@ -33,7 +33,9 @@ impl Global for Clipboard {}
 impl Default for Clipboard {
     fn default() -> Self {
         if cfg!(test) {
-            return Self(Rc::new(|_| Err(io::Error::other("a test has no clipboard"))));
+            return Self(Rc::new(|_| {
+                Err(io::Error::other("a test has no clipboard"))
+            }));
         }
         Self(Rc::new(recorder_core::platform::copy_file_to_clipboard))
     }
@@ -71,7 +73,9 @@ pub enum Made {
     Copy(PathBuf),
     /// The part is too long for the size, even after the stricter
     /// rewrite. The last `fits` of it would do.
-    TooLong { fits: Duration },
+    TooLong {
+        fits: Duration,
+    },
     Cancelled,
 }
 
@@ -178,11 +182,8 @@ impl Job {
             progress: Arc::default(),
             result: Arc::default(),
         };
-        let (cancel, progress, result) = (
-            job.cancel.clone(),
-            job.progress.clone(),
-            job.result.clone(),
-        );
+        let (cancel, progress, result) =
+            (job.cancel.clone(), job.progress.clone(), job.result.clone());
         let work = move || {
             let made = make(&order, &progress, &cancel);
             *result.lock().unwrap_or_else(PoisonError::into_inner) = Some(made);
@@ -289,7 +290,10 @@ mod tests {
 
         let bytes = fs::metadata(&order.to).unwrap().len();
         assert!(bytes <= 200_000, "{bytes}");
-        assert!(bytes > 50_000, "the stricter copy still uses its room: {bytes}");
+        assert!(
+            bytes > 50_000,
+            "the stricter copy still uses its room: {bytes}"
+        );
     }
 
     #[test]

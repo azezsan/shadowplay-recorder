@@ -129,9 +129,7 @@ impl Fixture {
 /// that a test's small video can be too big for a size.
 fn sizes_are(bytes: u64, cx: &mut TestAppContext) {
     cx.update(|cx| {
-        cx.set_global(Limits(Rc::new(move |size| {
-            size.limit().map(|_| bytes)
-        })));
+        cx.set_global(Limits(Rc::new(move |size| size.limit().map(|_| bytes))));
     });
 }
 
@@ -248,7 +246,9 @@ fn share_on_a_card_and_in_its_menu_opens_the_panel(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     f.put_video("Deadlock/a.mp4", 2);
     f.start(false, cx);
-    until("listed the video", cx, |cx| is_shown(library::card_id(0), cx));
+    until("listed the video", cx, |cx| {
+        is_shown(library::card_id(0), cx)
+    });
 
     in_window(cx, |window, cx| window.hover(library::card_id(0), cx));
     click(library::share_id(0), cx);
@@ -257,9 +257,7 @@ fn share_on_a_card_and_in_its_menu_opens_the_panel(cx: &mut TestAppContext) {
     assert!(!is_shown(player::PLAYER, cx), "the card was not opened");
 
     click(CLOSE, cx);
-    in_window(cx, |window, cx| {
-        window.right_click(library::card_id(0), cx)
-    });
+    in_window(cx, |window, cx| window.right_click(library::card_id(0), cx));
     in_window(cx, |window, cx| {
         let entry = window.find_by_label(library::MENU_SHARE).bounds().center();
         window.pointer_down(entry, MouseButton::Left, cx);
@@ -589,7 +587,11 @@ fn copy_pressed_again_while_converting_cancels(cx: &mut TestAppContext) {
     f.share(&video, cx);
 
     click(COPY, cx);
-    assert!(label(COPY, cx).starts_with("Cancel ("), "{}", label(COPY, cx));
+    assert!(
+        label(COPY, cx).starts_with("Cancel ("),
+        "{}",
+        label(COPY, cx)
+    );
 
     click(COPY, cx);
     until("cancelled", cx, |cx| label(COPY, cx) == "Copy");
