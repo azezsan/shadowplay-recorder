@@ -6,9 +6,17 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SDR_WHITE_LEVEL,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+    QueryDisplayConfig,
+};
 use windows::Win32::Foundation::{
-    CloseHandle, E_ABORT, ERROR_CANCELLED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HWND,
-    LPARAM,
+    CloseHandle, E_ABORT, ERROR_CANCELLED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION,
+    ERROR_SUCCESS, HWND, LPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
@@ -1237,4 +1245,227 @@ pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
 
 pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
     change_pin(file, 0, FILE_ATTRIBUTE_UNPINNED)
+}
+
+// Sharing (#49).
+
+/// The clipboard format of a list of files, and of what pasting them is
+/// to do with them.
+const CF_HDROP: u32 = 15;
+const DROPEFFECT_COPY: u32 = 1;
+/// Another program may hold the clipboard for a moment.
+const CLIPBOARD_TRIES: u32 = 10;
+const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard,
+        RegisterClipboardFormatW,
+    };
+
+    // A DROPFILES header (20 bytes: where the names start, a point, and
+    // two flags of which the second says the names are wide), then each
+    // name ending in a NUL, then one more NUL.
+    let mut names = wide(file);
+    names.push(0);
+    let mut list = Vec::with_capacity(20 + names.len() * 2);
+    list.extend_from_slice(&20u32.to_le_bytes());
+    list.extend_from_slice(&[0; 12]);
+    list.extend_from_slice(&1u32.to_le_bytes());
+    list.extend(names.iter().flat_map(|unit| unit.to_le_bytes()));
+
+    let mut opened = Err(windows::core::Error::empty());
+    for _ in 0..CLIPBOARD_TRIES {
+        // SAFETY: no window owns the clipboard; it is closed below.
+        opened = unsafe { OpenClipboard(None) };
+        if opened.is_ok() {
+            break;
+        }
+        std::thread::sleep(CLIPBOARD_WAIT);
+    }
+    opened.map_err(io::Error::other)?;
+    // SAFETY: the clipboard is open on this thread until `CloseClipboard`.
+    let put = unsafe {
+        EmptyClipboard()
+            .and_then(|()| put_on_clipboard(CF_HDROP, &list))
+            .inspect(|()| {
+                // Explorer says what a paste does with the files. Without
+                // it a paste still copies, so a failure here is no loss.
+                let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+                let _ = put_on_clipboard(effect, &DROPEFFECT_COPY.to_le_bytes());
+            })
+    };
+    // SAFETY: opened above by this thread.
+    let _ = unsafe { CloseClipboard() };
+    put.map_err(io::Error::other)?;
+    // SAFETY: a plain query.
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) }.map_err(io::Error::other)
+}
+
+/// Hands `bytes` to the open clipboard as `format`.
+///
+/// # Safety
+/// The clipboard must be open on this thread.
+unsafe fn put_on_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+
+    // SAFETY: the block is `bytes.len()` long and locked while written.
+    // The clipboard owns it once it has taken it; until then it is ours
+    // to free.
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let memory = GlobalLock(block);
+        if memory.is_null() {
+            let _ = GlobalFree(Some(block));
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(block);
+        if let Err(e) = SetClipboardData(format, Some(HANDLE(block.0))) {
+            let _ = GlobalFree(Some(block));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
+// HDR recordings (#88).
+
+/// The newer answer about a screen's colours (Windows 11 24H2), which the
+/// `windows` crate does not have yet: `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`
+/// of `wingdi.h`.
+#[repr(C)]
+struct AdvancedColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    color_encoding: u32,
+    bits_per_color_channel: u32,
+    /// 0 normal, 1 wide colours, 2 HDR.
+    active_color_mode: u32,
+}
+const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE =
+    DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
+
+pub fn main_screen_hdr() -> Option<super::HdrScreen> {
+    let (adapter, target) = main_screen_target()?;
+    let header = |kind, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        r#type: kind,
+        size: size as u32,
+        adapterId: adapter,
+        id: target,
+    };
+
+    let mut newer = AdvancedColorInfo2 {
+        header: header(GET_ADVANCED_COLOR_INFO_2, size_of::<AdvancedColorInfo2>()),
+        flags: 0,
+        color_encoding: 0,
+        bits_per_color_channel: 0,
+        active_color_mode: 0,
+    };
+    // SAFETY: the packet starts with its header, which names its own size,
+    // as the API requires. An older Windows refuses the type and writes
+    // nothing.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut newer.header) } == 0;
+    let active_mode = answered.then_some(newer.active_color_mode);
+
+    let mut older = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: header(
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(),
+        ),
+        ..Default::default()
+    };
+    // SAFETY: as above.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut older.header) } == 0;
+    // SAFETY: every bit pattern is a valid `u32`.
+    let flags = if answered {
+        unsafe { older.Anonymous.value }
+    } else {
+        0
+    };
+    if !super::colours_mean_hdr(active_mode, flags) {
+        return None;
+    }
+
+    let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+        header: header(
+            DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(),
+        ),
+        SDRWhiteLevel: 0,
+    };
+    // SAFETY: as above.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0;
+    Some(super::HdrScreen {
+        sdr_white_nits: super::sdr_white_nits(if answered { white.SDRWhiteLevel } else { 0 }),
+    })
+}
+
+/// The adapter and target of the main screen: the active display whose
+/// desktop starts at (0, 0).
+fn main_screen_target() -> Option<(windows::Win32::Foundation::LUID, u32)> {
+    let (mut paths, mut modes) = (0u32, 0u32);
+    // SAFETY: both counts are valid for writing.
+    let sized =
+        unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
+    if sized != ERROR_SUCCESS {
+        return None;
+    }
+    let mut path_list = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+    let mut mode_list = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+    // SAFETY: each list has as many elements as its count says, and the
+    // API writes back how many it filled.
+    let read = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut paths,
+            path_list.as_mut_ptr(),
+            &mut modes,
+            mode_list.as_mut_ptr(),
+            None,
+        )
+    };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    path_list.truncate(paths as usize);
+    mode_list.truncate(modes as usize);
+    let at_origin = |path: &&DISPLAYCONFIG_PATH_INFO| {
+        // SAFETY: without the virtual-mode flag this member of the union
+        // is the one Windows fills: the index of the source's mode.
+        let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
+        mode_list.get(index).is_some_and(|mode| {
+            mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && {
+                // SAFETY: the mode says it is a source's, so that member
+                // of the union is the one filled.
+                let position = unsafe { mode.Anonymous.sourceMode.position };
+                position.x == 0 && position.y == 0
+            }
+        })
+    };
+    let main = path_list.iter().find(at_origin).or(path_list.first())?;
+    Some((main.targetInfo.adapterId, main.targetInfo.id))
+}
+
+/// What XInput says of the controller in place `slot`, of four: the bits of
+/// its buttons and how far the left and the right trigger are pulled.
+/// `None` when no controller is there. XInput answers whichever program is
+/// in front. Asking an empty place is slow, so the caller asks one rarely.
+pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
+    use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+
+    let slot = u32::try_from(slot).ok()?;
+    let mut state = XINPUT_STATE::default();
+    // SAFETY: `state` is a valid place to write one state, and nothing is
+    // kept of it after the call. A place XInput does not have is an error
+    // code, as an empty one is.
+    let result = unsafe { XInputGetState(slot, &mut state) };
+    // Zero is ERROR_SUCCESS; an empty place is ERROR_DEVICE_NOT_CONNECTED.
+    (result == 0).then_some((
+        state.Gamepad.wButtons.0,
+        state.Gamepad.bLeftTrigger,
+        state.Gamepad.bRightTrigger,
+    ))
 }

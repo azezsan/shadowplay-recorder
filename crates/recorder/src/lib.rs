@@ -42,7 +42,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use recorder_core::recorder_process::protocol::{
-    self, Command, EngineKind, Event, FollowedGame, VideoSettings,
+    self, Command, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
 
@@ -125,6 +125,13 @@ pub trait Engine {
     fn hears_the_app(&self) -> bool {
         false
     }
+
+    // Recording lighter (#85).
+    /// The engine's frame counters: pictures drawn late and pictures the
+    /// encoder did not take. `None` for an engine that keeps none.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        None
+    }
 }
 
 /// Where commands come from, a line each.
@@ -174,6 +181,8 @@ pub struct Started {
     /// The engine's name for the video encoder in use.
     pub encoder: String,
     pub hardware: bool,
+    /// The recording is HDR10 (#88).
+    pub hdr: bool,
 }
 
 /// Runs the recorder process's side of the conversation: starts the engine,
@@ -238,6 +247,7 @@ pub fn serve<E: Engine>(
                             file,
                             encoder: started.encoder,
                             hardware: started.hardware,
+                            hdr: started.hdr,
                         }
                     }
                     Err(reason) => Event::StartFailed { reason },
@@ -253,12 +263,21 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Follow { game } => engine.follow(game),
-            Command::Progress => say(Event::Progress {
-                frames: match recording {
-                    Some(_) => engine.frames(),
-                    None => Some(0),
-                },
-            }),
+            Command::Progress => {
+                say(Event::Progress {
+                    frames: match recording {
+                        Some(_) => engine.frames(),
+                        None => Some(0),
+                    },
+                });
+                // Recording lighter (#85): the counters say nothing of a
+                // game while nothing is recorded.
+                if recording.is_some()
+                    && let Some(counts) = engine.frame_counts()
+                {
+                    say(Event::FrameCounts { counts });
+                }
+            }
             Command::Shutdown => break,
             // Recovery (#84).
             Command::Rebuild => {
@@ -361,6 +380,8 @@ mod tests {
         picture: Option<Picture>,
         /// The app's own sounds are being recorded.
         hears_the_app: bool,
+        /// Its frame counters, if it keeps any.
+        counts: Option<FrameCounts>,
     }
 
     impl Engine for FakeEngine {
@@ -383,6 +404,7 @@ mod tests {
             Ok(Started {
                 encoder: "obs_nvenc_h264_tex".into(),
                 hardware: true,
+                hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
             })
         }
 
@@ -412,6 +434,10 @@ mod tests {
 
         fn tick(&mut self) -> Vec<Event> {
             self.tells.pop_front().into_iter().collect()
+        }
+
+        fn frame_counts(&mut self) -> Option<FrameCounts> {
+            self.counts
         }
 
         fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
@@ -499,6 +525,7 @@ mod tests {
                     file: "a.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
                 Event::Stopped {
                     file: "a.mp4".into()
@@ -557,6 +584,7 @@ mod tests {
                     file: "b.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
             ]
         );
@@ -693,7 +721,10 @@ mod tests {
             engine,
             &[Command::Start {
                 file: "a.mp4".into(),
-                video: VideoSettings { attempts: ways },
+                video: VideoSettings {
+                    attempts: ways,
+                    lighter: false,
+                },
             }],
         );
 
@@ -1006,5 +1037,85 @@ mod tests {
         let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
 
         assert_eq!(events[1..], [Event::Screenshot { file, silent: true }]);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn frame_counts_follow_progress_only_while_recording() {
+        let counts = FrameCounts {
+            rendered: 600,
+            lagged: 90,
+            encoded: 600,
+            skipped: 4,
+        };
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            counts: Some(counts),
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[ask.clone(), start("a.mp4"), ask.clone(), Command::Stop, ask],
+        );
+
+        let after_ready: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Progress { .. } | Event::FrameCounts { .. }))
+            .collect();
+        assert_eq!(
+            after_ready,
+            [
+                &Event::Progress { frames: Some(0) },
+                &Event::Progress { frames: Some(61) },
+                &Event::FrameCounts { counts },
+                &Event::Progress { frames: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_keeps_no_counters_sends_none() {
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4"), Command::Progress]);
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::FrameCounts { .. }))
+        );
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn a_start_s_answer_says_whether_the_recording_is_hdr() {
+        let hdr = Command::Start {
+            file: "a.mp4".into(),
+            video: VideoSettings {
+                attempts: vec![protocol::Attempt {
+                    encoder: "obs_nvenc_hevc_tex".into(),
+                    height: 1440,
+                    frames_per_second: 60,
+                    quality: 30,
+                    top_kbps: 28_750,
+                    b_frames: 2,
+                    hdr: true,
+                }],
+                ..VideoSettings::default()
+            },
+        };
+
+        let events = served(FakeEngine::default(), &[hdr]);
+
+        assert!(
+            matches!(events[1], Event::Started { hdr: true, .. }),
+            "{events:?}"
+        );
     }
 }

@@ -51,6 +51,9 @@ const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
 const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
+// The settings are far larger than the other requests, and a request is
+// rare and read once, so they are not boxed.
+#[allow(clippy::large_enum_variant)]
 pub enum EngineRequest {
     /// Take these settings into use before the next step.
     ApplySettings(Settings),

@@ -118,6 +118,13 @@ pub struct Settings {
     /// new app's; today's window does not show it.
     #[specta(skip)]
     pub free_up_space: bool,
+
+    // Controller buttons (#87).
+    /// The controller combination of every action. Changed on the Hotkeys
+    /// page, one at a time, and not part of the settings page's draft. The
+    /// new app's.
+    #[specta(skip)]
+    pub controller_buttons: crate::controller::Combinations,
 }
 
 impl Default for Settings {
@@ -143,6 +150,8 @@ impl Default for Settings {
             quality: Quality::default(),
 
             free_up_space: true,
+
+            controller_buttons: crate::controller::Combinations::none(),
         }
     }
 }
@@ -453,6 +462,9 @@ pub struct QualityDraft {
     pub frames_per_second: u32,
     pub custom_quality: String,
     pub custom_top_mbps: String,
+
+    // HDR recordings (#88).
+    pub hdr: bool,
 }
 
 impl QualityDraft {
@@ -464,6 +476,7 @@ impl QualityDraft {
             frames_per_second: quality.frames_per_second,
             custom_quality: quality.custom_quality.to_string(),
             custom_top_mbps: quality.custom_top_mbps.to_string(),
+            hdr: quality.hdr,
         }
     }
 
@@ -497,6 +510,7 @@ impl QualityDraft {
             frames_per_second: self.frames_per_second,
             custom_quality,
             custom_top_mbps,
+            hdr: self.hdr,
         }
     }
 }
@@ -593,6 +607,9 @@ impl Draft {
             quality,
 
             free_up_space: self.free_up_space,
+
+            // Not the draft's: see the field.
+            controller_buttons: saved.controller_buttons.clone(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -662,6 +679,7 @@ mod tests {
                 frames_per_second: 120,
                 custom_quality: 18,
                 custom_top_mbps: 75,
+                hdr: true,
             },
             ..Settings::default()
         };
@@ -1422,5 +1440,33 @@ mod tests {
         };
 
         assert!(!draft.check(&saved, no_disk).unwrap().free_up_space);
+    }
+
+    // Controller buttons (#87).
+    #[test]
+    fn controller_combinations_are_kept_in_the_settings_file_and_out_of_the_draft() {
+        use crate::hotkeys::Action;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings
+            .controller_buttons
+            .set(Action::Record, "LB+RB+A".parse().ok())
+            .unwrap();
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+        // The settings page's draft leaves them as they are saved.
+        let checked = Draft::of(&Settings::default())
+            .check(&settings, |_| None)
+            .unwrap();
+        assert_eq!(checked.controller_buttons, settings.controller_buttons);
+        // A file from before there were any has none.
+        fs::write(&path, r#"{"stopDelaySeconds": 5}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path).controller_buttons,
+            crate::controller::Combinations::none()
+        );
     }
 }

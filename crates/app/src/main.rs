@@ -39,10 +39,14 @@ mod library;
 mod pages;
 mod player;
 mod settings;
+mod share;
 mod site_window;
 mod tray;
 mod update;
 mod window;
+
+// The renderer (#60).
+mod renderer;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -75,6 +79,8 @@ use crate::tray::TrayAction;
 const DATA_FOLDER: &str = "recorder-app";
 /// How loud videos play, kept in the data folder between runs.
 const LOUDNESS_FILE: &str = "player.json";
+/// The size last chosen for a copy to share.
+const SHARE_FILE: &str = "share.json";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
 /// The file in the data folder that remembers which other recorders the
@@ -171,7 +177,13 @@ fn main() -> ExitCode {
                 library.clone(),
                 events.clone(),
             );
-            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
+            hotkeys::start(
+                settings.hotkeys.clone(),
+                settings.controller_buttons.clone(),
+                engine.clone(),
+                events.clone(),
+                cx,
+            );
             pages::test_recording::install(engine.clone(), cx);
             pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
@@ -187,6 +199,7 @@ fn main() -> ExitCode {
                 let event = match action {
                     TrayAction::OpenWindow => AppEvent::ShowWindow,
                     TrayAction::OpenRecordingsFolder => AppEvent::OpenRecordingsFolder,
+                    TrayAction::ShareLast => AppEvent::ShareLast,
                     // The engine stops or saves a recording in progress,
                     // then sends `AppEvent::Quit` itself. If its thread is
                     // gone nothing can be recording.
@@ -205,6 +218,7 @@ fn main() -> ExitCode {
             .ok();
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
+                share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
             }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,

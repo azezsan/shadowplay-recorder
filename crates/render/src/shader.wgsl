@@ -1,0 +1,120 @@
+// One picture drawn into the frame.
+//
+// The vertex stage covers the viewport with one triangle; the viewport is
+// the place the picture takes in the frame, so the picture's corners are
+// the viewport's. Each fragment entry point reads one kind of picture and
+// writes colour at normal brightness, as a screen shows it (sRGB).
+
+@group(0) @binding(0) var picture: texture_2d<f32>;
+@group(0) @binding(1) var smooth_sampler: sampler;
+
+struct Corner {
+    @builtin(position) position: vec4<f32>,
+    @location(0) at: vec2<f32>,
+}
+
+@vertex
+fn corner(@builtin(vertex_index) index: u32) -> Corner {
+    // (0,0), (2,0), (0,2): a triangle whose lower left half is the viewport.
+    let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    var out: Corner;
+    out.position = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+    out.at = at;
+    return out;
+}
+
+// A picture already at normal brightness goes through as it is.
+@fragment
+fn normal(in: Corner) -> @location(0) vec4<f32> {
+    let colour = textureSampleLevel(picture, smooth_sampler, in.at, 0.0);
+    return vec4<f32>(colour.rgb, 1.0);
+}
+
+// ---- HDR down to normal brightness ----
+//
+// 1. The signal becomes light, in nits (candelas per square metre).
+// 2. BT.2020's colours become BT.709's, the ones a normal screen has.
+// 3. Brightness is brought down: `PAPER_WHITE` nits become the screen's
+//    white, everything up to `KNEE` of that is left exactly as bright as it
+//    was, and what is brighter, up to `PEAK` nits, is squeezed into the room
+//    that is left. The three colours are scaled together, by the brightest
+//    of them, so a bright colour keeps its hue instead of drifting to white.
+// 4. Light becomes the screen's signal again (sRGB).
+
+// The brightness HDR video gives a white page (BT.2408's reference white).
+const PAPER_WHITE: f32 = 203.0;
+// The brightest light kept apart from pure white. Brighter clips.
+const PEAK: f32 = 1000.0;
+// The share of the screen's range that is left untouched.
+const KNEE: f32 = 0.75;
+
+fn pq_to_nits(signal: vec3<f32>) -> vec3<f32> {
+    let m1 = 0.1593017578125;
+    let m2 = 78.84375;
+    let c1 = 0.8359375;
+    let c2 = 18.8515625;
+    let c3 = 18.6875;
+    let p = pow(max(signal, vec3<f32>(0.0)), vec3<f32>(1.0 / m2));
+    let light = pow(max(p - c1, vec3<f32>(0.0)) / (c2 - c3 * p), vec3<f32>(1.0 / m1));
+    return light * 10000.0;
+}
+
+fn hlg_to_nits(signal: vec3<f32>) -> vec3<f32> {
+    let a = 0.17883277;
+    let b = 0.28466892;
+    let c = 0.55991073;
+    let e = clamp(signal, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = e * e / 3.0;
+    let high = (exp((e - c) / a) + b) / 12.0;
+    let scene = select(high, low, e <= vec3<f32>(0.5));
+    // HLG's light is relative to the scene; on a 1000-nit screen it is
+    // shown with this lift of the mid-tones (BT.2100's gamma of 1.2).
+    let brightness = dot(scene, vec3<f32>(0.2627, 0.6780, 0.0593));
+    return scene * pow(max(brightness, 1e-6), 0.2) * 1000.0;
+}
+
+fn squeeze(level: f32) -> f32 {
+    if level <= KNEE {
+        return level;
+    }
+    let peak = PEAK / PAPER_WHITE;
+    // From the knee to the peak, a curve that leaves the knee at the same
+    // slope as the straight line below it and reaches white at the peak.
+    let t = (level - KNEE) / (peak - KNEE);
+    let slope = (peak - KNEE) / (1.0 - KNEE);
+    return KNEE + (1.0 - KNEE) * slope * t / (1.0 + (slope - 1.0) * t);
+}
+
+fn to_screen_signal(light: vec3<f32>) -> vec3<f32> {
+    let low = light * 12.92;
+    let high = 1.055 * pow(light, vec3<f32>(1.0 / 2.4)) - 0.055;
+    return select(high, low, light <= vec3<f32>(0.0031308));
+}
+
+fn nits_to_screen(nits: vec3<f32>) -> vec4<f32> {
+    let bt709 = mat3x3<f32>(
+        vec3<f32>(1.6605, -0.1246, -0.0182),
+        vec3<f32>(-0.5876, 1.1329, -0.1006),
+        vec3<f32>(-0.0728, -0.0083, 1.1187),
+    ) * nits;
+    let level = max(bt709, vec3<f32>(0.0)) / PAPER_WHITE;
+    let brightest = max(level.r, max(level.g, level.b));
+    var light = level;
+    if brightest > KNEE {
+        light = level * (squeeze(brightest) / brightest);
+    }
+    let shown = clamp(light, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(to_screen_signal(shown), 1.0);
+}
+
+@fragment
+fn pq(in: Corner) -> @location(0) vec4<f32> {
+    let signal = textureSampleLevel(picture, smooth_sampler, in.at, 0.0).rgb;
+    return nits_to_screen(pq_to_nits(signal));
+}
+
+@fragment
+fn hlg(in: Corner) -> @location(0) vec4<f32> {
+    let signal = textureSampleLevel(picture, smooth_sampler, in.at, 0.0).rgb;
+    return nits_to_screen(hlg_to_nits(signal));
+}

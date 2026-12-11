@@ -10,10 +10,14 @@
 //!   sound being heard.
 //! - [`SoundOut`] is the system's sound output, fed by a player.
 //! - `testing` (feature `test-support`) makes small videos for tests.
+//! - [`copy`] makes the copies of a video that are shared: a part cut out
+//!   as it is, or re-encoded to fit a size.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
 
+// Sharing (#49).
+pub mod copy;
 mod decoder;
 mod facts;
 mod player;
@@ -34,6 +38,10 @@ pub use decoder::{
 pub use facts::{Codec, Facts, FrameRate, PictureFacts, SoundTrack};
 pub use player::{Direction, Player, PlayerOptions, Readout, SoundFeed};
 pub use sound_out::SoundOut;
+
+// The renderer's side of decoding (#60).
+pub use decoder::HdrSignal;
+pub use player::PictureFinish;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]

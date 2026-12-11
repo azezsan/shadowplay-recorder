@@ -46,6 +46,31 @@ pub fn sample(plane: &[u8], stride: usize, width: usize, height: usize) -> Optio
     Some(grid)
 }
 
+// HDR recordings (#88).
+
+/// [`sample`] for a ten-bit frame, as HDR ones are: each pixel is two
+/// bytes, low byte first, with its ten bits at the top of the pair. The
+/// values are the top eight of the ten, so video black is 16 here too and
+/// [`is_black`] reads both kinds alike. `stride` is in bytes.
+pub fn sample_ten_bit(plane: &[u8], stride: usize, width: usize, height: usize) -> Option<Vec<u8>> {
+    if width < COLUMNS || height < ROWS || stride < width * 2 {
+        return None;
+    }
+    if plane.len() < stride * (height - 1) + width * 2 {
+        return None;
+    }
+    let mut grid = Vec::with_capacity(COLUMNS * ROWS);
+    for row in 0..ROWS {
+        let y = (row * 2 + 1) * height / (ROWS * 2);
+        for column in 0..COLUMNS {
+            let x = (column * 2 + 1) * width / (COLUMNS * 2);
+            // The high byte of the pair.
+            grid.push(plane[y * stride + x * 2 + 1]);
+        }
+    }
+    Some(grid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +125,47 @@ mod tests {
         assert_eq!(sample(&[0; 100], 1920, 1920, 1080), None);
         assert_eq!(sample(&[0; 100], 10, 10, 10), None);
         assert_eq!(sample(&vec![0; 64 * 36], 32, 64, 36), None);
+    }
+
+    // HDR recordings (#88).
+
+    /// A ten-bit brightness plane: two bytes a pixel, the ten bits at the
+    /// top of the pair, low byte first.
+    fn ten_bit_plane(stride: usize, height: usize, value: u16) -> Vec<u8> {
+        let pair = (value << 6).to_le_bytes();
+        (0..stride * height).map(|at| pair[at % 2]).collect()
+    }
+
+    fn set_ten_bit(plane: &mut [u8], stride: usize, x: usize, y: usize, value: u16) {
+        let at = y * stride + x * 2;
+        plane[at..at + 2].copy_from_slice(&(value << 6).to_le_bytes());
+    }
+
+    #[test]
+    fn a_ten_bit_frame_is_sampled_on_the_same_scale_as_an_eight_bit_one() {
+        // 1920×1080, two bytes a pixel, with padding. Video black is 64 of
+        // 1023, which is 16 of 255.
+        let (stride, width, height) = (3968, 1920, 1080);
+        let mut plane = ten_bit_plane(stride, height, 64);
+        set_ten_bit(&mut plane, stride, 15, 15, 800);
+        set_ten_bit(&mut plane, stride, 1920 - 15, 1080 - 15, 1023);
+
+        let grid = sample_ten_bit(&plane, stride, width, height).unwrap();
+
+        assert_eq!(grid.len(), COLUMNS * ROWS);
+        assert_eq!(grid[0], 200);
+        assert_eq!(grid[COLUMNS * ROWS - 1], 255);
+        assert_eq!(grid.iter().filter(|&&pixel| pixel != 16).count(), 2);
+        assert!(is_black(&grid));
+    }
+
+    #[test]
+    fn a_ten_bit_plane_shorter_than_it_says_is_not_read() {
+        assert_eq!(sample_ten_bit(&[0; 100], 3840, 1920, 1080), None);
+        // A stride that only fits one byte a pixel.
+        assert_eq!(
+            sample_ten_bit(&vec![0; 1920 * 1080], 1920, 1920, 1080),
+            None
+        );
     }
 }

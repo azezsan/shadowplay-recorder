@@ -1,0 +1,23 @@
+[package]
+name = "recorder-render"
+description = "The renderer: draws a frame of an edit on the graphics card"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+log = "0.4"
+recorder-core = { path = "../core" }
+recorder-media = { path = "../media" }
+# The graphics card, through Direct3D 12 on Windows and Metal on macOS.
+# What is relied on is in docs/apis/wgpu.md.
+wgpu = { version = "31", default-features = false, features = ["dx12", "metal", "wgsl"] }
+
+[dev-dependencies]
+# Reads and writes the stored pictures the tests compare with.
+image = { version = "0.25", default-features = false, features = ["png"] }
+recorder-media = { path = "../media", features = ["test-support"] }
