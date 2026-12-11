@@ -32,6 +32,8 @@ use crate::{Error, FrameRate, SoundFormat, SoundTrack};
 /// A key frame at least this often, in seconds, so the export seeks well
 /// and can itself be trimmed without re-encoding.
 const KEY_FRAME_EVERY: f64 = 2.0;
+/// The fewest bits a second a picture is encoded at, whatever is asked.
+const FEWEST_PICTURE_BITS: u64 = 10_000;
 /// AAC's bitrate for each channel of a sound track.
 const SOUND_BITS_PER_CHANNEL: usize = 96_000;
 /// The sample rates AAC takes. A track at another rate is brought to the
@@ -379,7 +381,8 @@ impl PictureOut {
                 encoder.set_flags(codec::Flags::GLOBAL_HEADER);
             }
             if let Some(bits) = settings.picture_bits {
-                let bits = bits.clamp(1, i32::MAX as u64 / 2) as usize;
+                // No encoder opens for next to nothing.
+                let bits = bits.clamp(FEWEST_PICTURE_BITS, i32::MAX as u64 / 2) as usize;
                 encoder.set_bit_rate(bits);
                 if takes_a_maximum {
                     encoder.set_max_bit_rate(bits);

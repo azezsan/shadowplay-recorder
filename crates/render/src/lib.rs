@@ -30,6 +30,8 @@ use std::fmt;
 pub use canvas::Canvas;
 pub use edit_frames::EditFrames;
 pub use export::{Exported, export};
+// Export options (#63).
+pub use export::{export_with, source_of};
 pub use renderer::Renderer;
 
 /// Why a frame could not be drawn.
