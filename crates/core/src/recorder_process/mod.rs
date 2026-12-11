@@ -280,7 +280,10 @@ impl RecorderProcess {
                     | Event::ReplayEnded { .. }
                     | Event::ReplayProgress { .. }
                     | Event::ReplaySaved { .. }
-                    | Event::ReplaySaveFailed { .. },
+                    | Event::ReplaySaveFailed { .. }
+                    // On disk (#82).
+                    | Event::ReplaySealed
+                    | Event::ReplayRingFailed { .. },
                 )) => {}
                 // Look back (#89): an answer to a question of its own.
                 Some(Notice::Event(Event::AppSound { .. })) => {}

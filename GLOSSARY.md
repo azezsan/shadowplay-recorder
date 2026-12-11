@@ -176,6 +176,22 @@ _Avoid_: Real time, now
 One part of a recording in progress, about a second long, that the recorder writes whole before it starts the next. Everything up to the last whole piece can be played while the recording goes on.
 _Avoid_: Fragment, chunk, segment
 
+**Ring file**:
+The file instant replay is kept in when it is kept on disk: one file of a fixed size, written round and round in blocks so that it always holds the last minutes, and encrypted. Often just "the ring".
+_Avoid_: Buffer file, cache, temp file
+
+**Ring's key**:
+The key one ring file is encrypted with. Made fresh for each ring and kept beside it, wrapped so that only the same Windows account can unwrap it.
+_Avoid_: Password, secret
+
+**Leftover ring**:
+A ring file that an earlier run left behind because it ended without a word. The next start looks at it once and removes it.
+_Avoid_: Orphan, stale ring
+
+**Recovered clip**:
+A clip made at the start of the app from a leftover ring, when a game was in front shortly before the earlier run stopped. The window says "Clip recovered".
+_Avoid_: Crash clip, restored clip
+
 **Screenshot**:
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot

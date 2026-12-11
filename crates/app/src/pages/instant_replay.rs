@@ -1,6 +1,7 @@
 //! The instant replay page: whether the last minutes of play are kept, how
 //! many, whether only while a game is in front, the quick clip and its
-//! length, and whether instant replay starts fresh after a save.
+//! length, whether instant replay starts fresh after a save, and whether
+//! it is kept on disk or in memory (#82).
 //!
 //! Nothing here waits for a Save button: a switch or a length is one whole
 //! choice, saved and handed to the engine as it is made. The keys that save
@@ -19,6 +20,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, ElementId, Entity, Global, SharedString, Subscription, Window, div};
 use recorder_core::engine::ClipNews;
 use recorder_core::instant_replay::{LENGTHS, QUICK_LENGTHS};
+use recorder_core::replay_disk::KeptIn;
 use recorder_core::settings::Settings;
 
 use crate::settings::SettingsStore;
@@ -48,6 +50,18 @@ pub fn length(seconds: u32) -> ElementId {
 /// The element id of the choice of a quick clip of `seconds`.
 pub fn quick_length(seconds: u32) -> ElementId {
     ElementId::Name(format!("instant-replay-quick-length-{seconds}").into())
+}
+
+// On disk (#82).
+/// The element id of the choice of where instant replay is kept.
+pub fn kept_in(kept_in: KeptIn) -> ElementId {
+    ElementId::Name(
+        match kept_in {
+            KeptIn::Disk => "instant-replay-kept-on-disk",
+            KeptIn::Memory => "instant-replay-kept-in-memory",
+        }
+        .into(),
+    )
 }
 
 /// A length in words: "30 s", "1.5 min", "5 min".
@@ -95,7 +109,7 @@ impl Confirmation {
     pub fn show(news: &ClipNews, cx: &mut App) {
         let said = Said {
             text: news.confirmation().into(),
-            saved: matches!(news, ClipNews::Saved { .. }),
+            saved: matches!(news, ClipNews::Saved { .. } | ClipNews::Recovered { .. }),
         };
         Self::put(said, cx);
     }
@@ -176,8 +190,7 @@ impl Render for InstantReplayPage {
                     })),
             )
             .child(note(
-                "They are kept in memory, not on the disk, until the save key writes them as a \
-                 clip in the game's folder.",
+                "They are kept until the save key writes them as a clip in the game's folder.",
             ));
 
         let kept = v_flex().gap_2().child(title("Keep the last")).child(
@@ -270,6 +283,33 @@ impl Render for InstantReplayPage {
             )
             .child(note("Two clips then never show the same moment."));
 
+        // On disk (#82).
+        let where_kept = v_flex()
+            .gap_2()
+            .child(title("Keep them"))
+            .child(
+                RadioGroup::horizontal("instant-replay-kept-in")
+                    .gap_x_4()
+                    .gap_y_2()
+                    .disabled(!chosen.on)
+                    .selected_index(KeptIn::ALL.iter().position(|&k| k == chosen.kept_in))
+                    .children(
+                        KeptIn::ALL
+                            .iter()
+                            .map(|&place| Radio::new(kept_in(place)).label(place.label())),
+                    )
+                    .on_change(cx.listener(|this, place: &usize, _, cx| {
+                        let place = KeptIn::ALL[*place];
+                        this.change(|settings| settings.instant_replay.kept_in = place, cx);
+                    })),
+            )
+            .child(note(
+                "On disk they take no memory from the game: one file outside the recordings \
+                 folder, encrypted so that only your Windows account can read it, and removed \
+                 when it is no longer used. A clip is recovered from it after a crash. If the \
+                 file cannot be used they are kept in memory instead.",
+            ));
+
         div()
             .id("instant-replay")
             .size_full()
@@ -283,6 +323,7 @@ impl Render for InstantReplayPage {
                     .child(only_in_a_game)
                     .child(quick)
                     .child(fresh)
+                    .child(where_kept)
                     .children(self.error.clone().map(|message| {
                         Label::new(message)
                             .id(ERROR)
@@ -598,5 +639,40 @@ mod tests {
         f.clip(saved_clip(), cx);
 
         assert!(cx.windows().is_empty(), "a clip does not open the window");
+    }
+
+    // On disk (#82).
+
+    #[gpui_kit::test]
+    fn instant_replay_is_kept_on_disk_until_memory_is_chosen(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        assert!(f.checked(kept_in(KeptIn::Disk), cx));
+        assert!(!f.checked(kept_in(KeptIn::Memory), cx));
+
+        app::tests::click(kept_in(KeptIn::Memory), cx);
+
+        assert!(f.checked(kept_in(KeptIn::Memory), cx));
+        assert_eq!(f.file().kept_in, KeptIn::Memory);
+        assert_eq!(
+            f.applied().iter().map(|r| r.kept_in).collect::<Vec<_>>(),
+            [KeptIn::Memory]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_recovered_clip_is_confirmed_by_its_name(cx: &mut TestAppContext) {
+        let f = Fixture::on_the_first_page(Settings::default(), cx);
+
+        f.clip(
+            ClipNews::Recovered {
+                file: PathBuf::from("/videos/Hollow Mole/Hollow Mole 2026-12-10 21-04-09.mp4"),
+            },
+            cx,
+        );
+
+        assert_eq!(
+            app::tests::shown(CONFIRMATION, cx),
+            "Clip recovered: Hollow Mole 2026-12-10 21-04-09"
+        );
     }
 }

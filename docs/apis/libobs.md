@@ -244,11 +244,22 @@ CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner a
 
 If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `recorder_core::mp4` expects, and that module's test files need correcting from a real file.
 
+## Instant replay on disk: the ring's output
+
+Read from OBS 32.1.0's source (`libobs/obs-output.c`, `libobs/obs-output.h`) and the `libobs` 6.0.1 bindings on 2026-12-11. **None of it has run.** The code is `crates/recorder/src/ring_output.rs`; what the ring file is, is in `docs/apis/replay-ring.md`.
+
+- **An output of the project's own.** `obs_register_output_s` takes an `obs_output_info` and copies it; `get_name`, `create`, `destroy`, `start`, `stop` and, for an encoded output, `encoded_packet` are required. The id is `recorder_ring_output`, with the flags `OBS_OUTPUT_AV | OBS_OUTPUT_ENCODED | OBS_OUTPUT_MULTI_TRACK`, the same as the replay buffer's. It is registered once, on OBS's thread, the first time a ring is asked for. The bindings' `ObsOutputRef` then makes and starts it by id like any other output.
+- **Starting**: `start` calls `obs_output_can_begin_data_capture`, then `obs_output_initialize_encoders`, reads each encoder's codec (`obs_encoder_get_codec`), header (`obs_encoder_get_extra_data`) and size, makes the ring, and calls `obs_output_begin_data_capture`. Returning `false` fails `obs_output_start`. A ring that cannot be made is told apart from an encoder that cannot start by a reason kept beside the output.
+- **Packets**: for an output with both video and sound OBS interleaves the packets by decoding time and offsets their times to start together before calling `encoded_packet`. A packet's `pts` and `dts` are in `timebase_num / timebase_den` seconds; `type` says picture or sound, `track_idx` which sound track, `keyframe` whether a picture stands by itself. The data must be copied before the callback returns. The callback runs on the encoder's thread, so it only copies and hands over.
+- **Stopping**: `stop` calls `obs_output_end_data_capture`, which raises the output's `stop` signal.
+- **One encode**: as for the replay buffer, the output holds the pipeline's video encoder, so a recording beside it costs no second encode.
+
 ## Not known yet
 
 - Whether a replay buffer and `mp4_output` on one video encoder really share the encode, start and stop independently, and leave the other untouched. Whether `total_output_frames` grows on a replay buffer.
 - How long a save of five minutes takes, whether the clip plays, and whether `obs-ffmpeg-mux.exe` is among the files the build script places.
 - How much memory instant replay really takes at each level, against the cap the app sends.
+- Everything about the ring's output: that OBS accepts the registration and starts it, that the packets arrive as described, that hardware encoders give their header before the first packet (`obs_encoder_get_extra_data` after `obs_output_initialize_encoders`), that H.264, HEVC and AV1 packets written as they are make a clip that plays, and that it shares the encode with a recording.
 - Whether `total_output_frames` grows as described above on `mp4_output`.
 - Whether a paused and resumed recording plays back without a jump in its sound, and what length the file states.
 - How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.

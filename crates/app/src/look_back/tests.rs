@@ -339,7 +339,7 @@ fn a_recording_with_no_piece_yet_is_waited_for(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn with_no_recording_the_window_shows_what_instant_replay_holds(cx: &mut TestAppContext) {
+fn with_no_recording_the_window_shows_what_instant_replay_holds_in_memory(cx: &mut TestAppContext) {
     let app = over_a_game(cx);
     let held = TestVideo {
         seconds: 20,
@@ -364,6 +364,31 @@ fn with_no_recording_the_window_shows_what_instant_replay_holds(cx: &mut TestApp
     // What was held has an end, and no live to go to.
     assert_eq!(try_shown(STATE, cx), None);
     assert!(!is_shown(LIVE, cx));
+}
+
+// Instant replay on disk (#82): what the window is handed is then a
+// video the app itself wrote from the ring file's packets.
+#[gpui_kit::test]
+fn what_instant_replay_holds_on_disk_is_shown_as_what_it_holds_in_memory_is(
+    cx: &mut TestAppContext,
+) {
+    use recorder_core::replay_ring::{self, testing::FakeGuard};
+
+    let app = over_a_game(cx);
+    let folder = tempfile::TempDir::new().unwrap();
+    let (ring, _) = crate::replay_disk::tests::ring_of_a_video(folder.path(), 20);
+    let file = folder.path().join("look-back-1-1.mp4");
+    let guard = FakeGuard::default();
+    replay_ring::clip(&ring, None, &guard, &crate::replay_disk::MediaClips, &file).unwrap();
+
+    app.tell(News::Show(Shown::InstantReplay { file, heard: true }), cx);
+
+    until("showed a picture", cx, |cx| is_shown(PICTURE, cx));
+    let (at, held) = time(cx);
+    assert!((19..=20).contains(&held), "{held} s held");
+    assert!((4..=7).contains(&at), "at {at} s");
+    assert_eq!(name(PLAY, cx), "Pause");
+    assert_eq!(try_shown(STATE, cx), None);
 }
 
 #[gpui_kit::test]
