@@ -26,8 +26,8 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
-use crate::viewer::PictureView;
 use crate::share::{ShareEvent, ShareView};
+use crate::viewer::PictureView;
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
