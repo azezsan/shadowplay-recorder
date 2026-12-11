@@ -46,7 +46,7 @@ fn until_preview_is(colour: [u8; 3], cx: &mut TestAppContext) {
         }
         last = now.or(last);
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            started.elapsed() < crate::window::testing::REAL_WORK_WITHIN,
             "the preview never showed {colour:?}; it shows {last:?}"
         );
         std::thread::sleep(Duration::from_millis(5));

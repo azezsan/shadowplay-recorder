@@ -17,6 +17,9 @@ jobs:
     # The app only runs on Windows, and its platform layer only compiles for
     # real there.
     runs-on: windows-latest
+    # A green run takes under 45 minutes; a test that hangs fails the job
+    # instead of holding the runner for GitHub's six hours.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash

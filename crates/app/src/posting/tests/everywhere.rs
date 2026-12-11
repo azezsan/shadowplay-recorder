@@ -261,7 +261,7 @@ fn until_row(prefix: &'static str, name: &str, wanted: &str, cx: &mut TestAppCon
             return;
         }
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            started.elapsed() < crate::window::testing::REAL_WORK_WITHIN,
             "{name}'s row never said {wanted:?}; it says {last:?}"
         );
         std::thread::sleep(Duration::from_millis(5));
