@@ -1043,3 +1043,12 @@ fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) 
 
     assert_eq!(text(accounts::state_id("x"), cx), "Not connected");
 }
+
+// #56: YouTube, with a page of its own.
+mod youtube;
+
+/// The file last shown in its folder: GPUI's test platform cannot show
+/// one and keeps no record of the call (#56).
+pub(super) struct Revealed(pub PathBuf);
+
+impl gpui_kit::Global for Revealed {}
