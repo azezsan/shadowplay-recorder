@@ -29,7 +29,8 @@ pub struct TestVideo {
     pub frame_rate: u32,
     pub seconds: u32,
     pub sound_tracks: u32,
-    /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020).
+    /// Marks the picture as HDR (ten bits, PQ transfer, BT.2020; HLG if
+    /// [`hlg`](Self::hlg) is set too).
     pub hdr: bool,
     /// What the pictures show.
     pub shows: TestPicture,
@@ -38,6 +39,9 @@ pub struct TestVideo {
     /// the file is as big as a recording of a game and takes as long to
     /// encode. The colours can no longer be told apart by one pixel.
     pub noisy: bool,
+    /// With [`hdr`](Self::hdr): the HDR signal is HLG, where it is
+    /// otherwise PQ.
+    pub hlg: bool,
 }
 
 /// What a test video's pictures show.
@@ -66,6 +70,7 @@ impl TestVideo {
             hdr: false,
             shows: TestPicture::Colours,
             noisy: false,
+            hlg: false,
         }
     }
 
@@ -114,7 +119,14 @@ impl TestVideo {
         if self.hdr {
             // Tagged in the filter: the output options alone do not reach
             // the file.
-            filter += ",setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+            let signal = if self.hlg {
+                "arib-std-b67"
+            } else {
+                "smpte2084"
+            };
+            filter += &format!(
+                ",setparams=color_primaries=bt2020:color_trc={signal}:colorspace=bt2020nc"
+            );
         }
         if self.noisy {
             filter += ",noise=alls=40:allf=t";

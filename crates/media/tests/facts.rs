@@ -67,3 +67,19 @@ fn a_file_that_is_not_a_video_is_an_error() {
     std::fs::remove_file(&path).unwrap();
     assert!(opened.is_err());
 }
+
+// ---- #45: HLG ----
+
+#[test]
+fn an_hlg_video_is_hdr_too() {
+    let file = TestVideo {
+        hdr: true,
+        hlg: true,
+        ..TestVideo::new(TestCodec::Hevc)
+    }
+    .make();
+
+    let media = recorder_media::open(file.path()).unwrap();
+
+    assert!(media.facts().picture.as_ref().unwrap().hdr);
+}
