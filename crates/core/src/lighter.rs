@@ -357,11 +357,14 @@ mod tests {
         said
     }
 
+    /// What a watch said: the second, and the loss.
+    type Said = [(u64, u32)];
+
     #[test]
     fn a_minute_of_windows_behind_is_falling_behind() {
         // (lagged, skipped) out of 300 each 5 s, and what a watch says of
         // 70 s of it.
-        let cases: [(u64, u64, &[(u64, u32)]); 6] = [
+        let cases: [(u64, u64, &Said); 6] = [
             (0, 0, &[]),
             // Exactly a tenth is not over a tenth.
             (30, 0, &[]),
