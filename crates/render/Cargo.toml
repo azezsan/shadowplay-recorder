@@ -21,3 +21,5 @@ wgpu = { version = "31", default-features = false, features = ["dx12", "metal", 
 # Reads and writes the stored pictures the tests compare with.
 image = { version = "0.25", default-features = false, features = ["png"] }
 recorder-media = { path = "../media", features = ["test-support"] }
+# A folder of its own for each export test.
+tempfile = "3"

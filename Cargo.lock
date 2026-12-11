@@ -7919,6 +7919,7 @@ dependencies = [
  "log",
  "recorder-core",
  "recorder-media",
+ "tempfile",
  "wgpu 31.0.1",
 ]
 

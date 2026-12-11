@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use recorder_core::edit::Edit;
 use recorder_core::edit;
-use recorder_media::{DecodeOptions, Decoded, PartsDecoder, Picture};
+use recorder_media::{DecodeOptions, Decoded, FrameRate, PartsDecoder, Picture};
 
 use crate::{Canvas, Error, Renderer, Size};
 
@@ -27,6 +27,7 @@ pub struct EditFrames {
     decoder: PartsDecoder,
     size: Size,
     length: Duration,
+    frame_rate: FrameRate,
     frame_time: Duration,
     /// The picture on show at the time last asked for, and the one after
     /// it. Both as decoded: not yet drawn.
@@ -60,6 +61,7 @@ impl EditFrames {
             decoder,
             size: Size::new(picture.width, picture.height),
             length: edit::time(edit.length()),
+            frame_rate: picture.frame_rate,
             frame_time: picture.frame_rate.frame_time(),
             shown: None,
             after: None,
@@ -75,6 +77,11 @@ impl EditFrames {
     /// How long the edit runs.
     pub fn length(&self) -> Duration {
         self.length
+    }
+
+    /// How many frames a second the edit's video has.
+    pub fn frame_rate(&self) -> FrameRate {
+        self.frame_rate
     }
 
     /// The frame on show at `at`, a time in the edit, drawn at `size`. A
