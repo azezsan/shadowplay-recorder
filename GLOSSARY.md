@@ -305,6 +305,10 @@ _Avoid_: Export, drop
 Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
 _Avoid_: Phone transfer, AirDrop, cast
 
+**Temporary link**:
+A link to a part of a video uploaded to Streamable as a guest, for pasting where the file itself is too big to send. Anyone who has it can watch, and it stops working after two days. The library's index remembers it until then.
+_Avoid_: Share link, upload link, cloud link
+
 **Phone card**:
 What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
 _Avoid_: QR dialog, phone panel
