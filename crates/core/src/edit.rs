@@ -27,6 +27,8 @@ mod history;
 pub mod keys;
 // Drafts (#62).
 pub mod drafts;
+// Colours (#68).
+pub mod colours;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -49,6 +51,10 @@ pub struct Edit {
     /// The stretches of the source that are kept, in the source's order.
     /// Never empty.
     pub parts: Vec<Part>,
+    // Colours (#68).
+    /// How the whole video is made to look.
+    #[serde(default, skip_serializing_if = "colours::unset")]
+    pub colours: colours::Colours,
 }
 
 /// One unbroken stretch of the source video.
@@ -59,6 +65,10 @@ pub struct Part {
     /// Where in the source it ends, in seconds. The picture on show at
     /// this time is not part of it.
     pub end: f64,
+    // Colours (#68).
+    /// How this part is made to look, when not as the whole video is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colours: Option<colours::Colours>,
 }
 
 impl Part {
@@ -85,7 +95,9 @@ impl Edit {
             parts: vec![Part {
                 start: 0.0,
                 end: length.as_secs_f64(),
+                colours: None,
             }],
+            colours: colours::Colours::default(),
         }
     }
 

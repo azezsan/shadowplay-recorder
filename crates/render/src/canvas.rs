@@ -2,6 +2,7 @@
 
 use std::sync::mpsc;
 
+use recorder_core::edit::colours::{Colours, Matrix};
 use recorder_media::{HdrSignal, Picture};
 
 use crate::renderer::FRAME_FORMAT;
@@ -14,6 +15,8 @@ pub struct Canvas {
     renderer: Renderer,
     source: Option<Source>,
     frame: Option<Frame>,
+    // Colours (#68).
+    colours: ColoursOnCard,
 }
 
 /// The picture being drawn, on the graphics card.
@@ -38,6 +41,7 @@ struct Frame {
 impl Canvas {
     pub(crate) fn new(renderer: Renderer) -> Self {
         Self {
+            colours: ColoursOnCard::new(&renderer),
             renderer,
             source: None,
             frame: None,
@@ -49,6 +53,20 @@ impl Canvas {
     /// that kept its HDR signal comes out at normal brightness. The frame
     /// has the picture's times.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
+        self.draw_with_colours(picture, size, &Colours::default())
+    }
+
+    // Colours (#68).
+    /// Draws `picture` as [`draw`](Self::draw) does, in `colours`: a look
+    /// and the manual sliders, applied to the picture once it is at
+    /// normal brightness. This is the one place colours are applied, for
+    /// a preview and an export alike.
+    pub fn draw_with_colours(
+        &mut self,
+        picture: &Picture,
+        size: Size,
+        colours: &Colours,
+    ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
         let from = Size::of(picture);
         for side in [from.width, from.height, size.width, size.height] {
@@ -91,6 +109,8 @@ impl Canvas {
             extent(from),
         );
 
+        self.colours.set(&self.renderer, colours);
+
         let (width, height) = from.fitted(size);
         let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
         let mut encoder = card
@@ -120,6 +140,7 @@ impl Canvas {
             );
             pass.set_pipeline(card.pipeline(picture.hdr));
             pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -260,5 +281,60 @@ fn extent(size: Size) -> wgpu::Extent3d {
         width: size.width,
         height: size.height,
         depth_or_array_layers: 1,
+    }
+}
+
+// Colours (#68).
+/// A canvas's colours where the shader reads them: the twelve numbers of
+/// a [`Matrix`].
+struct ColoursOnCard {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// What the buffer holds, so that it is written only on a change.
+    held: Option<Matrix>,
+}
+
+impl ColoursOnCard {
+    fn new(renderer: &Renderer) -> Self {
+        let card = &*renderer.0;
+        let buffer = card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("colours"),
+            // Three rows of four numbers.
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("colours"),
+            layout: &card.colours_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            buffer,
+            bind_group,
+            held: None,
+        }
+    }
+
+    fn set(&mut self, renderer: &Renderer, colours: &Colours) {
+        let matrix = if colours.changes_nothing() {
+            Matrix::SAME
+        } else {
+            colours.matrix()
+        };
+        if self.held == Some(matrix) {
+            return;
+        }
+        let bytes: Vec<u8> = matrix
+            .0
+            .iter()
+            .flatten()
+            .flat_map(|number| number.to_ne_bytes())
+            .collect();
+        renderer.0.queue.write_buffer(&self.buffer, 0, &bytes);
+        self.held = Some(matrix);
     }
 }

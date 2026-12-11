@@ -33,6 +33,9 @@ pub struct EditFrames {
     /// it. Both as decoded: not yet drawn.
     shown: Option<Picture>,
     after: Option<Picture>,
+    // Colours (#68).
+    /// The edit, for the colours each of its pictures is drawn in.
+    edit: Edit,
 }
 
 impl EditFrames {
@@ -65,6 +68,7 @@ impl EditFrames {
             frame_time: picture.frame_rate.frame_time(),
             shown: None,
             after: None,
+            edit: edit.clone(),
         })
     }
 
@@ -98,7 +102,9 @@ impl EditFrames {
             .shown
             .as_ref()
             .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
-        let mut frame = self.canvas.draw(picture, size)?;
+        // Colours (#68): those the edit has where the picture starts.
+        let colours = self.edit.colours_at(picture.starts.as_secs_f64());
+        let mut frame = self.canvas.draw_with_colours(picture, size, &colours)?;
         frame.at = at;
         Ok(frame)
     }

@@ -71,6 +71,22 @@ impl History {
     }
 }
 
+// Colours (#68): a slider drag is one step.
+impl History {
+    /// Goes on with the change last made: changes the edit with `change`
+    /// without making a new undo step, so that everything a drag did is
+    /// taken back by one undo. A drag that ends where it began leaves no
+    /// step. Returns whether the edit changed.
+    pub fn go_on(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+        let before = self.edit.clone();
+        change(&mut self.edit);
+        if self.before.last() == Some(&self.edit) {
+            self.before.pop();
+        }
+        self.edit != before
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -153,5 +169,31 @@ mod tests {
 
         assert_eq!(undone, 499);
         assert_eq!(history.edit().parts.len(), 1);
+    }
+
+    // Colours (#68).
+    #[test]
+    fn a_change_gone_on_with_is_one_step() {
+        let mut history = history();
+        let whole = history.edit().clone();
+        assert!(history.change(|edit| _ = edit.split(2.0)));
+        assert!(history.change(|edit| edit.parts[0].end = 1.0));
+        assert!(history.go_on(|edit| edit.parts[0].end = 1.5));
+        assert!(history.go_on(|edit| edit.parts[0].end = 1.7));
+        assert!(!history.go_on(|edit| edit.parts[0].end = 1.7));
+        assert_eq!(history.edit().parts[0].end, 1.7);
+
+        assert!(history.undo());
+        assert_eq!(history.edit().parts[0].end, 2.0);
+        assert!(history.undo());
+        assert_eq!(*history.edit(), whole);
+    }
+
+    #[test]
+    fn a_change_gone_on_with_back_to_where_it_began_is_no_step() {
+        let mut history = history();
+        history.change(|edit| edit.parts[0].end = 5.0);
+        history.go_on(|edit| edit.parts[0].end = 600.0);
+        assert!(!history.can_undo());
     }
 }
