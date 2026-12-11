@@ -43,6 +43,9 @@ use crate::share::drag::SystemDrag;
 use crate::share::site::{CAPTION, CHOOSE_WHERE, POST, site_id};
 use crate::share::{self, Clipboard};
 
+// #58: the temporary link, with Streamable as a page of this file's fake.
+mod link;
+
 const LINK: &str = "https://x.com/somebody/status/1234567890";
 const PRESS_POST: &str = "The video is in X's window. Press Post there.";
 const POSTED: &str = "Posted to X.";
@@ -75,6 +78,8 @@ struct World {
     cache_emptied: u32,
     /// The data folder the profiles are in.
     data: PathBuf,
+    // #58: what Streamable's page shows as the uploaded video's link.
+    link: Option<String>,
 }
 
 /// The test's browser, its one site window and that window's page.
@@ -193,18 +198,24 @@ impl Page for Fake {
             (composing && has_video).then(|| found(None))
         } else if target.css.contains("tweetButton") {
             (composing && has_video && !world.uploading).then(|| found(None))
+        // #58: Streamable shows the link as soon as it has the file.
+        } else if target.css.contains("video-url") {
+            let link = world.link.clone().filter(|_| has_video);
+            link.map(|link| found(Some(link)))
         } else {
             None
         })
     }
 
-    fn has_text(&mut self, _: &str) -> Result<bool, PageError> {
-        Ok(false)
+    fn has_text(&mut self, text: &str) -> Result<bool, PageError> {
+        // #58: Streamable's own word over a video that is going up.
+        Ok(text == "Uploading..." && self.world().uploading)
     }
 
     fn attach(&mut self, _: &Target, file: &Path) -> Result<bool, PageError> {
         let mut world = self.world();
-        if !world.address.contains("/intent/tweet") {
+        // Streamable's page takes a file as X's composer does (#58).
+        if !world.address.contains("/intent/tweet") && !world.address.contains("streamable.com") {
             return Ok(false);
         }
         world.attached.push(file.to_path_buf());

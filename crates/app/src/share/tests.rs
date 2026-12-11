@@ -305,8 +305,9 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
         "Instagram",
         "YouTube",
         "Everywhere",
-        "Temporary link",
     ];
+    // The temporary link is built (#58).
+    assert!(is_shown(crate::share::link::TILE, cx));
     for tile in unbuilt {
         let there = in_window(cx, |window, _| window.try_find_by_label(tile).is_some());
         assert!(!there, "{tile} is offered");
