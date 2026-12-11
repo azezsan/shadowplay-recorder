@@ -169,7 +169,7 @@ impl Render for PostLine {
                     self.button(OPEN, "Open", |posting, cx| posting.open_link(cx))
                         .primary(),
                 )
-                .child(self.button(COPY_LINK, "Copy link", |posting, cx| {
+                .child(self.button(COPY_LINK, line.copy_label, |posting, cx| {
                     posting.copy_link(cx);
                 }))
             })
