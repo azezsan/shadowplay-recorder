@@ -426,8 +426,16 @@ The text a post goes out with. Its box starts with a hashtag made from the game'
 _Avoid_: Description, message
 
 **Status line**:
-The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line.
+The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line. A post everywhere has a row for each site under it.
 _Avoid_: Progress bar, toast, banner
+
+**Everywhere**:
+One post of a video to X, TikTok and Instagram together, with one caption and one cut that the strictest of them takes. YouTube is not part of it.
+_Avoid_: Cross-post, multi-post, all sites
+
+**Row**:
+One site's line of a post everywhere: how far the site is, and the one action that fits: Open, Show, Finish or Try again.
+_Avoid_: Entry, item
 
 ### Editing
 
@@ -486,6 +494,14 @@ _Avoid_: Mask, region, rectangle
 **Chip**:
 What shows a blur on the timeline, under the parts: as wide as the time the blur hides for. It is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
 _Avoid_: Bar, clip, block
+
+**Transition**:
+What a cut has when it is not a jump: a fade, a fade through black, a wipe or a slide from the part that ends to the part that starts, over a length around the cut. It changes no time; the edit is as long with it as without.
+_Avoid_: Effect, dissolve, crossfade
+
+**Still**:
+The one picture of a part that stands in for it during half of a transition: the first picture of the part that starts, before the cut, and the last of the part that ended, after it.
+_Avoid_: Freeze frame, hold (a hold is a part made to stand still)
 
 **Export**:
 The video file written from an edit.

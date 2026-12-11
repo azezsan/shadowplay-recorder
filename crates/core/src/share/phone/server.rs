@@ -797,8 +797,16 @@ mod tests {
             self.device.store(device, Ordering::SeqCst);
         }
 
+        /// Whether this share no longer answers: its port refuses, or
+        /// the port has gone to another test's listener, which does not
+        /// serve this share's code. Tests run side by side, and the
+        /// system hands a freed port out again.
         fn refuses_connections(&self) -> bool {
-            self.connect().is_err()
+            self.ask(&format!(
+                "GET {} HTTP/1.1\r\nHost: pc\r\n\r\n",
+                self.path("")
+            ))
+            .is_none_or(|reply| reply.status != 200)
         }
 
         fn wait_for(&self, state: State) {

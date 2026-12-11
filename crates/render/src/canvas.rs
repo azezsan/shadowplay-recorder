@@ -41,14 +41,15 @@ struct Source {
 }
 
 /// The frame drawn into, and the memory it is read back through.
-struct Frame {
-    size: Size,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    read_back: wgpu::Buffer,
+// Transitions (#71) mix into one of their own: hence `pub(crate)`.
+pub(crate) struct Frame {
+    pub(crate) size: Size,
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) read_back: wgpu::Buffer,
     /// Bytes from one row's start to the next in `read_back`, which the
     /// graphics card wants rounded up.
-    row_step: u32,
+    pub(crate) row_step: u32,
 }
 
 impl Canvas {
@@ -470,7 +471,7 @@ impl Source {
 }
 
 impl Frame {
-    fn new(renderer: &Renderer, size: Size) -> Self {
+    pub(crate) fn new(renderer: &Renderer, size: Size) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame"),
@@ -501,7 +502,7 @@ impl Frame {
     }
 
     /// Waits for the frame just drawn and copies it into memory.
-    fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
+    pub(crate) fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
         let failed = |e: &dyn std::fmt::Display| Error::new("could not read the frame back", e);
         let card = &*renderer.0;
         let (sender, receiver) = mpsc::channel();
@@ -532,7 +533,7 @@ impl Frame {
     }
 }
 
-fn extent(size: Size) -> wgpu::Extent3d {
+pub(crate) fn extent(size: Size) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width: size.width,
         height: size.height,

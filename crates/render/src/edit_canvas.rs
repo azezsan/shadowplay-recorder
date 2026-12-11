@@ -6,8 +6,9 @@
 //! to an [`EditCanvas`], so neither can draw an edit its own way. What an
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
 //! area, eased in and out, what is under a blur's box is hidden, every
-//! picture is drawn in the colours the edit has where it starts (#68), and
-//! the texts on show are laid over it (#65).
+//! picture is drawn in the colours the edit has where it starts (#68),
+//! the texts on show are laid over it (#65), and a cut with a transition
+//! is mixed from the parts on its two sides (`transition`).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -16,6 +17,7 @@ use recorder_core::edit::colours::Colours;
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
 
+use crate::transition::Transitions;
 use crate::{Canvas, Error, Renderer, Size};
 
 /// The edit a canvas draws, shared with whoever changes it. The editor
@@ -50,14 +52,13 @@ impl ShownEdit {
         let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         edit.colours_at(at.as_secs_f64())
     }
+}
 
-    /// The edit as it is now (#65). A copy, so that nothing waits on a
-    /// draw to change the edit.
-    fn now(&self) -> Edit {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+// Transitions (#71).
+impl ShownEdit {
+    /// Asks something of the edit as it is now.
+    pub(crate) fn read<R>(&self, ask: impl FnOnce(&Edit) -> R) -> R {
+        ask(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -65,6 +66,8 @@ impl ShownEdit {
 pub struct EditCanvas {
     canvas: Canvas,
     edit: ShownEdit,
+    // Transitions (#71).
+    transitions: Transitions,
 }
 
 impl EditCanvas {
@@ -72,6 +75,8 @@ impl EditCanvas {
         Self {
             canvas: renderer.canvas(),
             edit,
+            // Transitions (#71).
+            transitions: Transitions::new(renderer),
         }
     }
 
@@ -84,9 +89,13 @@ impl EditCanvas {
         // Colours (#68).
         let colours = self.edit.colours(picture.starts);
         // Text (#65): the texts on show at that time, laid over it.
-        let edit = self.edit.now();
+        let edit = self.edit.read(Edit::clone);
         let texts = edit.texts_at(picture.starts.as_secs_f64());
-        self.canvas
-            .draw_dressed(picture, area, &blurs, &colours, size, &texts)
+        let frame = self
+            .canvas
+            .draw_dressed(picture, area, &blurs, &colours, size, &texts)?;
+        // Transitions (#71): around a cut that has one, the frame is
+        // mixed with the still of the part on the other side.
+        self.transitions.over(&self.edit, picture, frame, size)
     }
 }

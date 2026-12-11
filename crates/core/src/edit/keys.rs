@@ -9,6 +9,8 @@ use std::time::Duration;
 use super::Area;
 use super::blur::Edge as BlurEdge;
 use super::colours::Colours;
+// Transitions (#71).
+use super::transition::Kind;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
@@ -75,6 +77,17 @@ pub enum Request {
     DragColours(Colours),
     /// Take the colours of the chosen parts, or of the whole video, back.
     ResetColours,
+
+    // ---- Transitions (#71) ----
+    /// Open the transitions sheet, or close it when it is open.
+    TransitionSheet,
+    /// Give the cut nearest the playhead a transition of this kind, or
+    /// with `None` take its transition away.
+    Transition(Option<Kind>),
+    /// Make that cut's transition last this many seconds.
+    TransitionLength(f64),
+    /// Give every cut what that cut has.
+    TransitionOnAllCuts,
 
     // ---- Text (#65) ----
     /// Add a text at the playhead.

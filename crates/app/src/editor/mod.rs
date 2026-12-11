@@ -36,6 +36,8 @@ pub mod zoom;
 pub mod blur;
 // Colours (#68).
 pub mod colours;
+// Transitions (#71).
+pub mod transitions;
 // Text (#65).
 pub mod text;
 
@@ -189,6 +191,10 @@ struct Open {
     // ---- Blur (#69) ----
     /// The box being drawn and the chip chosen or dragged: see `blur`.
     blur: blur::Tool,
+    // ---- Transitions (#71) ----
+    /// The transitions sheet, while it is open.
+    transitions: Option<transitions::Sheet>,
+
     // ---- Text (#65) ----
     texting: text::Texting,
 }
@@ -318,6 +324,8 @@ impl EditorView {
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
             blur: blur::Tool::default(),
+            // Transitions (#71).
+            transitions: None,
             texting: text::Texting::default(),
             history: History::new(untouched),
             video,
@@ -381,6 +389,10 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
+        // Transitions (#71): one sheet beside the picture at a time.
+        if request == Request::ZoomSheet {
+            open.transitions = None;
+        }
         match request {
             Request::Split => {
                 let at = open.cut_here().as_secs_f64();
@@ -408,6 +420,8 @@ impl EditorView {
                 // out of the choice of a chip.
                 if !self.blur_steps_back(cx)
                     && !self.zoom_steps_back(cx)
+                    // Then out of the transitions sheet (#71).
+                    && !self.transitions_step_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.chosen.clear();
@@ -435,6 +449,11 @@ impl EditorView {
                     cx,
                 );
             }
+            // Transitions (#71).
+            Request::TransitionSheet => return self.transition_sheet(cx),
+            Request::Transition(kind) => return self.transition_to(kind, cx),
+            Request::TransitionLength(length) => return self.transition_lasting(length, cx),
+            Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -482,6 +501,11 @@ impl EditorView {
             | Request::SetColours(_)
             | Request::DragColours(_)
             | Request::ResetColours => {}
+            // Transitions (#71).
+            Request::TransitionSheet
+            | Request::Transition(_)
+            | Request::TransitionLength(_)
+            | Request::TransitionOnAllCuts => {}
         }
     }
 
@@ -675,6 +699,8 @@ impl EditorView {
             let text = time_text(edit::time(part.length()));
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
+            // Transitions (#71): said after it, in the same places.
+            let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
@@ -861,6 +887,8 @@ impl Render for EditorView {
             .children(self.colours_panel(cx))
             // Text (#65): the panel of the chosen text.
             .children(self.text_panel(open, cx));
+        // Transitions (#71): its sheet, in the same place.
+        let preview = preview.children(self.transition_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -925,6 +953,8 @@ impl Render for EditorView {
             .child(self.colours_tile(editable, cx))
             // Text (#65).
             .child(self.text_tile(editable, cx));
+        // Transitions (#71).
+        let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
         // Blur (#69): the chips, in rows under the parts. A text's
         // (#65) are among them.
