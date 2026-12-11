@@ -244,7 +244,9 @@ fn an_export_has_the_text_in_its_pictures(cx: &mut TestAppContext) {
     type_words("GG", cx);
     click(style_id(0), cx);
 
+    // Export opens its options (#63); as they are, they start it.
     click(EXPORT, cx);
+    click(crate::editor::export_panel::START, cx);
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
 
     assert_eq!(shown(EXPORT_STATE, cx), "Saved as a (edited).mp4");

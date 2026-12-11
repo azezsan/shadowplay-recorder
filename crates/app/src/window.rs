@@ -224,6 +224,13 @@ impl MainWindow {
             let player = player.clone();
             move |_, event: &EditorEvent, cx| match event {
                 EditorEvent::Closed => player.update(cx, PlayerView::uncovered),
+                // Export options (#63): the player lets go of a video
+                // that is being replaced by its export.
+                EditorEvent::Replacing(video) => {
+                    if player.read(cx).playing() == Some(video.as_path()) {
+                        crate::player::close(cx);
+                    }
+                }
             }
         });
         // Send to phone (#51). What was under the card gets the keyboard

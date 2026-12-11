@@ -70,6 +70,12 @@ pub use encoder::{EncodeSettings, EncodedSound, FileEncoder};
 pub use key_frames::KeyFrames;
 pub use sound_reader::SoundReader;
 
+// Export options (#63).
+pub mod encoders;
+mod gif;
+pub use encoders::PictureCodec;
+pub use gif::GifEncoder;
+
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(String);

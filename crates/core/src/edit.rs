@@ -35,6 +35,9 @@ pub mod zoom;
 // Text over the video (#65).
 pub mod text;
 
+// Export options (#63).
+pub mod export_options;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
