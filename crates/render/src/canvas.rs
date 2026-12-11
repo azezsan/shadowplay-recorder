@@ -4,6 +4,7 @@ use std::sync::mpsc;
 
 use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
+use recorder_core::edit::picture::Mark;
 use recorder_core::edit::text::{Shown, Text};
 use recorder_media::{HdrSignal, Picture};
 
@@ -27,6 +28,10 @@ pub struct Canvas {
     letters: Option<Letters>,
     /// The texts drawn into the last frame, kept for the next.
     laid: Vec<Laid>,
+    // A screenshot's marks (#72).
+    /// The marks drawn into the last frame, for a picture of that size,
+    /// kept for the next.
+    marked: Option<(Vec<Mark>, Size, Laid)>,
 }
 
 /// The picture being drawn, on the graphics card.
@@ -68,6 +73,7 @@ impl Canvas {
             shown,
             letters: None,
             laid: Vec::new(),
+            marked: None,
         }
     }
 
@@ -107,7 +113,7 @@ impl Canvas {
         blurs: &[Area],
         size: Size,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, area, blurs, &Colours::default(), size, &[])
+        self.draw_dressed(picture, area, blurs, &Colours::default(), size, &[], &[])
     }
 
     // Colours (#68).
@@ -118,7 +124,7 @@ impl Canvas {
         size: Size,
         colours: &Colours,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, Area::WHOLE, &[], colours, size, &[])
+        self.draw_dressed(picture, Area::WHOLE, &[], colours, size, &[], &[])
     }
 
     /// Draws `picture` as [`draw`](Self::draw) does, with `texts` laid
@@ -129,7 +135,7 @@ impl Canvas {
         size: Size,
         texts: &[Shown],
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, Area::WHOLE, &[], &Colours::default(), size, texts)
+        self.draw_dressed(picture, Area::WHOLE, &[], &Colours::default(), size, texts, &[])
     }
 
     // Colours (#68).
@@ -144,6 +150,10 @@ impl Canvas {
     /// placed on the picture's place in the frame, not on the black around
     /// it, and is not zoomed with the picture under it, hidden by a blur
     /// or put in the colours: it keeps the colour it was given.
+    ///
+    /// `marks` (#72, a screenshot's pen lines and shapes) are laid over
+    /// the picture before the texts, and like them keep their colours.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_dressed(
         &mut self,
         picture: &Picture,
@@ -152,6 +162,7 @@ impl Canvas {
         colours: &Colours,
         size: Size,
         texts: &[Shown],
+        marks: &[Mark],
     ) -> Result<Picture, Error> {
         let card = &*self.renderer.0;
         let from = Size::of(picture);
@@ -175,10 +186,10 @@ impl Canvas {
 
         // The texts are laid on the picture's place in the frame (#65).
         let (width, height) = from.fitted(size);
-        self.lay(
-            texts,
-            Size::new(width.clamp(1, size.width), height.clamp(1, size.height)),
-        );
+        let on = Size::new(width.clamp(1, size.width), height.clamp(1, size.height));
+        self.lay(texts, on);
+        // A screenshot's marks (#72).
+        self.mark(marks, on);
         let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
@@ -249,6 +260,12 @@ impl Canvas {
             pass.set_bind_group(0, &source.bind_group, &[]);
             pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            // A screenshot's marks (#72), under the texts.
+            if let Some((_, _, laid)) = &self.marked {
+                pass.set_pipeline(&card.text);
+                pass.set_bind_group(0, &laid.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             // Over the picture, in the same viewport (#65).
             for laid in &self.laid {
                 pass.set_pipeline(&card.text);
@@ -341,6 +358,32 @@ impl Canvas {
             self.renderer.0.queue.write_buffer(&laid.how, 0, &how);
             self.laid.push(laid);
         }
+    }
+}
+
+// A screenshot's marks (#72).
+impl Canvas {
+    /// Makes `marked` the marks to draw into this frame, over a picture
+    /// that takes `size` of it. They are drawn into one picture of that
+    /// size, kept for as long as they and the size stay the same.
+    fn mark(&mut self, marks: &[Mark], size: Size) {
+        if marks.is_empty() {
+            self.marked = None;
+            return;
+        }
+        if matches!(&self.marked, Some((m, s, _)) if m == marks && *s == size) {
+            return;
+        }
+        self.marked = crate::marks::draw(marks, size).map(|drawn| {
+            // Drawn as a text is, all over the picture, standing still.
+            let laid = Laid::new(&self.renderer, usize::MAX, Text::default(), size, &drawn);
+            let mut how = Vec::with_capacity(32);
+            for value in laid.sits.into_iter().chain([0.0, 1.0, 1.0, 0.0]) {
+                how.extend_from_slice(&value.to_le_bytes());
+            }
+            self.renderer.0.queue.write_buffer(&laid.how, 0, &how);
+            (marks.to_vec(), size, laid)
+        });
     }
 }
 

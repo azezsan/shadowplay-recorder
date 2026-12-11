@@ -124,7 +124,7 @@ impl Transitions {
         if !self.drawn.as_ref().is_some_and(same) {
             let frame = self
                 .canvas
-                .draw_dressed(&still, area, &blurs, &colours, size, &texts)?;
+                .draw_dressed(&still, area, &blurs, &colours, size, &texts, &[])?;
             self.drawn = Some(Drawn {
                 key,
                 area,

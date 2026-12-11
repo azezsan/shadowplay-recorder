@@ -93,7 +93,7 @@ impl EditCanvas {
         let texts = edit.texts_at(picture.starts.as_secs_f64());
         let frame = self
             .canvas
-            .draw_dressed(picture, area, &blurs, &colours, size, &texts)?;
+            .draw_dressed(picture, area, &blurs, &colours, size, &texts, &[])?;
         // Transitions (#71): around a cut that has one, the frame is
         // mixed with the still of the part on the other side.
         self.transitions.over(&self.edit, picture, frame, size)

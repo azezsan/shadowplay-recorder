@@ -412,6 +412,7 @@ fn a_text_keeps_its_colour_over_a_picture_in_a_look() {
             &noir,
             Size::new(WIDTH, HEIGHT),
             &[still(&text)],
+            &[],
         )
         .unwrap();
 
