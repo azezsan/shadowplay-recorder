@@ -56,10 +56,31 @@ const POSTED_ADDRESS: &str = "/tiktokstudio/content";
 /// What TikTok says after a post.
 const POSTED_TEXT: &str = "has been uploaded";
 
+/// The buttons that send away what TikTok may put over the page once it
+/// has the file: the offer to split a long video into parts, and news of
+/// its editor. Each is named for the log.
+const PROMPTS: [(&str, &str); 2] = [
+    ("dismiss the split offer", "Not now"),
+    ("dismiss the news", "Got it"),
+];
+/// The button of "Continue to post?", which TikTok asks when Post is
+/// pressed before it has finished checking the video.
+const POST_NOW: &str = "Post now";
+
+/// A step that presses a prompt's button if the prompt is there.
+fn dismiss(name: &'static str, button: &str) -> Step {
+    Step::click(name, Target::css("button").with_text(button))
+        .within(Wait::Prompt)
+        .optional()
+}
+
 /// The step list for one post, on the site at `base`
 /// (`https://www.tiktok.com`; a test points it at a page on loopback).
 pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
-    vec![
+    // Twice over: one prompt may lie under another, and a press on a
+    // covered button lands on what covers it.
+    let prompts = || PROMPTS.into_iter().map(|(name, button)| dismiss(name, button));
+    let mut steps = vec![
         Step::go_to(
             "open the upload page",
             &format!("{base}/tiktokstudio/upload"),
@@ -68,14 +89,19 @@ pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
         // the step is tried until the page has loaded and has one.
         Step::attach("attach the video", Target::css(FILE_INPUT), post.file).within(Wait::PageLoad),
         Step::wait_for("video taken", Target::css(CAPTION)),
+    ];
+    steps.extend(prompts().chain(prompts()));
+    steps.extend([
         // Typing replaces the file's name TikTok put there.
         Step::type_text("caption", Target::css(CAPTION), post.caption),
         // The Post button is live long before this; only TikTok's own
         // word says the video is all there.
         Step::wait_for(UPLOAD, Target::css(UPLOAD_STATUS).with_text(UPLOADED)).within(Wait::Upload),
         Step::click(PRESS_POST, Target::css(POST)),
+        dismiss("confirm the post", POST_NOW),
         posted().within(Wait::PageLoad),
-    ]
+    ]);
+    steps
 }
 
 /// Waits for TikTok's own signs that the video was posted.
@@ -125,7 +151,8 @@ mod tests {
     /// The server replaces two words: `UPLOAD_ENDS` by whether the upload
     /// ever ends, and `PROMPTS` by whether TikTok shows its prompts on the
     /// way: two that cover the page once the file is chosen ("Not now" and
-    /// "Got it"), and "Post now" in place of posting at once.
+    /// "Got it", the second over the first), and "Post now" in place of
+    /// posting at once.
     ///
     /// What is posted is reported with how it got there, so the test can
     /// tell the driver's keys and mouse from a script's.
@@ -346,5 +373,46 @@ mod tests {
             ..Default::default()
         };
         assert!(is_sign_in(&look));
+    }
+
+    #[test]
+    fn prompts_tiktok_shows_on_the_way_are_dismissed() {
+        // Two prompts cover the page once the file is chosen, the news
+        // over the split offer, and Post asks "Continue to post?" before
+        // it posts.
+        let server = mimic(Mimic {
+            prompts: true,
+            ..PLAIN
+        });
+        let folder = tempfile::tempdir().unwrap();
+        let video = test_video(folder.path());
+        let browser = HeadlessBrowser::launch();
+        let mut page = CdpPage::new(browser.page());
+        let mut host = host();
+        let site = Site::new("tiktok", &server.host());
+        let caption = "gg wp";
+
+        let steps = steps_at(&server.address(""), &post(&video, caption));
+        let outcome = run(&site, &steps, &mut page, &mut host);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
+        let posts = server.requests("/post");
+        assert_eq!(posts.len(), 1);
+        let report: Value = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(report["dismissed"], serde_json::json!(["news", "split", "sure"]));
+        assert_eq!(report["caption"], caption);
+        assert_eq!(report["uploaded"], true);
+        assert!(host.window.is_empty(), "the user was never needed");
+    }
+
+    #[test]
+    fn a_prompt_that_never_shows_costs_seconds_and_never_the_post() {
+        let steps = (TIKTOK.steps)(&post(Path::new("clip.mp4"), "gg"));
+        let prompts: Vec<_> = steps.iter().filter(|step| step.optional).collect();
+        assert_eq!(prompts.len(), 5);
+        for prompt in prompts {
+            assert!(matches!(prompt.action, Action::Click(_)), "{}", prompt.name);
+            assert!(prompt.wait.timeout() <= Duration::from_secs(5));
+        }
     }
 }
