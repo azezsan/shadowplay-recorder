@@ -58,6 +58,7 @@ pub struct MainWindow {
     /// The position in `pages` of the page shown.
     shown: usize,
     library: Entity<LibraryPage>,
+    settings: Entity<SettingsPage>,
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
@@ -77,6 +78,9 @@ impl MainWindow {
     ) -> Entity<Self> {
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
+        let settings_page = cx.new(|cx| {
+            SettingsPage::new(settings.clone(), status.clone(), library_files.clone(), window, cx)
+        });
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         // Every page, in the order of the sidebar. A new page is one line
         // here.
@@ -97,11 +101,7 @@ impl MainWindow {
                 IconName::ScrollText,
                 cx.new(|cx| ActivityPage::new(activity, report, cx)),
             ),
-            Page::new(
-                settings::PAGE,
-                IconName::Settings,
-                cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
-            ),
+            Page::new(settings::PAGE, IconName::Settings, settings_page.clone()),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
             Page::new(
                 capture::PAGE,
@@ -135,6 +135,7 @@ impl MainWindow {
             pages,
             shown: 0,
             library,
+            settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
         })
@@ -145,6 +146,9 @@ impl MainWindow {
         self.shown = place;
         if self.pages[place].name == library::PAGE {
             self.library.update(cx, LibraryPage::opened);
+        }
+        if self.pages[place].name == settings::PAGE {
+            self.settings.update(cx, SettingsPage::opened);
         }
         cx.notify();
     }
