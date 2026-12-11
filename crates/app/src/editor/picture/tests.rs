@@ -329,3 +329,113 @@ fn undo_and_redo_take_back_a_crop_and_make_it_again(cx: &mut TestAppContext) {
     press("ctrl-shift-z", cx);
     until_shown_at(240, 240, cx);
 }
+
+// ---- Text, blur and colours, as on a video ----
+
+#[gpui_kit::test]
+fn a_text_is_added_typed_and_styled_and_its_typing_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    let before = shown_picture(cx);
+
+    click(TEXT, cx);
+    click(ADD_TEXT, cx);
+    assert_eq!(label(text_id(0), cx), "Text 1: empty");
+    // An empty text draws nothing and is nothing to save.
+    assert!(is_disabled(SAVE, cx));
+
+    // The words have the keyboard: letters are typed, not keys.
+    for letter in ["G", "G"] {
+        in_window(cx, |window, cx| window.input(letter, cx));
+    }
+    until_drawn(cx);
+    assert_eq!(label(text_id(0), cx), "Text 1: GG");
+    let typed = shown_picture(cx);
+    let middle = ((0.4, 0.4), (0.6, 0.6));
+    assert!(
+        typed.detail(middle) > before.detail(middle) + 5.0,
+        "the words are drawn in the middle"
+    );
+    assert!(!is_disabled(SAVE, cx));
+
+    // A style, a place and a colour, as on a video.
+    click(style_id(1), cx);
+    click(place_id(0), cx);
+    until_drawn(cx);
+    let at_the_top = shown_picture(cx);
+    assert!(at_the_top.detail(((0.3, 0.05), (0.7, 0.25))) > 5.0);
+    assert!(at_the_top.detail(middle) < typed.detail(middle));
+
+    // Undo takes back the place, the style, then all of the typing.
+    click(UNDO, cx);
+    click(UNDO, cx);
+    click(UNDO, cx);
+    until_drawn(cx);
+    assert_eq!(label(text_id(0), cx), "Text 1: empty");
+    click(UNDO, cx);
+    assert!(!is_shown(text_id(0), cx));
+}
+
+#[gpui_kit::test]
+fn delete_takes_the_chosen_text_away(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(TEXT, cx);
+    click(ADD_TEXT, cx);
+    in_window(cx, |window, cx| window.input("x", cx));
+
+    // Escape leaves the words first; then Delete is the editor's.
+    press("escape", cx);
+    press("delete", cx);
+
+    assert!(!is_shown(text_id(0), cx));
+    assert!(is_disabled(SAVE, cx));
+}
+
+#[gpui_kit::test]
+fn a_box_dragged_with_blur_hides_what_is_under_it(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    // The check over the top left quarter's middle.
+    let check = ((0.15, 0.15), (0.35, 0.35));
+    assert!(shown_picture(cx).detail(check) > 100.0);
+
+    click(BLUR, cx);
+    assert_eq!(shown(HINT, cx), "Drag a box over what to hide");
+    drag_over_the_picture((0.1, 0.1), (0.4, 0.4), cx);
+    until_drawn(cx);
+
+    assert!(shown_picture(cx).detail(check) < 10.0);
+    // What is outside it is as it was.
+    assert!(near(shown_picture(cx).at((0.9, 0.9)), WHITE));
+
+    click(REMOVE_BLURS, cx);
+    until_drawn(cx);
+    assert!(shown_picture(cx).detail(check) > 100.0);
+}
+
+#[gpui_kit::test]
+fn colours_change_the_whole_picture_and_reset_takes_them_back(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+
+    click(COLOURS, cx);
+    assert!(is_disabled(RESET, cx));
+    click(look_id(Some(Look::BlackAndWhite)), cx);
+    until_drawn(cx);
+
+    for place in [(0.1, 0.9), (0.9, 0.1)] {
+        let [r, g, b] = shown_picture(cx).at(place);
+        assert!(r.abs_diff(g) <= 3 && g.abs_diff(b) <= 3, "grey at {place:?}");
+    }
+    assert!(!is_disabled(SAVE, cx));
+
+    click(RESET, cx);
+    until_drawn(cx);
+    assert!(near(shown_picture(cx).at((0.1, 0.9)), BLUE));
+    assert!(is_disabled(SAVE, cx));
+}
