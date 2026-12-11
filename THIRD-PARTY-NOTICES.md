@@ -101,3 +101,15 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: the web page in a site window, and the binding to Microsoft's WebView2 it is driven through.
 - **Source**: <https://github.com/tauri-apps/wry> at 0.57.2; <https://github.com/wravery/webview2-rs> at 0.39.
 - **Licence**: wry is MIT or Apache License 2.0; webview2-com is MIT.
+
+## png
+
+- **What**: writes a screenshot's PNG in the recorder process.
+- **Source**: <https://github.com/image-rs/image-png> at 0.18.
+- **Licence**: MIT or Apache License 2.0.
+
+## wgpu
+
+- **What**: draws every frame the new app shows from a video on the graphics card.
+- **Source**: <https://github.com/gfx-rs/wgpu> at 31.0, with `naga` for its shaders.
+- **Licence**: MIT or Apache License 2.0.

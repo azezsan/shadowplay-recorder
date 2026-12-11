@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
-use recorder_core::library::{Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+use recorder_core::library::{self, Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
@@ -81,6 +81,14 @@ impl LibraryFiles {
         // whole transaction.
         work(&mut self.index.lock().unwrap_or_else(PoisonError::into_inner))
     }
+
+    /// The library under `root` as it is now, or `None` when the folder
+    /// cannot be read. The folder is walked before the index is taken, so
+    /// a slow disk holds nobody else up.
+    pub fn items(&self, root: &Path) -> Option<Vec<Item>> {
+        let files = library::scan(root).ok()?;
+        Some(self.index(|index| index.list(root, files)))
+    }
 }
 
 /// What [`thumbnail`] made of one item.
@@ -137,8 +145,16 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             .as_ref()
             .map(|picture| (picture.width, picture.height)),
     };
-    let still = media
-        .still((read.length / 10).min(LATEST_STILL), THUMBNAIL_WIDTH)
+    let at = (read.length / 10).min(LATEST_STILL);
+    // An HDR video's picture is brought down to normal brightness by the
+    // renderer. A normal one the renderer would hand back as it is.
+    let hdr = read.picture.as_ref().is_some_and(|picture| picture.hdr);
+    let drawn = crate::renderer::shared()
+        .filter(|_| hdr)
+        .and_then(|renderer| drawn_still(&renderer, file, at));
+    let still = drawn
+        .map(Ok)
+        .unwrap_or_else(|| media.still(at, THUMBNAIL_WIDTH))
         .inspect_err(|e| log::debug!("no thumbnail for a video: {e}"))
         .ok()
         .and_then(|picture| {
@@ -147,6 +163,23 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             RgbaImage::from_raw(picture.width, picture.height, pixels)
         });
     (facts, still.map(DynamicImage::ImageRgba8))
+}
+
+/// The frame of `file` at `at` as the renderer draws it, thumbnail sized.
+fn drawn_still(
+    renderer: &recorder_render::Renderer,
+    file: &Path,
+    at: std::time::Duration,
+) -> Option<recorder_media::Picture> {
+    use recorder_render::{EditFrames, Size};
+    let edit = recorder_core::edit::Edit::of(file);
+    let drawn = EditFrames::open(renderer, &edit, THUMBNAIL_WIDTH).and_then(|mut frames| {
+        let size = frames.size().within(Size::new(THUMBNAIL_WIDTH, u32::MAX));
+        frames.frame(at, size)
+    });
+    drawn
+        .inspect_err(|e| log::debug!("no drawn thumbnail for a video: {e}"))
+        .ok()
 }
 
 fn from_picture(file: &Path) -> (Facts, Option<DynamicImage>) {
@@ -188,5 +221,31 @@ fn for_gpui(picture: DynamicImage) -> RgbaImage {
 fn swap_red_and_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod renderer_tests {
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
+
+    use super::from_video;
+
+    #[test]
+    fn an_hdr_video_s_thumbnail_is_at_normal_brightness() {
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let file = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        }
+        .make();
+
+        let (_, thumbnail) = from_video(file.path());
+
+        let thumbnail = thumbnail.expect("a thumbnail").into_rgba8();
+        assert_eq!(thumbnail.dimensions(), (320, 240));
+        let middle = thumbnail.get_pixel(160, 120).0;
+        assert!(middle[..3].iter().all(|&level| level > 230), "{middle:?}");
     }
 }

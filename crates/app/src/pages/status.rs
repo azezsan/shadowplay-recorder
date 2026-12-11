@@ -1,19 +1,22 @@
 //! The status page: the phase in words and the match id, live, the notice
 //! if something is wrong with recording, and under them the update
-//! controls.
+//! controls and a button that takes a screenshot as the hotkey does.
 //!
 //! The notice is the one the engine thread found most important
 //! (`recorder_core::notices`). It lives in an entity of its own
 //! ([`ShownNotice`]), which the app's event handler keeps current.
 
+use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, Subscription, Window};
 use recorder_core::engine::Status;
+use recorder_core::hotkeys::Action;
 use recorder_core::notices::Notice;
 
 use crate::pages::update::UpdateControls;
+use crate::settings::SettingsStore;
 
 /// The page's name on its tab.
 pub const PAGE: &str = "Status";
@@ -25,6 +28,8 @@ pub const MATCH_ID: &str = "match-id";
 pub const NO_MATCH: &str = "No match";
 /// The element id of the notice. The page has none while nothing is wrong.
 pub const NOTICE: &str = "notice";
+/// The element id of the button that takes a screenshot.
+pub const SCREENSHOT: &str = "take-screenshot";
 
 /// The notice the Status page shows, whether or not a window is open.
 #[derive(Clone)]
@@ -56,12 +61,18 @@ pub struct StatusPage {
     status: Entity<Status>,
     update: Entity<UpdateControls>,
     notice: Entity<Option<Notice>>,
+    /// How the page reaches the engine.
+    settings: Entity<SettingsStore>,
     _status_changed: Subscription,
     _notice_changed: Subscription,
 }
 
 impl StatusPage {
-    pub fn new(status: Entity<Status>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        status: Entity<Status>,
+        settings: Entity<SettingsStore>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _status_changed = cx.observe(&status, |_, _, cx| cx.notify());
         let notice = ShownNotice::of(cx);
         let _notice_changed = cx.observe(&notice, |_, _, cx| cx.notify());
@@ -69,6 +80,7 @@ impl StatusPage {
             status,
             update: cx.new(UpdateControls::new),
             notice,
+            settings,
             _status_changed,
             _notice_changed,
         }
@@ -101,5 +113,57 @@ impl Render for StatusPage {
                     .text_color(cx.theme().warning)
             }))
             .child(self.update.clone())
+            // Screenshots (#83). The engine does the rest, as for the key:
+            // the activity says what came of it.
+            .child(
+                h_flex().child(
+                    Button::new(SCREENSHOT)
+                        .label(Action::Screenshot.name())
+                        .outline()
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            page.settings.read(cx).act(Action::Screenshot);
+                        })),
+                ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use gpui_kit::TestAppContext;
+    use gpui_kit::test::TestWindowExt;
+    use recorder_core::hotkeys::Action;
+
+    use super::*;
+    use crate::app::tests::{open_page, start_app_with};
+    use crate::engine::EngineRequest;
+    use crate::library::LibraryFiles;
+    use crate::settings::SettingsStore;
+
+    #[gpui_kit::test]
+    fn the_screenshot_button_asks_the_engine_for_one_as_the_key_does(cx: &mut TestAppContext) {
+        let (requests, engine) = mpsc::channel();
+        let store = SettingsStore {
+            engine: Some(requests),
+            ..SettingsStore::detached(Default::default())
+        };
+        let _events = start_app_with(store, LibraryFiles::in_memory(), None, false, cx);
+        open_page(PAGE, cx);
+
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, cx| {
+            assert_eq!(window.find(SCREENSHOT).label(), Some("Take a screenshot"));
+            window.click(SCREENSHOT, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+
+        let asked: Vec<_> = engine.try_iter().collect();
+        assert!(
+            matches!(asked[..], [EngineRequest::Act(Action::Screenshot)]),
+            "one screenshot was asked for"
+        );
     }
 }
