@@ -1482,7 +1482,11 @@ mod tests {
             ..Settings::default()
         };
         let (f, videos) = library(saved, cx);
-        let online = video(videos.path(), "Deadlock/Deadlock 2026-12-07 20-00-00.mp4", 8);
+        let online = video(
+            videos.path(),
+            "Deadlock/Deadlock 2026-12-07 20-00-00.mp4",
+            8,
+        );
         f.library.index(|index| {
             index.made(&online, recorder_core::library::Kind::Recording);
         });

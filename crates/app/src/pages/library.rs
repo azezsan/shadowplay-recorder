@@ -67,10 +67,10 @@ use recorder_core::library::{
 };
 
 use crate::library::{LibraryFiles, Made, thumbnail};
-use recorder_core::cloud;
 use crate::player::{self, ItemRequest, PlayerEvent};
 use crate::settings::SettingsStore;
 use crate::window::SIDEBAR_WIDTH;
+use recorder_core::cloud;
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Library";

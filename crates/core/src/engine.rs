@@ -24,10 +24,10 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
+use crate::cloud::{self, Pc, Provider};
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
-use crate::cloud::{self, Pc, Provider};
 use crate::library::Item;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
@@ -2830,7 +2830,9 @@ mod tests {
         assert!(old.exists() && new.exists());
         assert_eq!(
             lines_with(log::Level::Info, "size cap"),
-            [r#"size cap: freed the local copy of "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#]
+            [
+                r#"size cap: freed the local copy of "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#
+            ]
         );
 
         // Online only now, it counts for nothing: the next run frees
@@ -2876,7 +2878,10 @@ mod tests {
 
         assert!(old.exists() && new.exists());
         assert_eq!(pc.freed(), [] as [PathBuf; 0]);
-        assert!(!storage.short, "nothing to warn about: the rule is off here");
+        assert!(
+            !storage.short,
+            "nothing to warn about: the rule is off here"
+        );
         assert_eq!(test_log::lines(log::Level::Warn), [] as [&str; 0]);
     }
 

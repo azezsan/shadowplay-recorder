@@ -244,10 +244,9 @@ pub fn automatic_reserve(folder: &Path, scope: Scope) -> u64 {
             .map(|item| item.size)
             .max(),
     };
-    largest
-        .map_or(STARTING_RESERVE, |largest| {
-            (largest as f64 * AUTOMATIC_RESERVE_FACTOR) as u64
-        })
+    largest.map_or(STARTING_RESERVE, |largest| {
+        (largest as f64 * AUTOMATIC_RESERVE_FACTOR) as u64
+    })
 }
 
 /// What keeping the free-space reserve came to.

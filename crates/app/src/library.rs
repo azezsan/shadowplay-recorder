@@ -148,7 +148,8 @@ impl LibraryFiles {
 /// not be looked for is left as it is: once it is online only no thumbnail
 /// can be made without downloading it.
 pub fn free_up_saved(files: &LibraryFiles, root: &Path, file: &Path) -> bool {
-    let frees = cloud::provider_at(&*files.cloud, root).is_some_and(|provider| provider.frees_space());
+    let frees =
+        cloud::provider_at(&*files.cloud, root).is_some_and(|provider| provider.frees_space());
     if !frees {
         return false;
     }

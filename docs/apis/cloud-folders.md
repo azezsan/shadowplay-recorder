@@ -10,13 +10,13 @@ No new crate. `windows` `0.62` with `Win32_Storage_FileSystem` and `windows-regi
 
 Only a folder that exists counts. A provider with several folders is offered once, by its first.
 
-| Provider     | Where                                                                                                                         | Source                                                                                                                                              |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| OneDrive     | The environment variables `OneDrive`, `OneDriveConsumer` and `OneDriveCommercial`, in that order                              | The reference app. Microsoft documents none of the three.                                                                                           |
-| OneDrive     | `UserFolder` (a string) in each key under `HKEY_CURRENT_USER\Software\Microsoft\OneDrive\Accounts` (`Personal`, `Business1`, …) | The reference app. Microsoft's pages name the `Accounts\Business1` key and not this value.                                                          |
-| Dropbox      | `%LOCALAPPDATA%\Dropbox\info.json`, then `%APPDATA%\Dropbox\info.json`: the `path` of `personal`, then of `business`          | Dropbox's help page documents both places and the `personal`/`business` keys with `path`.                                                           |
-| Google Drive | A built-in disk (`GetDriveTypeW` says `DRIVE_FIXED`) whose name (`GetVolumeInformationW`) is "Google Drive": `<disk>\My Drive` | The reference app. Google documents neither the disk's type nor its name.                                                                           |
-| Google Drive | `%USERPROFILE%\My Drive`                                                                                                      | The reference app: where a mirrored Google Drive is kept by default.                                                                                |
+| Provider     | Where                                                                                                                           | Source                                                                                     |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| OneDrive     | The environment variables `OneDrive`, `OneDriveConsumer` and `OneDriveCommercial`, in that order                                | The reference app. Microsoft documents none of the three.                                  |
+| OneDrive     | `UserFolder` (a string) in each key under `HKEY_CURRENT_USER\Software\Microsoft\OneDrive\Accounts` (`Personal`, `Business1`, …) | The reference app. Microsoft's pages name the `Accounts\Business1` key and not this value. |
+| Dropbox      | `%LOCALAPPDATA%\Dropbox\info.json`, then `%APPDATA%\Dropbox\info.json`: the `path` of `personal`, then of `business`            | Dropbox's help page documents both places and the `personal`/`business` keys with `path`.  |
+| Google Drive | A built-in disk (`GetDriveTypeW` says `DRIVE_FIXED`) whose name (`GetVolumeInformationW`) is "Google Drive": `<disk>\My Drive`  | The reference app. Google documents neither the disk's type nor its name.                  |
+| Google Drive | `%USERPROFILE%\My Drive`                                                                                                        | The reference app: where a mirrored Google Drive is kept by default.                       |
 
 A recordings folder belongs to a provider when it is one of that provider's folders or inside one, compared part by part without regard to case.
 
@@ -26,13 +26,13 @@ A recordings folder belongs to a provider when it is one of that provider's fold
 
 Read with `FindFirstFileW` on the file's own path, which lists it in its folder and never opens it.
 
-| Attribute                              | Value        | Read as                                                                                   |
-| -------------------------------------- | ------------ | ----------------------------------------------------------------------------------------- |
-| `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` | `0x00400000` | Online only. "Not fully present locally"; reading it fetches it.                          |
-| `FILE_ATTRIBUTE_RECALL_ON_OPEN`        | `0x00040000` | Online only. Microsoft says it "only appears in directory enumeration classes".           |
-| `FILE_ATTRIBUTE_OFFLINE`               | `0x00001000` | Online only. The older mark for content that is stored elsewhere.                         |
-| `FILE_ATTRIBUTE_UNPINNED`              | `0x00100000` | With none of the above: here, and asked to be freed ("leaving").                          |
-| `FILE_ATTRIBUTE_PINNED`                | `0x00080000` | Not read. Cleared when a file is freed.                                                   |
+| Attribute                              | Value        | Read as                                                                         |
+| -------------------------------------- | ------------ | ------------------------------------------------------------------------------- |
+| `FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS` | `0x00400000` | Online only. "Not fully present locally"; reading it fetches it.                |
+| `FILE_ATTRIBUTE_RECALL_ON_OPEN`        | `0x00040000` | Online only. Microsoft says it "only appears in directory enumeration classes". |
+| `FILE_ATTRIBUTE_OFFLINE`               | `0x00001000` | Online only. The older mark for content that is stored elsewhere.               |
+| `FILE_ATTRIBUTE_UNPINNED`              | `0x00100000` | With none of the above: here, and asked to be freed ("leaving").                |
+| `FILE_ATTRIBUTE_PINNED`                | `0x00080000` | Not read. Cleared when a file is freed.                                         |
 
 The app asks this only of files in a OneDrive or Dropbox folder, once per file per scan. Nothing in the app opens an online-only file except to download it on purpose: the library makes no thumbnail from one and shows the one cached while the file was here.
 

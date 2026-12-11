@@ -323,7 +323,9 @@ mod tests {
 
     /// A screenshot saved in a game's folder under `root`.
     fn saved_picture(root: &Path) -> PathBuf {
-        let file = root.join("Deadlock").join("Deadlock 2026-12-10 21-03-11.png");
+        let file = root
+            .join("Deadlock")
+            .join("Deadlock 2026-12-10 21-03-11.png");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         image::RgbImage::new(64, 36).save(&file).unwrap();
         file
@@ -352,7 +354,11 @@ mod tests {
         assert!(library.thumbnails.file(&items[0]).exists());
         assert_eq!(items[0].facts.unwrap().picture, Some((64, 36)));
         // What the library page shows of it comes from the cache alone.
-        assert!(crate::library::thumbnail(&items[0], &library).picture.is_some());
+        assert!(
+            crate::library::thumbnail(&items[0], &library)
+                .picture
+                .is_some()
+        );
     }
 
     #[test]
