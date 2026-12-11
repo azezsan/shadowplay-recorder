@@ -44,6 +44,8 @@ mod site_window;
 mod tray;
 mod update;
 mod window;
+// The editor (#61).
+mod editor;
 
 // The renderer (#60).
 mod renderer;

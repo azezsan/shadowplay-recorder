@@ -22,9 +22,11 @@
 //! the last one in [`Playback::close`]: a view must call that when it is
 //! done with a video, since dropping the value cannot reach GPUI.
 
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
 use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
@@ -36,6 +38,8 @@ pub struct Playback {
     player: Player,
     /// The picture on show.
     picture: Option<Arc<RenderImage>>,
+    /// When the video first shows the picture on show (#61).
+    starts: Option<Duration>,
     heard: bool,
     /// The room the window has for a picture, which the renderer on the
     /// decoder thread reads.
@@ -126,6 +130,7 @@ impl Playback {
         Ok(Self {
             player,
             picture: None,
+            starts: None,
             heard,
             room,
         })
@@ -144,6 +149,7 @@ impl Playback {
     pub fn follow_the_clock(&mut self, window: &mut Window) -> bool {
         self.room.set(room_in(window));
         if let Some(picture) = self.player.take_picture() {
+            self.starts = Some(picture.starts);
             let old = self.picture.replace(render_image(picture));
             if let Some(old) = old {
                 // Without this GPUI keeps every picture's texture.
@@ -178,6 +184,52 @@ impl Playback {
         if let Some(picture) = self.picture {
             cx.drop_image(picture, None);
         }
+    }
+}
+
+// The editor's preview (#61).
+impl Playback {
+    /// Opens `parts` of `video`, each a stretch of time in the file, to
+    /// play one after another as one video: paused on the first picture
+    /// and heard, as [`open`](Self::open) does a whole video. Every time
+    /// its player takes or gives is a time in that result.
+    pub fn open_parts(
+        video: &Path,
+        parts: Vec<Range<Duration>>,
+        cx: &mut App,
+    ) -> Result<Self, Error> {
+        // Whatever played before stops before this starts.
+        sound::connect(None, cx);
+        let room = Room::unknown();
+        let renderer = crate::renderer::shared();
+        let options = PlayerOptions {
+            sound: sound::format(cx),
+            keep_hdr: renderer.is_some(),
+            ..PlayerOptions::default()
+        };
+        let finish = match &renderer {
+            Some(renderer) => drawn_by(renderer, room.clone()),
+            None => Box::new(|picture| picture),
+        };
+        let player = Player::open_parts(video, options, parts, finish)?;
+        let loudness = sound::loudness(cx);
+        player.set_volume(loudness.volume);
+        player.set_muted(loudness.muted);
+        sound::connect(Some(player.sound_feed()), cx);
+        Ok(Self {
+            player,
+            picture: None,
+            starts: None,
+            heard: true,
+            room,
+        })
+    }
+
+    /// When the video first shows the picture on show: where a cut made
+    /// "here" belongs. `None` while the picture for where the video was
+    /// opened or moved to is still on its way.
+    pub fn shown_from(&self) -> Option<Duration> {
+        self.starts.filter(|_| !self.player.picture_due())
     }
 }
 

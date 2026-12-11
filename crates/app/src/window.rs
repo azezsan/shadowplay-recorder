@@ -1,6 +1,6 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, and above that
-//! the share panel.
+//! shown, above both the player while a video is open, above that the
+//! editor while a video is edited, and above them all the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -29,6 +29,8 @@ use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 use crate::share::{ShareEvent, ShareView};
+// The editor (#61).
+use crate::editor::{EditorEvent, EditorView};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -72,6 +74,9 @@ pub struct MainWindow {
     /// What became of the last save of a clip, for a few seconds.
     confirmation: Entity<instant_replay::Shown>,
     _confirmation_changed: Subscription,
+    /// Drawn over the pages and the player while a video is edited (#61).
+    editor: Entity<EditorView>,
+    _editor_closed: Subscription,
 }
 
 impl MainWindow {
@@ -98,6 +103,7 @@ impl MainWindow {
             )
         });
         let share_settings = settings.clone();
+        let (editor_settings, editor_files) = (settings.clone(), library_files.clone());
         let replay_settings = settings.clone();
         let confirmation = Confirmation::of(cx);
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
@@ -158,6 +164,11 @@ impl MainWindow {
                 if event.request == crate::player::ItemRequest::Share {
                     return crate::share::open(event.path.clone(), cx);
                 }
+                // Editing is the editor's (#61). The player plays only
+                // what is here, so there is nothing to download.
+                if event.request == crate::player::ItemRequest::Edit {
+                    return crate::editor::open(event.path.clone(), cx);
+                }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
@@ -168,6 +179,15 @@ impl MainWindow {
             let player = player.clone();
             move |_, event: &ShareEvent, cx| match event {
                 ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
+        // The editor (#61), and the player under it getting the keyboard
+        // and the sound back when it is left.
+        let editor = cx.new(|cx| EditorView::new(editor_settings, editor_files, cx));
+        let editor_closed = cx.subscribe(&editor, {
+            let player = player.clone();
+            move |_, event: &EditorEvent, cx| match event {
+                EditorEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
         cx.new(|cx| Self {
@@ -181,6 +201,8 @@ impl MainWindow {
             _share_closed: share_closed,
             _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
             confirmation,
+            editor,
+            _editor_closed: editor_closed,
         })
     }
 
@@ -256,6 +278,9 @@ impl Render for MainWindow {
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            // The editor (#61) is over the player and under the share
+            // panel.
+            .child(self.editor.clone())
             .child(self.share.clone())
     }
 }

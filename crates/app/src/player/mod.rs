@@ -34,7 +34,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, Keystroke,
@@ -402,7 +402,8 @@ impl PlayerView {
         if let Some(request) = about_the_item {
             // The share panel opens over the player, with a preview of
             // its own.
-            if request == ItemRequest::Share
+            // So does the editor (#61).
+            if matches!(request, ItemRequest::Share | ItemRequest::Edit)
                 && let Some(player) = self.player()
             {
                 player.pause();
@@ -660,13 +661,13 @@ impl Render for PlayerView {
                     .label("Share")
                     .on_click(ask(Request::Share)),
             )
-            // Editing does not exist yet.
+            // Opens the editor over the player (#61).
             .child(
                 Button::new(EDIT)
                     .ghost()
                     .icon(IconName::Scissors)
                     .label("Edit")
-                    .disabled(true),
+                    .on_click(ask(Request::Edit)),
             )
             .child(
                 Button::new(SHOW_IN_FOLDER)
