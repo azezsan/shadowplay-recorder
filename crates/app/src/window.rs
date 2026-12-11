@@ -1,12 +1,14 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, and above that
-//! the share panel.
+//! shown, above both the player while a video is open or the picture
+//! viewer while a screenshot is, above those the share panel, and above
+//! everything the card that sends to a phone.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
 //! size.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::label::Label;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
@@ -19,6 +21,7 @@ use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
 use crate::pages::hotkeys::{self, HotkeysPage};
+use crate::pages::instant_replay::{self, Confirmation, InstantReplayPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::quality::{self, QualityPage};
 use crate::pages::settings::{self, SettingsPage};
@@ -26,7 +29,9 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
+use crate::share::phone::{PhoneEvent, PhoneView};
 use crate::share::{ShareEvent, ShareView};
+use crate::viewer::PictureView;
 
 // Posting (#53).
 use crate::pages::accounts::{self, AccountsPage};
@@ -68,9 +73,21 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over the sidebar and the page while a screenshot is open
+    /// (#41).
+    viewer: Entity<PictureView>,
+    _asked_in_the_viewer: Subscription,
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
+    /// What became of the last save of a clip, for a few seconds.
+    confirmation: Entity<instant_replay::Shown>,
+    _confirmation_changed: Subscription,
+    // Send to phone (#51).
+    /// The card with the QR code, drawn over everything, the share panel
+    /// too.
+    phone: Entity<PhoneView>,
+    _phone_closed: Subscription,
 
     // Posting (#53).
     /// The status line under the pages, while there is a post.
@@ -101,6 +118,9 @@ impl MainWindow {
             )
         });
         let share_settings = settings.clone();
+        let replay_settings = settings.clone();
+        let confirmation = Confirmation::of(cx);
+        let phone_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
@@ -140,6 +160,12 @@ impl MainWindow {
                 IconName::SlidersHorizontal,
                 cx.new(|cx| QualityPage::new(settings, window, cx)),
             ),
+            // Instant replay (#81).
+            Page::new(
+                instant_replay::PAGE,
+                IconName::Rewind,
+                cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
+            ),
             // The sites' accounts (#53).
             Page::new(
                 accounts::PAGE,
@@ -162,6 +188,14 @@ impl MainWindow {
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
+        // The picture viewer (#41) asks about its item the same way.
+        let viewer = cx.new(PictureView::new);
+        let asked_in_the_viewer = cx.subscribe(&viewer, {
+            let library = library.clone();
+            move |_, event: &PlayerEvent, cx| {
+                library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
         // The share panel, and the player under it getting the keyboard
         // and the sound back when the panel closes.
         let share = cx.new(|cx| ShareView::new(share_settings, cx));
@@ -171,6 +205,18 @@ impl MainWindow {
                 ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
+        // Send to phone (#51). What was under the card gets the keyboard
+        // back when it closes: the share panel, or else the player.
+        let phone = cx.new(|cx| PhoneView::new(phone_settings, cx));
+        let phone_closed = cx.subscribe(&phone, {
+            let (share, player) = (share.clone(), player.clone());
+            move |_, event: &PhoneEvent, cx| match event {
+                PhoneEvent::Closed if share.read(cx).is_open() => {
+                    share.update(cx, ShareView::uncovered);
+                }
+                PhoneEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
         cx.new(|cx| Self {
             pages,
             shown: 0,
@@ -178,8 +224,14 @@ impl MainWindow {
             settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
+            viewer,
+            _asked_in_the_viewer: asked_in_the_viewer,
             share,
             _share_closed: share_closed,
+            _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
+            confirmation,
+            phone,
+            _phone_closed: phone_closed,
             post_line: cx.new(|cx| PostLine::new(line::MAIN, cx)),
         })
     }
@@ -208,6 +260,26 @@ impl Render for MainWindow {
                 .active(place == self.shown)
                 .on_click(move |_, _, cx| window.update(cx, |window, cx| window.show(place, cx)))
         });
+        let theme = cx.theme();
+        let confirmation = self.confirmation.read(cx).said.clone().map(|said| {
+            let colour = if said.saved {
+                theme.success
+            } else {
+                theme.warning
+            };
+            div()
+                .w_full()
+                .px_6()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    Label::new(said.text)
+                        .id(instant_replay::CONFIRMATION)
+                        .text_sm()
+                        .text_color(colour),
+                )
+        });
         let sidebar = Sidebar::new(PAGES)
             .collapsible(SidebarCollapsible::None)
             .w(SIDEBAR_WIDTH)
@@ -218,11 +290,18 @@ impl Render for MainWindow {
             .bg(cx.theme().background)
             .child(sidebar)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.pages[self.shown].view.clone()),
+                    .children(confirmation)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.pages[self.shown].view.clone()),
+                    ),
             );
         // The pages, and under them the line that follows a post (#53).
         let pages = v_flex()
@@ -234,7 +313,9 @@ impl Render for MainWindow {
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.viewer.clone())
             .child(self.share.clone())
+            .child(self.phone.clone())
     }
 }
 

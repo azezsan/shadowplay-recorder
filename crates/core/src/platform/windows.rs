@@ -21,7 +21,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLogicalDrives,
+    GetVolumeInformationW, SetFileAttributesW, VerQueryValueW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -1127,6 +1129,124 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     pressed
 }
 
+// Cloud folders (#47). What is relied on is in `docs/apis/cloud-folders.md`.
+
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    use windows_registry::CURRENT_USER;
+
+    let Ok(accounts) = CURRENT_USER.open("Software\\Microsoft\\OneDrive\\Accounts") else {
+        return Vec::new();
+    };
+    let Ok(names) = accounts.keys() else {
+        return Vec::new();
+    };
+    names
+        .filter_map(|name| accounts.open(name).ok())
+        .filter_map(|account| account.get_string("UserFolder").ok())
+        .filter(|folder| !folder.trim().is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    /// `GetDriveTypeW`'s answer for a disk that cannot be removed.
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: the call takes nothing and returns a bit for each letter.
+    let letters = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| letters & (1 << bit) != 0)
+        .filter_map(|bit| {
+            let root = format!("{}:\\", char::from(b'A' + bit));
+            let root_wide = wide(&root);
+            let mut label = [0u16; 261];
+            // SAFETY: `root_wide` is NUL-terminated and outlives both
+            // calls, and `label` is a writable buffer whose length the
+            // slice carries.
+            let named = unsafe {
+                if GetDriveTypeW(PCWSTR(root_wide.as_ptr())) != DRIVE_FIXED {
+                    return None;
+                }
+                GetVolumeInformationW(
+                    PCWSTR(root_wide.as_ptr()),
+                    Some(&mut label),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            named.ok()?;
+            Some(crate::cloud::Drive {
+                root: PathBuf::from(root),
+                label: text(&label),
+            })
+        })
+        .collect()
+}
+
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
+const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    use crate::cloud::Presence;
+
+    let path = wide(file);
+    let mut found = WIN32_FIND_DATAW::default();
+    // The attributes come from the folder's listing, not from the file:
+    // one of the recall attributes shows only there, and the file itself
+    // is never opened.
+    // SAFETY: `path` is NUL-terminated and outlives the call, `found` is
+    // writable, and the search is closed as soon as it is opened.
+    let listed = unsafe {
+        FindFirstFileW(PCWSTR(path.as_ptr()), &mut found).map(|search| {
+            let _ = FindClose(search);
+        })
+    };
+    if listed.is_err() {
+        return Presence::Here;
+    }
+    let attributes = found.dwFileAttributes;
+    const NOT_HERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_OFFLINE;
+    if attributes & NOT_HERE != 0 {
+        Presence::OnlineOnly
+    } else if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+        Presence::Leaving
+    } else {
+        Presence::Here
+    }
+}
+
+/// Sets and clears pin attributes of `file`, leaving its others alone.
+fn change_pin(file: &Path, set: u32, clear: u32) -> io::Result<()> {
+    let path = wide(file);
+    // SAFETY: `path` is NUL-terminated and outlives both calls.
+    unsafe {
+        let attributes = GetFileAttributesW(PCWSTR(path.as_ptr()));
+        if attributes == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        let wanted = (attributes | set) & !clear;
+        if wanted == attributes {
+            return Ok(());
+        }
+        SetFileAttributesW(PCWSTR(path.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(wanted))
+            .map_err(io::Error::from)
+    }
+}
+
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    change_pin(file, FILE_ATTRIBUTE_UNPINNED, FILE_ATTRIBUTE_PINNED)
+}
+
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    change_pin(file, 0, FILE_ATTRIBUTE_UNPINNED)
+}
+
 // Sharing (#49).
 
 /// The clipboard format of a list of files, and of what pasting them is
@@ -1348,4 +1468,165 @@ pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
         state.Gamepad.bLeftTrigger,
         state.Gamepad.bRightTrigger,
     ))
+}
+
+// Sharing: a file dragged into another app (#50). See
+// `docs/apis/drag-out.md`.
+
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, DROPEFFECT_NONE, OleInitialize, OleUninitialize,
+    };
+    use windows::Win32::UI::Shell::{BHID_DataObject, SHDoDragDrop};
+
+    let failed = |e: windows::core::Error| io::Error::other(e.message());
+    let path = wide(file);
+    // SAFETY: OLE is counted for each thread. The window's thread has it
+    // already, for files dropped into the window, and then this only adds
+    // one to the count; either way it is given back below.
+    unsafe { OleInitialize(None) }.map_err(failed)?;
+    // SAFETY: `path` ends in a zero and outlives the calls. The shell's
+    // own description of the file is what Explorer drags, and the shell
+    // supplies the drop source and the picture under the pointer. Only a
+    // copy is offered, so no app can move the file away.
+    let dropped = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None)
+            .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+            .and_then(|data| SHDoDragDrop(None, &data, None, DROPEFFECT_COPY))
+    };
+    // SAFETY: pairs with the `OleInitialize` above, on the same thread.
+    unsafe { OleUninitialize() };
+    dropped
+        .map(|effect| effect != DROPEFFECT_NONE)
+        .map_err(failed)
+}
+
+// Instant replay (#81).
+/// The PC's memory, from `GlobalMemoryStatusEx`: all of it, and what is
+/// free now.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is a valid structure with its length set, which is
+    // all the call asks for.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(crate::instant_replay::Memory {
+        total: status.ullTotalPhys,
+        free: status.ullAvailPhys,
+    })
+}
+
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, as
+/// `GetAdaptersAddresses` lists them. Empty when Windows does not say.
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
+        GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IF_TYPE_PPP, IF_TYPE_SOFTWARE_LOOPBACK,
+        IF_TYPE_TUNNEL, IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+    const ERROR_BUFFER_OVERFLOW: u32 = 111;
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_DNS_SERVER;
+    // Windows asks for 15 kB to begin with, and says how much it needs
+    // when that is too little. Eight-byte words keep the list aligned.
+    let mut bytes: u32 = 16 * 1024;
+    let mut list: Vec<u64> = Vec::new();
+    let mut listed = false;
+    for _ in 0..3 {
+        list = vec![0u64; (bytes as usize).div_ceil(8)];
+        // SAFETY: `list` is at least `bytes` long and aligned for the
+        // structure, and `bytes` is a valid place for the size needed.
+        let result = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_INET.0),
+                flags,
+                None,
+                Some(list.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>()),
+                &mut bytes,
+            )
+        };
+        if result == ERROR_SUCCESS.0 {
+            listed = true;
+            break;
+        }
+        if result != ERROR_BUFFER_OVERFLOW {
+            break;
+        }
+    }
+    if !listed {
+        return Vec::new();
+    }
+    let text = |text: PWSTR| {
+        if text.is_null() {
+            return String::new();
+        }
+        // SAFETY: Windows wrote a NUL-ended string that lives in `list`.
+        unsafe { text.to_string() }.unwrap_or_default()
+    };
+    let mut adapters = Vec::new();
+    let mut next = list.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+    while !next.is_null() {
+        // SAFETY: the first entry is at the start of `list`, which
+        // Windows filled, and each `Next` points to another entry inside
+        // `list` or is null. `list` is not touched while they are read.
+        let adapter = unsafe { &*next };
+        let mut addresses = Vec::new();
+        let mut unicast = adapter.FirstUnicastAddress;
+        while !unicast.is_null() {
+            // SAFETY: as above: an entry inside `list`, or null.
+            let entry = unsafe { &*unicast };
+            let address = entry.Address.lpSockaddr;
+            // SAFETY: the address is inside `list` and at least a
+            // `SOCKADDR`, whose family says what else it is.
+            if !address.is_null() && unsafe { (*address).sa_family } == AF_INET {
+                // SAFETY: the family says this is an IPv4 address, whose
+                // four bytes lie in the order they are written in.
+                let v4 = unsafe { (*address.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr };
+                addresses.push(std::net::Ipv4Addr::from(v4.to_ne_bytes()));
+            }
+            unicast = entry.Next;
+        }
+        adapters.push(crate::share::phone::Adapter {
+            name: text(adapter.FriendlyName),
+            description: text(adapter.Description),
+            up: adapter.OperStatus == IfOperStatusUp,
+            tunnel: matches!(
+                adapter.IfType,
+                IF_TYPE_TUNNEL | IF_TYPE_PPP | IF_TYPE_SOFTWARE_LOOPBACK
+            ),
+            gateway: !adapter.FirstGatewayAddress.is_null(),
+            addresses,
+        });
+        next = adapter.Next;
+    }
+    adapters
+}
+
+/// Leaves the window with this handle out of screen captures, or puts it
+/// back. False when Windows refused.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    };
+
+    let affinity = if hidden {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    // SAFETY: the call takes a window handle by value and fails for one
+    // that is not a window of this process.
+    unsafe { SetWindowDisplayAffinity(HWND(window as *mut c_void), affinity) }.is_ok()
 }

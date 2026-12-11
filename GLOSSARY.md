@@ -152,6 +152,14 @@ _Avoid_: Replay buffer, buffer
 A short video saved from instant replay or cut from a recording. A clip is not a recording.
 _Avoid_: Highlight, replay
 
+**Quick clip**:
+A second, shorter save of instant replay, on a hotkey of its own: the last 30 seconds unless the player chose another length. Off until turned on.
+_Avoid_: Short clip, mini clip
+
+**Confirmation**:
+The line the window shows for a few seconds after a save of instant replay: the clip's name, or why no clip was saved.
+_Avoid_: Toast, popup
+
 **Screenshot**:
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot
@@ -189,7 +197,7 @@ How long recording continues after a match ends, to capture the post-match scree
 The folder that holds one folder per game, each with that game's recordings. It is the library's root, and the retention rule applies to the recordings in every game's folder. In today's app it is instead the one folder ShadowPlay is set to save a game's recordings in; the new app moves such a setting up to that folder's parent the first time it runs.
 
 **Retention rule**:
-How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
+How the app decides when to delete the oldest recordings: either the size cap or fill the disk. In a cloud folder a rule never deletes: in OneDrive and Dropbox it frees the oldest local copies, and in Google Drive it does nothing.
 _Avoid_: Mode, policy
 
 **Size cap**:
@@ -242,6 +250,10 @@ _Avoid_: Database, catalogue
 The small picture on an item's card, made by the app from the file and cached in the app's data folder.
 _Avoid_: Preview, poster
 
+**Hover preview**:
+The silent, looping video a card plays in place of its thumbnail while the pointer rests on it.
+_Avoid_: Preview (alone), live thumbnail
+
 **Card**:
 One item as the library page shows it: its thumbnail, title, when it was made and its size.
 _Avoid_: Tile, cell
@@ -254,6 +266,25 @@ _Avoid_: Pinned, favourite, protected
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
 
+**Cloud folder**:
+A recordings folder inside the folder of OneDrive, Dropbox or Google Drive. The provider's own program uploads what is in it; the app never uploads.
+_Avoid_: Synced folder, backup folder
+
+**Provider**:
+OneDrive, Dropbox or Google Drive, as the owner of a cloud folder.
+_Avoid_: Cloud service, sync client
+
+**Local copy**:
+The content of a file in a cloud folder, as far as it is on the PC's disk.
+
+**Online only**:
+Said of a file in a cloud folder whose content is in the cloud and not on the PC. It is listed with the thumbnail cached while it was here, and is downloaded before it is played or edited.
+_Avoid_: Dehydrated, placeholder, offline
+
+**Free up space**:
+Asking the provider to make a file online only once it is uploaded. The setting of that name does it after each save. In OneDrive and Dropbox a retention rule does it to the oldest local copies in place of deleting.
+_Avoid_: Dehydrate, unpin, evict
+
 **Share panel**:
 What opens over the window to share one video: its picture, the trim strip, and a tile for each place it can go. Copy is the first tile.
 _Avoid_: Share dialog, share sheet
@@ -265,6 +296,22 @@ _Avoid_: Timeline, scrubber
 **Copy size**:
 The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
 _Avoid_: Preset, quality
+
+**Drag out**:
+Dragging a card of the library, or the handle in the share panel's Copy tile, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
+_Avoid_: Export, drop
+
+**Send to phone**:
+Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
+_Avoid_: Phone transfer, AirDrop, cast
+
+**Phone card**:
+What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
+_Avoid_: QR dialog, phone panel
+
+**Code**:
+The QR code on the phone card and the one-time address it stands for. It is good for ten minutes and for the first phone that opens it.
+_Avoid_: Link, token, PIN
 
 ### Playing
 
@@ -285,8 +332,16 @@ The view that plays one video over the whole window, opened from a card of the l
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
-The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides while a video plays and the mouse rests.
 _Avoid_: Toolbar, control strip
+
+**Sound menu**:
+The player's choice of which sound track is heard: all sounds, or one named track. It is there only for a video with several sound tracks.
+_Avoid_: Audio menu, track picker
+
+**Picture viewer**:
+The view that shows one screenshot over the whole window, opened from a card of the library and closed back to it. Videos open in the player instead.
+_Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:
 How many times as fast as it was recorded a video plays. 1 is as recorded.

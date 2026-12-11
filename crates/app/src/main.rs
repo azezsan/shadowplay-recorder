@@ -43,6 +43,8 @@ mod share;
 mod site_window;
 mod tray;
 mod update;
+// The picture viewer (#41).
+mod viewer;
 mod window;
 
 // The renderer (#60).
@@ -222,6 +224,10 @@ fn main() -> ExitCode {
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
                 share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
+                // The seek bar's ticks (#41) are read from the file the
+                // engine writes marks to.
+                let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
+                player::marks::keep_in(marks_file, cx);
                 // Posting (#53): what it remembers and the copies it makes.
                 // Before the window, which holds on to it.
                 posting::init(&folder.join(DATA_FOLDER), cx);

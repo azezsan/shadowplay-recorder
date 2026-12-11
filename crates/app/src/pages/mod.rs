@@ -13,6 +13,8 @@ pub mod sound;
 pub mod status;
 pub mod test_recording;
 pub mod update;
+// Instant replay (#81).
+pub mod instant_replay;
 
 // Posting (#53).
 pub mod accounts;

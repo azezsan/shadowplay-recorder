@@ -182,6 +182,33 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
 
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    Vec::new()
+}
+
+pub fn cloud_presence(_file: &Path) -> crate::cloud::Presence {
+    crate::cloud::Presence::Here
+}
+
+pub fn free_up_cloud_file(_file: &Path) -> io::Result<()> {
+    Err(no_cloud_files())
+}
+
+pub fn keep_cloud_file_here(_file: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+fn no_cloud_files() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "freeing a cloud file's local copy is only available on Windows",
+    )
+}
+
 // Sharing (#49).
 
 pub fn copy_file_to_clipboard(file: &std::path::Path) -> std::io::Result<()> {
@@ -216,4 +243,45 @@ pub fn main_screen_hdr() -> Option<super::HdrScreen> {
 
 pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
     None
+}
+
+// Sharing: a file dragged into another app (#50).
+
+pub fn drag_file_out(_file: &std::path::Path) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a file can be dragged into another app only on Windows",
+    ))
+}
+
+// Instant replay (#81).
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    None
+}
+
+// Send to phone (#51).
+
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    // What agents run the app on: the address the system would send
+    // from, found by aiming a socket at an address kept for examples.
+    // Nothing is sent.
+    let address = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    });
+    match address {
+        Ok(std::net::SocketAddr::V4(address)) => vec![crate::share::phone::Adapter {
+            name: "default route".into(),
+            description: String::new(),
+            up: true,
+            tunnel: false,
+            gateway: true,
+            addresses: vec![*address.ip()],
+        }],
+        _ => Vec::new(),
+    }
+}
+
+pub fn hide_window_from_capture(_window: isize, _hidden: bool) -> bool {
+    false
 }

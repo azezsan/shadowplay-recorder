@@ -297,6 +297,8 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
 
     assert_eq!(shown(WHERE_TO, cx), "Where to?");
     assert_eq!(label(COPY, cx), "Copy");
+    // Send to phone (#51).
+    assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
     let unbuilt = [
         "TikTok",
@@ -304,7 +306,6 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
         "YouTube",
         "Everywhere",
         "Temporary link",
-        "Send to phone",
     ];
     for tile in unbuilt {
         let there = in_window(cx, |window, _| window.try_find_by_label(tile).is_some());

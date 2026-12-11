@@ -13,6 +13,11 @@
 //! A rule deletes for good: a file in the Recycle Bin still fills the
 //! disk. Each deletion is logged, which writes it to the activity.
 //!
+//! In a cloud folder ([`Scope::Cloud`]) a rule never deletes, because a
+//! file deleted there is deleted from the cloud. In OneDrive and Dropbox
+//! it counts only the local copies and asks the provider to free the
+//! oldest, which stay in the cloud. In Google Drive it does nothing.
+//!
 //! Beside the rules are what the settings page says about them
 //! ([`Usage`], [`usage_text`], [`limit_text`]) and when the warning about
 //! a nearly full disk is due ([`LowDisk`]).
@@ -21,6 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::cloud::{Pc, Presence, Provider};
 use crate::library::{self, Index, Item, Kind};
 use crate::recorder::has_extension;
 
@@ -47,6 +53,28 @@ pub enum Scope<'a> {
     /// may delete ([`deletable`]), wherever under the recordings folder
     /// they are.
     Library(&'a [Item]),
+    /// The library's items in the folder of a cloud provider: the local
+    /// copies of those a rule may delete, which it frees instead. In a
+    /// folder of a provider that frees nothing, none.
+    Cloud {
+        items: &'a [Item],
+        provider: Provider,
+        pc: &'a dyn Pc,
+    },
+}
+
+impl Scope<'_> {
+    /// True where a rule has nothing it may do.
+    fn is_left_alone(&self) -> bool {
+        matches!(self, Self::Cloud { provider, .. } if !provider.frees_space())
+    }
+}
+
+/// True for an item a retention rule counts: one it may delete whose
+/// content is on this PC. A file that is online only, or on its way there,
+/// uses no space a rule could free.
+fn counted(item: &Item) -> bool {
+    deletable(item) && item.presence == Presence::Here
 }
 
 /// True for an item a retention rule may delete, and so counts: a
@@ -97,9 +125,10 @@ fn videos_in(folder: &Path) -> Vec<Video> {
 fn videos(folder: &Path, scope: Scope, keep_since: Option<SystemTime>) -> Vec<Video> {
     let mut videos = match scope {
         Scope::Folder => videos_in(folder),
-        Scope::Library(items) => items
+        Scope::Cloud { .. } if scope.is_left_alone() => Vec::new(),
+        Scope::Library(items) | Scope::Cloud { items, .. } => items
             .iter()
-            .filter(|item| deletable(item))
+            .filter(|item| counted(item))
             .map(|item| Video {
                 modified: item.modified,
                 size: item.size,
@@ -116,12 +145,32 @@ fn name(video: &Video) -> &std::ffi::OsStr {
     video.path.file_name().unwrap_or_default()
 }
 
-/// Deletes `video` for good, returning whether it went.
+/// Deletes `video` for good, returning whether it went. In a cloud folder
+/// its local copy is freed instead, and the file stays.
 fn delete(video: &Video, scope: Scope, rule: &str) -> bool {
+    if let Scope::Cloud { pc, .. } = scope {
+        return match pc.free_up(&video.path) {
+            Ok(()) => {
+                log::info!(
+                    "{rule}: freed the local copy of {:?} ({:.2} GB)",
+                    name(video),
+                    video.size as f64 / GIB as f64
+                );
+                true
+            }
+            Err(e) => {
+                log::warn!(
+                    "{rule}: could not free the local copy of {:?}: {e}",
+                    name(video)
+                );
+                false
+            }
+        };
+    }
     let gone = match scope {
         Scope::Folder => fs::remove_file(&video.path).map_err(|e| e.to_string()),
         // Only ever a plain file: never a folder or a link.
-        Scope::Library(_) => {
+        Scope::Library(_) | Scope::Cloud { .. } => {
             let removed = library::delete_permanently(std::slice::from_ref(&video.path));
             match removed.failed.into_iter().next() {
                 Some((_, why)) => Err(why),
@@ -182,14 +231,22 @@ fn is_match_recording(path: &Path) -> bool {
 /// match recording; in the library it is the largest recording or clip a
 /// rule may delete, of any game.
 pub fn automatic_reserve(folder: &Path, scope: Scope) -> u64 {
-    videos(folder, scope, None)
-        .iter()
-        .filter(|v| matches!(scope, Scope::Library(_)) || is_match_recording(&v.path))
-        .map(|v| v.size)
-        .max()
-        .map_or(STARTING_RESERVE, |largest| {
-            (largest as f64 * AUTOMATIC_RESERVE_FACTOR) as u64
-        })
+    let largest = match scope {
+        Scope::Folder => videos(folder, scope, None)
+            .iter()
+            .filter(|v| is_match_recording(&v.path))
+            .map(|v| v.size)
+            .max(),
+        // An online-only recording is as large as the next one will be.
+        Scope::Library(items) | Scope::Cloud { items, .. } => items
+            .iter()
+            .filter(|item| deletable(item))
+            .map(|item| item.size)
+            .max(),
+    };
+    largest.map_or(STARTING_RESERVE, |largest| {
+        (largest as f64 * AUTOMATIC_RESERVE_FACTOR) as u64
+    })
 }
 
 /// What keeping the free-space reserve came to.
@@ -213,7 +270,7 @@ pub fn keep_reserve(
     reserve: u64,
     keep_since: Option<SystemTime>,
 ) -> ReserveOutcome {
-    if free >= reserve {
+    if free >= reserve || scope.is_left_alone() {
         return ReserveOutcome::Kept;
     }
     let needed = reserve - free;
@@ -260,8 +317,12 @@ pub struct Usage {
     pub library: u64,
     /// The kept items among them.
     pub kept: u64,
-    /// What a retention rule counts and may delete ([`deletable`]).
+    /// What a retention rule counts and may delete ([`deletable`]): in a
+    /// cloud folder, only the local copies.
     pub counted: u64,
+    /// The items whose content is only in the cloud. They are part of
+    /// `library` and use no space on the disk.
+    pub online_only: u64,
 }
 
 impl Usage {
@@ -276,7 +337,8 @@ impl Usage {
         Self {
             library: sum(|_| true),
             kept: sum(|item| item.kept),
-            counted: sum(deletable),
+            counted: sum(counted),
+            online_only: sum(Item::is_online_only),
         }
     }
 }
@@ -284,8 +346,8 @@ impl Usage {
 /// The library's size and how much of it is kept, in words.
 pub fn usage_text(usage: &Usage) -> String {
     let size = library::size_text;
-    if usage.library == 0 {
-        "The library is empty.".into()
+    let mut text = if usage.library == 0 {
+        return "The library is empty.".into();
     } else if usage.kept == 0 {
         format!(
             "The library uses {}. Nothing in it is kept.",
@@ -297,7 +359,14 @@ pub fn usage_text(usage: &Usage) -> String {
             size(usage.library),
             size(usage.kept)
         )
+    };
+    if usage.online_only > 0 {
+        text.push_str(&format!(
+            " {} of it is online only.",
+            size(usage.online_only)
+        ));
     }
+    text
 }
 
 /// Where a retention rule's limit is.
@@ -310,11 +379,71 @@ pub enum Limit<'a> {
     FillDisk { disk: Option<(&'a str, u32)> },
 }
 
+/// What every limit's sentence calls the items a rule counts.
+const WHAT: &str = "what the app recorded and you have not kept";
+
 /// What a retention rule counts of the library and where its limit is, in
 /// words: how the user knows when deletion will start.
 pub fn limit_text(usage: &Usage, limit: Limit) -> String {
+    limit_text_in(usage, limit, None)
+}
+
+/// [`limit_text`] for a recordings folder in `provider`'s folder, where a
+/// rule frees local copies or does nothing.
+pub fn limit_text_in(usage: &Usage, limit: Limit, provider: Option<Provider>) -> String {
     let counted = library::size_text(usage.counted);
-    const WHAT: &str = "what the app recorded and you have not kept";
+    let Some(provider) = provider else {
+        return plain_limit_text(&counted, usage, limit);
+    };
+    let cloud = provider.name();
+    if let Some(why) = does_nothing_text(provider) {
+        return why;
+    }
+    match limit {
+        Limit::SizeCap(cap) => {
+            let cap_text = library::size_text(cap);
+            if usage.counted > cap {
+                format!(
+                    "The size cap counts {counted}: the local copies of {WHAT}. That is over \
+                     {cap_text}, so the oldest are freed after the next game closes. They stay \
+                     in {cloud}."
+                )
+            } else {
+                format!(
+                    "The size cap counts {counted}: the local copies of {WHAT}. Past {cap_text} \
+                     it frees the oldest, which stay in {cloud}."
+                )
+            }
+        }
+        Limit::FillDisk { disk } => format!(
+            "Fill the disk may free {counted}: the local copies of {WHAT}. It frees the oldest \
+             {}. They stay in {cloud}.",
+            when_text(disk)
+        ),
+    }
+}
+
+/// Why no retention rule runs in `provider`'s folder, for a provider that
+/// frees nothing. `None` for one where a rule frees local copies.
+pub fn does_nothing_text(provider: Provider) -> Option<String> {
+    (!provider.frees_space()).then(|| {
+        format!(
+            "The retention rule does nothing in a {} folder, because deleting a file there \
+             deletes it from the cloud.",
+            provider.name()
+        )
+    })
+}
+
+/// When fill the disk acts, in words.
+fn when_text(disk: Option<(&str, u32)>) -> String {
+    match disk {
+        Some((disk, reserve_gb)) => format!("when {disk} has under {reserve_gb} GB free"),
+        None => "when the disk runs short of its free-space reserve".into(),
+    }
+}
+
+fn plain_limit_text(counted: &str, usage: &Usage, limit: Limit) -> String {
     match limit {
         Limit::SizeCap(cap) => {
             let cap_text = library::size_text(cap);
@@ -330,12 +459,7 @@ pub fn limit_text(usage: &Usage, limit: Limit) -> String {
             }
         }
         Limit::FillDisk { disk } => {
-            let when = match disk {
-                Some((disk, reserve_gb)) => {
-                    format!("when {disk} has under {reserve_gb} GB free")
-                }
-                None => "when the disk runs short of its free-space reserve".into(),
-            };
+            let when = when_text(disk);
             format!("Fill the disk may delete {counted}: {WHAT}. It deletes the oldest {when}.")
         }
     }
@@ -649,6 +773,7 @@ mod tests {
                 library: 19 * MIB,
                 kept: 12 * MIB,
                 counted: 6 * MIB,
+                online_only: 0,
             }
         );
         assert_eq!(Usage::of(&[]), Usage::default());
@@ -660,6 +785,7 @@ mod tests {
             library: 212 * GIB,
             kept: 40 * GIB,
             counted: 150 * GIB,
+            online_only: 0,
         };
         let nothing_kept = Usage { kept: 0, ..usage };
 
@@ -831,5 +957,181 @@ mod tests {
         );
         assert!(!old.exists());
         assert!(in_progress.exists());
+    }
+
+    // Cloud folders (#47).
+
+    use crate::cloud::testing::FakePc;
+    use crate::cloud::{self, Presence, Provider};
+    use crate::test_log;
+
+    /// The library of [`library`] in OneDrive's folder, every file here.
+    fn onedrive_library() -> (tempfile::TempDir, Index, [PathBuf; 3], FakePc) {
+        let (dir, index, recordings) = library();
+        let pc = FakePc::with_onedrive(dir.path());
+        (dir, index, recordings, pc)
+    }
+
+    /// The library under `root` as its index lists it and `pc` says where
+    /// each file's content is.
+    fn marked(root: &Path, index: &mut Index, pc: &FakePc) -> Vec<Item> {
+        let mut items = listed(root, index);
+        cloud::mark(pc, root, &mut items);
+        items
+    }
+
+    fn in_cloud<'a>(items: &'a [Item], provider: Provider, pc: &'a FakePc) -> Scope<'a> {
+        Scope::Cloud {
+            items,
+            provider,
+            pc,
+        }
+    }
+
+    #[test]
+    fn in_onedrive_the_size_cap_frees_the_oldest_local_copies_and_deletes_nothing() {
+        let (dir, mut index, [oldest, mole, newest], pc) = onedrive_library();
+        let items = marked(dir.path(), &mut index, &pc);
+        test_log::start();
+
+        let scope = in_cloud(&items, Provider::OneDrive, &pc);
+        enforce_size_cap(dir.path(), scope, 3 * MIB, None);
+
+        assert_eq!(pc.freed(), [oldest.clone(), mole.clone()]);
+        assert!(oldest.exists() && mole.exists() && newest.exists());
+        assert_eq!(
+            test_log::lines(log::Level::Info)[0],
+            "size cap: freed the local copy of \"Deadlock 2026-12-07 20-00-00.mp4\" (0.00 GB)"
+        );
+    }
+
+    #[test]
+    fn dropbox_frees_local_copies_as_onedrive_does() {
+        let (dir, mut index, [oldest, _, _], pc) = onedrive_library();
+        let items = listed(dir.path(), &mut index);
+
+        let scope = in_cloud(&items, Provider::Dropbox, &pc);
+        enforce_size_cap(dir.path(), scope, 6 * MIB, None);
+
+        assert_eq!(pc.freed(), std::slice::from_ref(&oldest));
+        assert!(oldest.exists());
+    }
+
+    #[test]
+    fn a_rule_in_a_cloud_folder_counts_only_local_copies() {
+        let (dir, mut index, [oldest, mole, newest], pc) = onedrive_library();
+        pc.set_presence(&oldest, Presence::OnlineOnly);
+        // Asked to be freed and not uploaded yet: it is on its way out.
+        pc.set_presence(&mole, Presence::Leaving);
+        let items = marked(dir.path(), &mut index, &pc);
+        let scope = in_cloud(&items, Provider::OneDrive, &pc);
+
+        // Only the newest, 2 MiB, is a local copy.
+        enforce_size_cap(dir.path(), scope, 2 * MIB, None);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+        assert_eq!(
+            keep_reserve(dir.path(), scope, 0, 3 * MIB, None),
+            ReserveOutcome::Short,
+            "only 2 MiB could be freed"
+        );
+        assert_eq!(Usage::of(&items).counted, 2 * MIB);
+        assert_eq!(Usage::of(&items).online_only, 2 * MIB);
+        assert_eq!(Usage::of(&items).library, 8 * MIB);
+
+        enforce_size_cap(dir.path(), scope, MIB, None);
+        assert_eq!(pc.freed(), [newest]);
+    }
+
+    #[test]
+    fn in_onedrive_the_reserve_is_kept_by_freeing_the_oldest_local_copies() {
+        let (dir, mut index, [oldest, mole, _], pc) = onedrive_library();
+        let items = marked(dir.path(), &mut index, &pc);
+        let scope = in_cloud(&items, Provider::OneDrive, &pc);
+
+        let outcome = keep_reserve(dir.path(), scope, 0, 3 * MIB, None);
+
+        assert_eq!(outcome, ReserveOutcome::Kept);
+        assert_eq!(pc.freed(), [oldest, mole]);
+        // The files are as large as they were once they are online only,
+        // and so is the next recording.
+        let items = marked(dir.path(), &mut index, &pc);
+        let scope = in_cloud(&items, Provider::OneDrive, &pc);
+        assert_eq!(automatic_reserve(dir.path(), scope), 6 * MIB);
+    }
+
+    #[test]
+    fn a_file_the_provider_will_not_free_is_passed_over() {
+        let (dir, mut index, [oldest, mole, _], pc) = onedrive_library();
+        pc.refuse(&oldest);
+        let items = marked(dir.path(), &mut index, &pc);
+        test_log::start();
+
+        let scope = in_cloud(&items, Provider::OneDrive, &pc);
+        enforce_size_cap(dir.path(), scope, 6 * MIB, None);
+
+        assert_eq!(pc.freed(), [mole]);
+        assert_eq!(test_log::lines(log::Level::Warn).len(), 1);
+    }
+
+    #[test]
+    fn in_google_drive_a_rule_does_nothing() {
+        let (dir, mut index, recordings, pc) = onedrive_library();
+        let items = listed(dir.path(), &mut index);
+        let scope = in_cloud(&items, Provider::GoogleDrive, &pc);
+
+        enforce_size_cap(dir.path(), scope, 0, None);
+        let outcome = keep_reserve(dir.path(), scope, 0, 3 * MIB, None);
+
+        assert_eq!(outcome, ReserveOutcome::Kept, "nothing to warn about");
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+        assert!(recordings.iter().all(|recording| recording.exists()));
+    }
+
+    #[test]
+    fn the_limit_in_a_cloud_folder_is_said_in_words() {
+        let usage = Usage {
+            library: 212 * GIB,
+            kept: 0,
+            counted: 150 * GIB,
+            online_only: 50 * GIB,
+        };
+        let size_cap = Limit::SizeCap(200 * GIB);
+
+        assert_eq!(
+            usage_text(&usage),
+            "The library uses 212 GB. Nothing in it is kept. 50.0 GB of it is online only."
+        );
+        assert_eq!(
+            limit_text_in(&usage, size_cap, None),
+            limit_text(&usage, size_cap)
+        );
+        assert_eq!(
+            limit_text_in(&usage, size_cap, Some(Provider::OneDrive)),
+            "The size cap counts 150 GB: the local copies of what the app recorded and you \
+             have not kept. Past 200 GB it frees the oldest, which stay in OneDrive."
+        );
+        assert_eq!(
+            limit_text_in(&usage, Limit::SizeCap(100 * GIB), Some(Provider::Dropbox)),
+            "The size cap counts 150 GB: the local copies of what the app recorded and you \
+             have not kept. That is over 100 GB, so the oldest are freed after the next game \
+             closes. They stay in Dropbox."
+        );
+        assert_eq!(
+            limit_text_in(
+                &usage,
+                Limit::FillDisk {
+                    disk: Some(("D:", 45))
+                },
+                Some(Provider::OneDrive)
+            ),
+            "Fill the disk may free 150 GB: the local copies of what the app recorded and you \
+             have not kept. It frees the oldest when D: has under 45 GB free. They stay in \
+             OneDrive."
+        );
+        assert_eq!(
+            limit_text_in(&usage, size_cap, Some(Provider::GoogleDrive)),
+            "The retention rule does nothing in a Google Drive folder, because deleting a \
+             file there deletes it from the cloud."
+        );
     }
 }

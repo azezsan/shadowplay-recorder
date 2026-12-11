@@ -149,7 +149,12 @@ pub(crate) fn read(input: &ffmpeg::format::context::Input) -> Facts {
                 codec: parameters.id().into(),
                 channels: raw.ch_layout.nb_channels.try_into().unwrap_or(0),
                 sample_rate: raw.sample_rate.try_into().unwrap_or(0),
-                title: stream.metadata().get("title").map(str::to_string),
+                // MP4 keeps a track's title as its `name`, and that is the
+                // word FFmpeg reports it under; other containers say
+                // `title`.
+                title: ["title", "name"]
+                    .into_iter()
+                    .find_map(|tag| stream.metadata().get(tag).map(str::to_string)),
             }
         })
         .collect();

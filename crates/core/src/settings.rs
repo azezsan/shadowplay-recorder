@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::{GameIdentity, KnownGame};
 use crate::hotkeys::Hotkeys;
+use crate::instant_replay;
 use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
+use crate::recorder::ReplayLengths;
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};
 use crate::sound::SoundSettings;
@@ -112,12 +114,67 @@ pub struct Settings {
     #[specta(skip)]
     pub quality: Quality,
 
+    // Cloud folders (#47).
+    /// In a OneDrive or Dropbox folder, each saved file is marked online
+    /// only, so its provider frees the local copy once it is uploaded. The
+    /// new app's; today's window does not show it.
+    #[specta(skip)]
+    pub free_up_space: bool,
+
     // Controller buttons (#87).
     /// The controller combination of every action. Changed on the Hotkeys
     /// page, one at a time, and not part of the settings page's draft. The
     /// new app's.
     #[specta(skip)]
     pub controller_buttons: crate::controller::Combinations,
+    // Instant replay (#81).
+    /// Only the new app has instant replay, so the Tauri window's types
+    /// leave it out.
+    #[specta(skip)]
+    pub instant_replay: InstantReplay,
+}
+
+/// What the player chose for instant replay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InstantReplay {
+    /// The last minutes of play are kept, to be saved as a clip.
+    pub on: bool,
+    /// How much is kept, in seconds: one of `instant_replay::LENGTHS`.
+    pub seconds: u32,
+    /// It runs only while a game is in front. Off keeps the desktop too.
+    pub only_in_a_game: bool,
+    /// The shorter save, on its own key, is kept too.
+    pub quick: bool,
+    /// How much the shorter save keeps, in seconds: one of
+    /// `instant_replay::QUICK_LENGTHS`.
+    pub quick_seconds: u32,
+    /// After a save instant replay starts over, so two clips never show
+    /// the same moment.
+    pub fresh_after_save: bool,
+}
+
+impl Default for InstantReplay {
+    fn default() -> Self {
+        Self {
+            on: true,
+            seconds: instant_replay::DEFAULT_LENGTH,
+            only_in_a_game: true,
+            quick: false,
+            quick_seconds: instant_replay::DEFAULT_QUICK_LENGTH,
+            fresh_after_save: false,
+        }
+    }
+}
+
+impl InstantReplay {
+    /// What the recorder is asked to keep while instant replay runs.
+    pub fn lengths(&self) -> ReplayLengths {
+        ReplayLengths {
+            seconds: self.seconds,
+            quick_seconds: self.quick.then_some(self.quick_seconds),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -142,7 +199,10 @@ impl Default for Settings {
             holds_game_folders: false,
             quality: Quality::default(),
 
+            free_up_space: true,
+
             controller_buttons: crate::controller::Combinations::none(),
+            instant_replay: InstantReplay::default(),
         }
     }
 }
@@ -207,6 +267,10 @@ impl Settings {
 
         self.sound = self.sound.normalized();
         self.quality = self.quality.normalized();
+        let replay = &mut self.instant_replay;
+        replay.seconds = instant_replay::nearest(&instant_replay::LENGTHS, replay.seconds);
+        replay.quick_seconds =
+            instant_replay::nearest(&instant_replay::QUICK_LENGTHS, replay.quick_seconds);
         self
     }
 
@@ -439,6 +503,9 @@ pub struct Draft {
 
     // Quality and encoders (#78).
     pub quality: QualityDraft,
+
+    // Cloud folders (#47).
+    pub free_up_space: bool,
 }
 
 /// The quality settings as the Quality page's controls hold them.
@@ -518,6 +585,8 @@ impl Draft {
             sound: settings.sound.clone(),
 
             quality: QualityDraft::of(&settings.quality),
+
+            free_up_space: settings.free_up_space,
         }
     }
 
@@ -592,8 +661,13 @@ impl Draft {
             holds_game_folders: saved.holds_game_folders,
             quality,
 
+            free_up_space: self.free_up_space,
+
             // Not the draft's: see the field.
             controller_buttons: saved.controller_buttons.clone(),
+            // Not the draft's either: the Instant replay page saves it as
+            // it is changed.
+            instant_replay: saved.instant_replay,
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -1313,6 +1387,34 @@ mod tests {
     }
 
     #[test]
+    fn instant_replay_keeps_five_minutes_in_a_game_until_changed() {
+        let replay = Settings::default().instant_replay;
+
+        assert!(replay.on && replay.only_in_a_game);
+        assert!(!replay.quick && !replay.fresh_after_save);
+        assert_eq!((replay.seconds, replay.quick_seconds), (300, 30));
+        assert_eq!(replay.lengths().quick_seconds, None);
+    }
+
+    #[test]
+    fn a_settings_file_from_before_instant_replay_gets_its_defaults() {
+        let settings: Settings = serde_json::from_str("{\"maxSizeGb\": 5}").unwrap();
+
+        assert_eq!(settings.instant_replay, InstantReplay::default());
+    }
+
+    #[test]
+    fn a_replay_length_that_is_no_choice_becomes_the_nearest_one() {
+        let mut settings = Settings::default();
+        settings.instant_replay.seconds = 250;
+        settings.instant_replay.quick_seconds = 0;
+
+        let replay = settings.normalized().instant_replay;
+
+        assert_eq!((replay.seconds, replay.quick_seconds), (240, 10));
+    }
+
+    #[test]
     fn normalizes_out_of_range_values() {
         let settings = Settings {
             recordings_folder: Some("  ".into()),
@@ -1406,6 +1508,24 @@ mod tests {
             Settings::load(&path).hotkeys,
             crate::hotkeys::Hotkeys::default()
         );
+    }
+
+    // Cloud folders (#47).
+
+    #[test]
+    fn free_up_space_is_on_until_it_is_switched_off() {
+        let saved = Settings::default();
+        assert!(saved.free_up_space);
+        // A settings file from before the setting has it on too.
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.free_up_space);
+
+        let draft = Draft {
+            free_up_space: false,
+            ..Draft::of(&saved)
+        };
+
+        assert!(!draft.check(&saved, no_disk).unwrap().free_up_space);
     }
 
     // Controller buttons (#87).

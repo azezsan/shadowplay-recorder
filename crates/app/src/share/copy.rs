@@ -5,7 +5,8 @@
 //! with the media crate, looks at the file that came out, and makes it
 //! once more when the core says so. It runs on a thread of its own, for
 //! as long as an encode takes; [`Job`] is how the panel follows and
-//! cancels it.
+//! cancels it. A re-encode goes through the renderer, which brings an HDR
+//! video's pictures down to normal brightness.
 //!
 //! [`Clipboard`] and [`Limits`] are the two things a test replaces: where
 //! a copied file goes, and how many bytes each size stands for, so that a
@@ -21,7 +22,9 @@ use std::time::Duration;
 
 use gpui_kit::{App, Global};
 use recorder_core::share::{self, Checked, CopySize, Plan, SoundPlan, Source, Work};
+use recorder_media::Picture;
 use recorder_media::copy::{self, CopySound, Outcome, Part, Recipe};
+use recorder_render::Size;
 
 /// What putting a file on the clipboard does. The default is the
 /// system's clipboard; a test build has none unless the test gives one.
@@ -116,7 +119,7 @@ pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<
         let outcome = match plan.work {
             // The video's own file is the copy.
             Work::AsIs => return Ok(Made::Copy(video.clone())),
-            Work::CutOut => copy::cut_out(video, part, to, cancel),
+            Work::CutOut => copy::cut_out(video, part, to, cancel).map_err(|e| e.to_string()),
             Work::Encode(encode) => {
                 let recipe = Recipe {
                     width: encode.width,
@@ -128,14 +131,14 @@ pub fn make(order: &Order, progress: &AtomicU32, cancel: &AtomicBool) -> Result<
                         SoundPlan::Keep => CopySound::Keep,
                         SoundPlan::Aac(bits) => CopySound::Aac(bits),
                     },
+                    on_the_processor: encode.stricter,
                 };
                 let mut report = |done: f32| {
                     progress.store((done * 100.) as u32, Ordering::Relaxed);
                 };
-                copy::encode(video, part, &recipe, to, &mut report, cancel)
+                encode_drawn(video, part, &recipe, to, &mut report, cancel)
             }
-        }
-        .map_err(|e| e.to_string())?;
+        }?;
         let encoder = match outcome {
             Outcome::Cancelled => return Ok(Made::Cancelled),
             Outcome::Made { encoder } => encoder,
@@ -225,6 +228,51 @@ impl Drop for Job {
     fn drop(&mut self) {
         // Nobody waits for it any more.
         self.cancel();
+    }
+}
+
+/// Re-encodes a copy with the renderer drawing every HDR picture, which
+/// brings it down to normal brightness (#50). On a machine with no
+/// renderer the copy is made all the same, and an HDR one looks washed
+/// out.
+fn encode_drawn(
+    video: &Path,
+    part: Part,
+    recipe: &Recipe,
+    to: &Path,
+    progress: &mut dyn FnMut(f32),
+    cancel: &AtomicBool,
+) -> Result<Outcome, String> {
+    let Some(renderer) = crate::renderer::shared() else {
+        return copy::encode(video, part, recipe, to, progress, cancel).map_err(|e| e.to_string());
+    };
+    let mut canvas = renderer.canvas();
+    let mut failed = None;
+    let mut finish = |picture: Picture| {
+        if picture.hdr.is_none() {
+            return picture;
+        }
+        match canvas.draw(&picture, Size::of(&picture)) {
+            Ok(drawn) => drawn,
+            Err(e) => {
+                failed.get_or_insert(e.to_string());
+                // A kept HDR signal is nothing an encoder can be given.
+                Picture {
+                    bgra: [0, 0, 0, 255].repeat(picture.bgra.len() / 4),
+                    hdr: None,
+                    ..picture
+                }
+            }
+        }
+    };
+    let outcome = copy::encode_through(video, part, recipe, to, &mut finish, progress, cancel)
+        .map_err(|e| e.to_string())?;
+    match failed {
+        None => Ok(outcome),
+        Some(why) => {
+            let _ = fs::remove_file(to);
+            Err(format!("the renderer could not draw its pictures: {why}"))
+        }
     }
 }
 
