@@ -1,10 +1,17 @@
 //! The frames of an edit: what the preview shows and what an export
 //! encodes, from the same call.
+//!
+//! This is the one place that turns what an edit holds into a frame. Its
+//! parts come from the media crate as one unbroken video
+//! (`recorder_media::PartsDecoder`), and each picture is drawn by a
+//! [`Canvas`]. An edit that holds more than parts (text, a zoom, a look)
+//! is drawn here.
 
 use std::time::Duration;
 
 use recorder_core::edit::Edit;
-use recorder_media::{DecodeOptions, Decoded, Decoder, Picture};
+use recorder_core::edit;
+use recorder_media::{DecodeOptions, Decoded, PartsDecoder, Picture};
 
 use crate::{Canvas, Error, Renderer, Size};
 
@@ -17,7 +24,7 @@ const DECODE_ON: Duration = Duration::from_secs(1);
 /// order; frames asked for in order are decoded in one pass.
 pub struct EditFrames {
     canvas: Canvas,
-    decoder: Decoder,
+    decoder: PartsDecoder,
     size: Size,
     length: Duration,
     frame_time: Duration,
@@ -39,16 +46,20 @@ impl EditFrames {
             .picture
             .as_ref()
             .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
-        let decoder = media.decoder(DecodeOptions {
+        let options = DecodeOptions {
             max_width: widest,
             keep_hdr: true,
             ..DecodeOptions::default()
-        })?;
+        };
+        // The parts as one video: every time from here on is a time in
+        // the edit.
+        let parts = edit.parts.iter().map(edit::Part::range).collect();
+        let decoder = PartsDecoder::open(&edit.source, options, parts)?;
         Ok(Self {
             canvas: renderer.canvas(),
             decoder,
             size: Size::new(picture.width, picture.height),
-            length: facts.length,
+            length: edit::time(edit.length()),
             frame_time: picture.frame_rate.frame_time(),
             shown: None,
             after: None,
@@ -66,8 +77,9 @@ impl EditFrames {
         self.length
     }
 
-    /// The frame on show at `at`, drawn at `size`. A time past the end
-    /// gives the last frame.
+    /// The frame on show at `at`, a time in the edit, drawn at `size`. A
+    /// time past the end gives the last frame. The frame's `starts` is the
+    /// time in the edit at which it first shows.
     pub fn frame(&mut self, at: Duration, size: Size) -> Result<Picture, Error> {
         let at = at.min(self.length.saturating_sub(self.frame_time));
         self.bring(at)?;

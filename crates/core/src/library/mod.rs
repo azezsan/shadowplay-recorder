@@ -174,7 +174,7 @@ pub fn match_id_in_name(path: &Path) -> Option<String> {
 }
 
 /// What the editor adds to the name of the video an export was made from.
-const EDITED: &str = " (edited)";
+pub(crate) const EDITED: &str = " (edited)";
 
 /// A file's kind when the index does not know what made it: a picture is a
 /// screenshot, a video the editor named is an export, any other video is a

@@ -151,7 +151,7 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
     let hdr = read.picture.as_ref().is_some_and(|picture| picture.hdr);
     let drawn = crate::renderer::shared()
         .filter(|_| hdr)
-        .and_then(|renderer| drawn_still(&renderer, file, at));
+        .and_then(|renderer| drawn_still(&renderer, file, at, read.length));
     let still = drawn
         .map(Ok)
         .unwrap_or_else(|| media.still(at, THUMBNAIL_WIDTH))
@@ -170,9 +170,10 @@ fn drawn_still(
     renderer: &recorder_render::Renderer,
     file: &Path,
     at: std::time::Duration,
+    length: std::time::Duration,
 ) -> Option<recorder_media::Picture> {
     use recorder_render::{EditFrames, Size};
-    let edit = recorder_core::edit::Edit::of(file);
+    let edit = recorder_core::edit::Edit::of(file, length);
     let drawn = EditFrames::open(renderer, &edit, THUMBNAIL_WIDTH).and_then(|mut frames| {
         let size = frames.size().within(Size::new(THUMBNAIL_WIDTH, u32::MAX));
         frames.frame(at, size)

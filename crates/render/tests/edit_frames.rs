@@ -6,8 +6,14 @@ use std::time::Duration;
 
 use common::{bars, colour_at, looks_like, renderer};
 use recorder_core::edit::Edit;
-use recorder_media::testing::{COLOURS, TestCodec, TestVideo};
+use recorder_media::testing::{COLOURS, TestCodec, TestFile, TestVideo};
 use recorder_render::{EditFrames, Size};
+
+/// The untouched edit of a test video.
+fn whole(file: &TestFile) -> Edit {
+    let length = recorder_media::open(file.path()).unwrap().facts().length;
+    Edit::of(file.path(), length)
+}
 
 fn nearest(colour: [u8; 3]) -> [u8; 3] {
     colour.map(|v| if v > 128 { 255 } else { 0 })
@@ -16,7 +22,7 @@ fn nearest(colour: [u8; 3]) -> [u8; 3] {
 #[test]
 fn the_frame_of_an_edit_is_its_videos_picture_at_the_output_size() {
     let file = bars(false);
-    let mut frames = EditFrames::open(&renderer(), &Edit::of(file.path()), u32::MAX).unwrap();
+    let mut frames = EditFrames::open(&renderer(), &whole(&file), u32::MAX).unwrap();
 
     assert_eq!(frames.size(), Size::new(320, 240));
     // The same call draws the export's frame, at the video's own size,
@@ -38,7 +44,7 @@ fn a_frame_is_the_one_on_show_at_the_time_asked_for() {
         ..TestVideo::new(TestCodec::H264)
     }
     .make();
-    let mut frames = EditFrames::open(&renderer(), &Edit::of(file.path()), u32::MAX).unwrap();
+    let mut frames = EditFrames::open(&renderer(), &whole(&file), u32::MAX).unwrap();
     let size = Size::new(32, 24);
     let mut colour = |at: Duration| {
         let frame = frames.frame(at, size).unwrap();
@@ -68,7 +74,7 @@ fn a_frame_is_the_one_on_show_at_the_time_asked_for() {
 #[test]
 fn an_hdr_edit_is_drawn_at_normal_brightness() {
     let file = bars(true);
-    let mut frames = EditFrames::open(&renderer(), &Edit::of(file.path()), u32::MAX).unwrap();
+    let mut frames = EditFrames::open(&renderer(), &whole(&file), u32::MAX).unwrap();
 
     let frame = frames.frame(Duration::ZERO, frames.size()).unwrap();
 
@@ -78,7 +84,52 @@ fn an_hdr_edit_is_drawn_at_normal_brightness() {
 
 #[test]
 fn a_file_that_is_not_a_video_cannot_be_opened_as_an_edit() {
-    let edit = Edit::of(std::path::Path::new("no such video.mp4"));
+    let edit = Edit::of(
+        std::path::Path::new("no such video.mp4"),
+        Duration::from_secs(1),
+    );
 
     assert!(EditFrames::open(&renderer(), &edit, u32::MAX).is_err());
+}
+
+#[test]
+fn the_frames_of_a_cut_edit_are_its_parts_one_after_another() {
+    // Red, green, blue, red: the edit keeps the second half of the green
+    // second and the first half of the last red one.
+    let file = TestVideo {
+        seconds: 4,
+        sound_tracks: 0,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let mut edit = whole(&file);
+    for cut in [1.5, 2.0, 3.0, 3.5] {
+        assert!(edit.split(cut));
+    }
+    assert!(edit.delete(&[0, 2, 4]));
+    let mut frames = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+    let size = Size::new(32, 24);
+    let picture = Duration::from_nanos(1_000_000_000 / 30);
+
+    assert_eq!(frames.length(), Duration::from_secs(1));
+    // In order, as an export asks.
+    for number in 0..30u32 {
+        let frame = frames.frame(picture * number + picture / 2, size).unwrap();
+        let expected = if number < 15 { COLOURS[1] } else { COLOURS[0] };
+        assert_eq!(nearest(colour_at(&frame, 16, 12)), expected, "frame {number}");
+        assert!(
+            frame.starts.abs_diff(picture * number) < Duration::from_millis(1),
+            "frame {number} starts at {:?}",
+            frame.starts
+        );
+    }
+    // And out of order, on each side of the cut.
+    let mut colour = |millis: u64| {
+        let frame = frames.frame(Duration::from_millis(millis), size).unwrap();
+        nearest(colour_at(&frame, 16, 12))
+    };
+    assert_eq!(colour(499), COLOURS[1]);
+    assert_eq!(colour(500), COLOURS[0]);
+    assert_eq!(colour(100), COLOURS[1]);
+    assert_eq!(colour(5000), COLOURS[0]);
 }

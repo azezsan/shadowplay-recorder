@@ -16,6 +16,7 @@
 
 mod decoder;
 mod facts;
+mod parts;
 mod player;
 pub mod shutter;
 mod sound_out;
@@ -38,6 +39,9 @@ pub use sound_out::SoundOut;
 // The renderer's side of decoding (#60).
 pub use decoder::HdrSignal;
 pub use player::PictureFinish;
+
+// The editor's side (#61): the parts of a video as one.
+pub use parts::{Decoding, PartsDecoder};
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
