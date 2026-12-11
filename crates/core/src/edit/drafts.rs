@@ -188,7 +188,9 @@ fn name(video: &Path, size: u64, modified: u64) -> String {
 fn suits(edit: &Edit, length: f64) -> bool {
     let mut from = 0.0;
     !edit.parts.is_empty()
-        && edit.parts.iter().all(|part| {
+        // Joined clips (#70): a part of another video is not judged by
+        // this one's length.
+        && edit.parts.iter().filter(|part| part.clip == 0).all(|part| {
             let fine = part.start >= from && part.end > part.start && part.end <= length + 1e-6;
             from = part.end;
             fine

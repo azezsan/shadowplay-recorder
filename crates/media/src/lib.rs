@@ -25,6 +25,10 @@
 //!   is still being written (`growing`).
 //! - [`packets`] writes encoded packets into an MP4 as they are: a clip
 //!   from what instant replay kept on disk.
+//! - [`EditSound`] mixes the sound of an edit: levels, fades, added
+//!   sounds and cuts that do not click. [`EditDecoder`] is an edit's
+//!   pictures, from one video or several, with that sound, and
+//!   [`Player::open_edit`] plays it.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
@@ -86,6 +90,12 @@ pub mod encoders;
 mod gif;
 pub use encoders::PictureCodec;
 pub use gif::GifEncoder;
+
+// The sound of an edit, and an edit of more than one video (#70).
+mod edit_decoder;
+mod edit_sound;
+pub use edit_decoder::{Clip, EditDecoder};
+pub use edit_sound::{AddedSound, CUT_FADE, EditSound, SoundBlock, SoundPlan, SoundStretch};
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]

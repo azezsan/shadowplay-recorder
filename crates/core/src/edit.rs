@@ -52,6 +52,8 @@ pub mod chips;
 
 // Export options (#63).
 pub mod export_options;
+// Sound and joined clips (#70).
+pub mod sound;
 
 // Transitions (#71).
 pub mod transition;
@@ -91,6 +93,25 @@ pub struct Edit {
     /// How the whole video is made to look.
     #[serde(default, skip_serializing_if = "colours::unset")]
     pub colours: colours::Colours,
+
+    // ---- Sound and joined clips (#70) ----
+    /// The level of each recorded sound track, for the whole video. See
+    /// `sound`.
+    #[serde(default, skip_serializing_if = "sound::Levels::is_untouched")]
+    pub levels: sound::Levels,
+    /// How long the sound takes to come in at the edit's start, and to go
+    /// out at its end, in seconds.
+    #[serde(default, skip_serializing_if = "sound::is_nothing")]
+    pub fade_in: f64,
+    #[serde(default, skip_serializing_if = "sound::is_nothing")]
+    pub fade_out: f64,
+    /// The sounds added to the edit, each at its own time in the edit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<sound::AddedSound>,
+    /// The other videos joined at the end, in the order they were joined.
+    /// A part says which one it is a stretch of with its `clip`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<PathBuf>,
     // ---- Text (#65) ----
     /// The texts laid over the video, the one drawn last on top.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -141,6 +162,16 @@ pub struct Part {
     /// [`Edit::transit`]; see `transition`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+
+    // ---- Sound and joined clips (#70) ----
+    /// The part's own levels for the recorded sound tracks. `None` has
+    /// the video's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub levels: Option<sound::Levels>,
+    /// The video the part is a stretch of: 0 is the edit's source, and
+    /// any other number counts into [`Edit::joined`] from one.
+    #[serde(default, skip_serializing_if = "sound::is_the_source")]
+    pub clip: usize,
 }
 
 impl Part {
@@ -156,6 +187,8 @@ impl Part {
             zoom: None,
             colours: None,
             transition: None,
+            levels: None,
+            clip: 0,
         }
     }
 
@@ -184,6 +217,11 @@ impl Edit {
             parts: vec![Part::new(0.0, length.as_secs_f64())],
             blurs: Vec::new(),
             colours: colours::Colours::default(),
+            levels: sound::Levels::default(),
+            fade_in: 0.0,
+            fade_out: 0.0,
+            sounds: Vec::new(),
+            joined: Vec::new(),
             texts: Vec::new(),
             vertical: None,
         }
@@ -282,12 +320,15 @@ impl Edit {
     /// removed nothing, nothing shows.
     pub fn footage(&self) -> Vec<Range<Duration>> {
         let mut footage: Vec<Range<Duration>> = Vec::new();
+        // Joined clips (#70): footage of two videos is never one stretch.
+        let mut clip = 0;
         for part in &self.parts {
             let range = part.range();
             match footage.last_mut() {
-                Some(last) if last.end == range.start => last.end = range.end,
+                Some(last) if last.end == range.start && clip == part.clip => last.end = range.end,
                 _ => footage.push(range),
             }
+            clip = part.clip;
         }
         footage
     }

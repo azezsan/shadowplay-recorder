@@ -40,6 +40,8 @@ pub mod blur;
 pub mod colours;
 // Transitions (#71).
 pub mod transitions;
+// Sound and joined clips (#70).
+pub mod sound;
 // Text (#65).
 pub mod text;
 // Vertical 9:16 (#67).
@@ -202,6 +204,9 @@ struct Open {
     /// The transitions sheet, while it is open.
     transitions: Option<transitions::Sheet>,
 
+    // ---- Sound and joined clips (#70) ----
+    /// The sound sheet, and what the preview plays: see `sound`.
+    sound: sound::Tool,
     // ---- Text (#65) ----
     texting: text::Texting,
     // ---- Vertical 9:16 (#67) ----
@@ -241,8 +246,10 @@ impl Open {
         }
         self.runs = self.history.edit().runs();
         self.shown.set(self.edit_to_show());
-        let pieces = recorder_render::pieces(self.history.edit());
-        match Playback::open_paced(&self.video, pieces, &self.shown, cx) {
+        // Sound and joined clips (#70): the edit's pictures, each at its
+        // pace (#64) and from every video it holds, with its sound mixed.
+        self.sound_previewed();
+        match Playback::open_edit(self.history.edit(), &self.shown, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -339,6 +346,7 @@ impl EditorView {
             blur: blur::Tool::default(),
             // Transitions (#71).
             transitions: None,
+            sound: sound::Tool::default(),
             texting: text::Texting::default(),
             // Vertical 9:16 (#67).
             vertical: None,
@@ -393,6 +401,8 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // Sound (#70): one sheet beside the picture at a time.
+        self.sound_yields_to(request);
         // One sheet beside the picture at a time (#64): another that
         // opens shuts the speed sheet.
         if matches!(
@@ -445,6 +455,7 @@ impl EditorView {
                 // out of the choice of a chip.
                 // Vertical 9:16 (#67): out of its sheet with the others.
                 if !self.blur_steps_back(cx)
+                    && !self.sound_steps_back(cx)
                     && !self.zoom_steps_back(cx)
                     // Then out of the transitions sheet (#71).
                     && !self.transitions_step_back(cx)
@@ -488,6 +499,15 @@ impl EditorView {
             Request::Transition(kind) => return self.transition_to(kind, cx),
             Request::TransitionLength(length) => return self.transition_lasting(length, cx),
             Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
+            // Sound (#70).
+            Request::SoundSheet
+            | Request::SetLevel(..)
+            | Request::LevelsAsVideo
+            | Request::Fades(..)
+            | Request::RemoveSound(_) => {
+                self.sound_asked(request, None, cx);
+                return;
+            }
             // Vertical 9:16 (#67).
             Request::VerticalSheet => return self.vertical_sheet(cx),
             Request::Vertical(vertical) => return self.make_vertical(vertical, cx),
@@ -550,6 +570,12 @@ impl EditorView {
             | Request::Transition(_)
             | Request::TransitionLength(_)
             | Request::TransitionOnAllCuts => {}
+            // Sound (#70).
+            Request::SoundSheet
+            | Request::SetLevel(..)
+            | Request::LevelsAsVideo
+            | Request::Fades(..)
+            | Request::RemoveSound(_) => {}
             // Vertical 9:16 (#67).
             Request::VerticalSheet | Request::Vertical(_) => {}
         }
@@ -580,8 +606,21 @@ impl EditorView {
         // Text (#65).
         open.texted();
         if after.runs() != open.runs {
-            let to = after.edit_time(before.source_time(at));
+            // Joined clips (#70): a place is followed into the video it is
+            // of.
+            let to = after.moved_from(&before, at);
             open.preview(edit::time(to), cx);
+        } else if open.sound_differs(&after) {
+            // Sound (#70): the same pictures, heard another way. The
+            // preview goes on as it was.
+            let playing = open
+                .playback
+                .as_ref()
+                .is_some_and(|playback| playback.player().is_playing());
+            open.preview(edit::time(at), cx);
+            if playing && let Some(playback) = &open.playback {
+                playback.player().play();
+            }
         } else if after != before {
             // Zoom (#66): the same footage, drawn another way.
             open.show();
@@ -749,6 +788,8 @@ impl EditorView {
             let zoomed = zoom::card_note(part);
             // Transitions (#71): said after it, in the same places.
             let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
+            // Sound and joined clips (#70).
+            let zoomed = zoomed + &sound::card_note(edit, part);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
@@ -816,6 +857,8 @@ impl Render for EditorView {
         self.follow_the_edit(window, cx);
         // Colours (#68).
         self.follow_the_colours(window, cx);
+        // Sound (#70).
+        self.sound_follows_the_edit(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -936,6 +979,8 @@ impl Render for EditorView {
             .children(self.speed_sheet(open, cx))
             // Colours (#68).
             .children(self.colours_panel(cx))
+            // Sound (#70).
+            .children(self.sound_sheet_shown(open, cx))
             // Text (#65): the panel of the chosen text.
             .children(self.text_panel(open, cx));
         // Transitions (#71): its sheet, in the same place.
@@ -972,8 +1017,10 @@ impl Render for EditorView {
                     .child(Slider::new(&self.seek).accessibility_label("Seek")),
             );
 
-        // The tiles: one for each thing that can be done to the edit.
+        // The tiles: one for each thing that can be done to the edit, in
+        // as many rows as the window's width needs.
         let tiles = h_flex()
+            .flex_wrap()
             .gap_2()
             .child(
                 Button::new(SPLIT)
@@ -1006,6 +1053,9 @@ impl Render for EditorView {
             .children(self.blur_hint(open, cx))
             // Colours (#68).
             .child(self.colours_tile(editable, cx))
+            // Sound and joined clips (#70).
+            .child(self.sound_tile(open, cx))
+            .child(self.add_media(open, cx))
             // Text (#65).
             .child(self.text_tile(editable, cx));
         // Transitions (#71).
@@ -1016,6 +1066,8 @@ impl Render for EditorView {
         // Blur (#69): the chips, in rows under the parts. A text's
         // (#65) are among them.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
+        // Sound (#70): the added sounds' chips, under those.
+        let sound_chips = editable.then(|| self.sound_chips(open, cx)).flatten();
 
         v_flex()
             .id(EDITOR)
@@ -1046,7 +1098,8 @@ impl Render for EditorView {
                     .child(transport)
                     .child(tiles)
                     .children(timeline)
-                    .children(chips),
+                    .children(chips)
+                    .children(sound_chips),
             )
             .children(self.question(cx))
             // Export options (#63).

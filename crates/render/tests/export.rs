@@ -182,8 +182,10 @@ fn each_sound_track_of_an_encoded_export_is_as_long_as_its_picture() {
 #[test]
 fn an_edit_that_only_trims_on_key_frames_is_copied() {
     let (folder, video) = recording(true);
-    // The green second and the last red one: every cut is on a key frame.
-    let edit = keeping(&video, &[(1.0, 2.0), (3.0, 4.0)]);
+    // The green and the blue second: both ends are on key frames. (A cut
+    // that removes footage in between is encoded, so that its sound is
+    // faded rather than clicks: #70.)
+    let edit = keeping(&video, &[(1.0, 2.0), (2.0, 3.0)]);
 
     let (file, copied) = exported(&edit);
 
@@ -195,7 +197,7 @@ fn an_edit_that_only_trims_on_key_frames_is_copied() {
     let colours = colours(&file);
     assert_eq!(colours.len(), 60);
     assert!(colours[..30].iter().all(|c| *c == COLOURS[1]));
-    assert!(colours[30..].iter().all(|c| *c == COLOURS[0]));
+    assert!(colours[30..].iter().all(|c| *c == COLOURS[2]));
 }
 
 #[test]

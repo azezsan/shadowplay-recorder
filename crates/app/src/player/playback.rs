@@ -28,9 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
-use recorder_media::{
-    Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Piece, Player, PlayerOptions,
-};
+use recorder_core::edit::Edit;
+use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
 use recorder_render::{EditCanvas, Renderer, ShownEdit, Size};
 
 use super::sound;
@@ -285,24 +284,25 @@ impl Playback {
     }
 }
 
-// The editor's preview (#61).
+// The editor's preview (#61). It is opened with `open_edit` (#70).
 impl Playback {
-    /// Opens `pieces` of a video, each a stretch of the file at its own
-    /// pace (#64), to play one after another as one video: paused on the
-    /// first picture and heard, as [`open`](Self::open) does a whole
-    /// video. Every time its player takes or gives is a time in that
-    /// result. This is the preview of an edit.
-    ///
-    /// Each picture is drawn as `shown` has it when the picture is
-    /// decoded (#66): the edit the pieces are of, which its owner may
-    /// change while this plays. A picture already drawn stays as it is
-    /// until the player is sent to its time again.
-    pub fn open_paced(
-        video: &Path,
-        pieces: Vec<Piece>,
-        shown: &ShownEdit,
-        cx: &mut App,
-    ) -> Result<Self, Error> {
+    /// When the video first shows the picture on show: where a cut made
+    /// "here" belongs. `None` while the picture for where the video was
+    /// opened or moved to is still on its way.
+    pub fn shown_from(&self) -> Option<Duration> {
+        self.starts.filter(|_| !self.player.picture_due())
+    }
+}
+
+// ---- Sound and joined clips (#70) ----
+impl Playback {
+    /// Opens `edit` to play as one video, paused on its first picture:
+    /// its parts' pictures, from every video it holds, and its sound mixed
+    /// as its export is (`recorder_render::sound_plan`). Every time its
+    /// player takes or gives is a time in the edit. Each picture is drawn
+    /// as `shown` has it, which the preview hands each change to (#66).
+    pub fn open_edit(edit: &Edit, shown: &ShownEdit, cx: &mut App) -> Result<Self, String> {
+        let plan = recorder_render::sound_plan(edit).map_err(|e| e.to_string())?;
         // Whatever played before stops before this starts.
         sound::connect(None, cx);
         let room = Room::unknown();
@@ -328,7 +328,8 @@ impl Playback {
             }
             None => Box::new(|picture| picture),
         };
-        let player = Player::open_paced(video, options, pieces, finish)?;
+        let player = Player::open_edit(recorder_render::clips(edit), plan, options, finish)
+            .map_err(|e| e.to_string())?;
         let loudness = sound::loudness(cx);
         player.set_volume(loudness.volume);
         player.set_muted(loudness.muted);
@@ -338,16 +339,9 @@ impl Playback {
             picture: None,
             starts: None,
             heard: true,
-            video: video.to_path_buf(),
+            video: edit.source.clone(),
             room,
         })
-    }
-
-    /// When the video first shows the picture on show: where a cut made
-    /// "here" belongs. `None` while the picture for where the video was
-    /// opened or moved to is still on its way.
-    pub fn shown_from(&self) -> Option<Duration> {
-        self.starts.filter(|_| !self.player.picture_due())
     }
 }
 

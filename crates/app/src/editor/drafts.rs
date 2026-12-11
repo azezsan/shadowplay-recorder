@@ -49,7 +49,8 @@ pub(super) struct Drafting {
 /// What the editor is asking.
 enum Question {
     /// Whether to go on with the draft the video has.
-    Continue(Edit),
+    // Boxed: an edit is large, and the other answer holds nothing (#70).
+    Continue(Box<Edit>),
     /// Whether to leave with work that was not exported.
     Leave,
 }
@@ -73,7 +74,7 @@ impl Drafting {
             // A draft that is the whole video is nothing to continue.
             question: draft
                 .filter(|draft| draft != untouched)
-                .map(Question::Continue),
+                .map(|draft| Question::Continue(Box::new(draft))),
             saving: None,
         }
     }
@@ -168,7 +169,7 @@ impl EditorView {
         };
         match (open.drafting.question.take(), answer) {
             (Some(Question::Continue(draft)), Answer::Continue) => {
-                self.change(|history| history.change(|edit| *edit = draft), cx);
+                self.change(|history| history.change(|edit| *edit = *draft), cx);
             }
             (Some(Question::Continue(_)), Answer::StartOver) => {
                 self.files.drafts.delete(&open.video);

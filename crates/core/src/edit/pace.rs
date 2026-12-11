@@ -146,8 +146,32 @@ fn meet(before: &Part, after: &Part) -> Option<f64> {
     eased.then_some((before.speed + after.speed) / 2.0)
 }
 
+/// `runs` of one video, in order, with neighbours that go on from each
+/// other in the source at the same steady speed made one.
+pub(super) fn joined<'a>(runs: impl IntoIterator<Item = &'a Run>) -> Vec<Run> {
+    let mut joined: Vec<Run> = Vec::new();
+    for run in runs.into_iter().copied() {
+        let steady = |run: &Run| match run.way {
+            Way::Forward { from, to } if from == to => Some(from),
+            _ => None,
+        };
+        match joined.last_mut() {
+            Some(last)
+                if last.until == run.source
+                    && steady(last).is_some()
+                    && steady(last) == steady(&run) =>
+            {
+                last.length += run.length;
+                last.until = run.until;
+            }
+            _ => joined.push(run),
+        }
+    }
+    joined
+}
+
 /// The runs of each part, with the edit time each starts at.
-fn part_runs(edit: &Edit) -> Vec<Vec<Run>> {
+pub(super) fn part_runs(edit: &Edit) -> Vec<Vec<Run>> {
     let parts = &edit.parts;
     let mut at = 0.0;
     let mut all = Vec::with_capacity(parts.len());
@@ -227,13 +251,23 @@ pub(super) fn source_time(edit: &Edit, at: f64) -> f64 {
 }
 
 pub(super) fn edit_time(edit: &Edit, source: f64) -> f64 {
+    edit_time_in(edit, 0, source)
+}
+
+/// The edit time at which the time `source` of the video `clip` plays
+/// (#70): as [`edit_time`], among the parts of that video only. A time
+/// after its last part gives the start of what follows it.
+pub(super) fn edit_time_in(edit: &Edit, clip: usize, source: f64) -> f64 {
     let all = part_runs(edit);
     let mut end = 0.0;
     for (part, runs) in edit.parts.iter().zip(&all) {
         let Some(first) = runs.first() else {
             continue;
         };
-        if !part.is_hold() && source < part.end {
+        if part.clip > clip {
+            return first.at;
+        }
+        if part.clip == clip && !part.is_hold() && source < part.end {
             if source <= part.start {
                 // Cut out: the next part that is kept, from where it
                 // starts. A part played backwards ends on this time.
@@ -265,25 +299,17 @@ impl Edit {
     /// where a cut changed nothing, nothing shows. Two edits with the same
     /// runs show the same pictures and play the same sound.
     pub fn runs(&self) -> Vec<Run> {
-        let mut joined: Vec<Run> = Vec::new();
-        for run in part_runs(self).into_iter().flatten() {
-            let steady = |run: &Run| match run.way {
-                Way::Forward { from, to } if from == to => Some(from),
-                _ => None,
-            };
-            match joined.last_mut() {
-                Some(last)
-                    if last.until == run.source
-                        && steady(last).is_some()
-                        && steady(last) == steady(&run) =>
-                {
-                    last.length += run.length;
-                    last.until = run.until;
-                }
-                _ => joined.push(run),
+        // Joined clips (#70): runs of two videos are never one.
+        let all = part_runs(self);
+        let mut runs = Vec::new();
+        let mut from = 0;
+        for place in 1..=self.parts.len() {
+            if place == self.parts.len() || self.parts[place].clip != self.parts[from].clip {
+                runs.extend(joined(all[from..place].iter().flatten()));
+                from = place;
             }
         }
-        joined
+        runs
     }
 
     /// How long each part plays for, in seconds.
