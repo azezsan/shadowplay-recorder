@@ -20,6 +20,7 @@
 //!   strength and the manual sliders, and the numbers the renderer applies.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
+//! - `blur` is the boxes that hide what is under them, each for a while.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -33,6 +34,8 @@ pub mod keys;
 pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
+// Blur (#69).
+pub mod blur;
 // Colours (#68).
 pub mod colours;
 
@@ -61,6 +64,11 @@ pub struct Edit {
     /// The stretches of the source that are kept, in the source's order.
     /// Never empty.
     pub parts: Vec<Part>,
+
+    // ---- Blur (#69) ----
+    /// The boxes that hide what is under them. See `blur`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blurs: Vec<blur::Blur>,
     // Colours (#68).
     /// How the whole video is made to look.
     #[serde(default, skip_serializing_if = "colours::unset")]
@@ -114,6 +122,7 @@ impl Edit {
                 zoom: None,
                 colours: None,
             }],
+            blurs: Vec::new(),
             colours: colours::Colours::default(),
         }
     }

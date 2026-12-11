@@ -7,6 +7,7 @@
 use std::time::Duration;
 
 use super::Area;
+use super::blur::Edge as BlurEdge;
 use super::colours::Colours;
 
 /// How far the arrow keys move the playhead.
@@ -51,6 +52,18 @@ pub enum Request {
     ZoomTo(Area),
     /// Show all of the picture in the same parts again.
     RemoveZoom,
+
+    // ---- Blur (#69) ----
+    /// Start drawing a box to blur over the picture, or stop.
+    DrawBlur,
+    /// Blur the box that was drawn, from the playhead on.
+    BlurBox(Area),
+    /// Move the blur at this place among the blurs so that it starts at
+    /// this time in the edit, in seconds.
+    MoveBlur(usize, f64),
+    /// Move one edge of the blur at this place to this time in the edit,
+    /// in seconds.
+    TrimBlur(usize, BlurEdge, f64),
     // Colours (#68).
     /// Open the colours panel, or shut it.
     Colours,
