@@ -3160,7 +3160,10 @@ mod tests {
         let f = Fixture::new();
         f.put_video("Deadlock/a.mp4", HOUR);
         for number in 0..60u32 {
-            f.put(&format!("Deadlock/video {number:02}.mp4"), (2 + number) * HOUR);
+            f.put(
+                &format!("Deadlock/video {number:02}.mp4"),
+                (2 + number) * HOUR,
+            );
         }
         f.start(cx);
         rest_on(0, cx);
