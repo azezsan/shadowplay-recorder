@@ -32,6 +32,9 @@
 //! and shows the answer. Deleting for good is asked about in the bar
 //! first, always.
 //!
+//! A card dragged with the mouse goes into another app as a file
+//! (`crate::share::drag`): a press that moves is a drag and no click.
+//!
 //! A match recording's card says which match it is of, and its right-click
 //! menu copies that match id. The search box narrows the cards as the user
 //! types, by title, game and match id (`library::Filter::finds`).
@@ -67,8 +70,8 @@ use gpui_kit::{
     KeyDownEvent, ObjectFit, Pixels, RenderImage, Size, Stateful, Subscription, Window, div, img,
     px, size,
 };
-// #43
-use gpui_kit::{MouseDownEvent, MouseMoveEvent, Point, Task};
+// #43, and #50: for the press that drags a card out of the window.
+use gpui_kit::{MouseButton, MouseDownEvent, MouseMoveEvent, Point, Task};
 use jiff::tz::TimeZone;
 use recorder_core::library::{
     self, Heading, Item, Listing, Removed, RenameError, Row, Show, THUMBNAILS_HELD, Watcher,
@@ -80,6 +83,7 @@ use crate::player::{self, ItemRequest, PlayerEvent};
 // #43
 use crate::player::Playback;
 use crate::settings::SettingsStore;
+use crate::share::drag;
 use crate::viewer;
 use crate::window::SIDEBAR_WIDTH;
 use recorder_core::cloud;
@@ -264,6 +268,9 @@ pub struct LibraryPage {
     /// The search box (#44), made by the first draw, which has the window
     /// a text field needs.
     search: Option<(Entity<InputState>, Subscription)>,
+
+    // #50: the press on a card that may drag its file out of the window.
+    press: drag::Press<PathBuf>,
     /// The online-only video being downloaded to be played (#47).
     downloading: Option<PathBuf>,
     /// #43: which card previews, and the video it plays.
@@ -395,6 +402,7 @@ impl LibraryPage {
             focus: cx.focus_handle(),
             _settings_changed,
             search: None,
+            press: drag::Press::default(),
             downloading: None,
             hover_preview: library::HoverPreview::default(),
             preview: None,
@@ -407,6 +415,16 @@ impl LibraryPage {
                 }
             }),
         };
+        // #50: a copy being made for a dragged card shows on the card, and
+        // a drag that failed is said.
+        let drags = drag::drags(cx);
+        cx.observe(&drags, |page, drags, cx| {
+            if let Some(why) = drags.update(cx, |drags, _| drags.take_failure()) {
+                page.notice = Some(why);
+            }
+            cx.notify();
+        })
+        .detach();
         page.follow_settings(cx);
         page
     }
@@ -1418,6 +1436,9 @@ impl LibraryPage {
                         .text_color(gpui_kit::white()),
                 )
         });
+        // #50: the copy being made because the card was dragged.
+        let making_a_copy =
+            drag::progress(&file, cx).map(|percent| drag::card_progress(place, percent, cx));
         // #47: the file's content is only in the cloud.
         let online_only = item.is_online_only().then(|| {
             // Above the match's badge, which has the corner.
@@ -1445,8 +1466,18 @@ impl LibraryPage {
             .gap_1()
             .cursor_pointer()
             .on_click(cx.listener(move |page, event: &ClickEvent, _, cx| {
+                // #50: letting go after a drag out of the window is no click.
+                if page.press.was_drag() {
+                    return;
+                }
                 page.clicked(place, event.modifiers().secondary(cx), cx);
             }))
+            .on_mouse_down(MouseButton::Left, {
+                let file = file.clone();
+                cx.listener(move |page, event: &MouseDownEvent, _, _| {
+                    page.press.down(file.clone(), event.position);
+                })
+            })
             .on_hover({
                 let file = file.clone();
                 cx.listener(move |page, hovered: &bool, _, cx| {
@@ -1495,7 +1526,8 @@ impl LibraryPage {
                     .children(checkbox)
                     .children(not_yet)
                     .children(of_match)
-                    .children(online_only),
+                    .children(online_only)
+                    .children(making_a_copy),
             )
             .child(
                 h_flex()
@@ -1803,6 +1835,39 @@ impl Render for LibraryPage {
             .children(message)
             .children(list)
             .children(foot)
+            // #50: the mouse, wherever a press on a card takes it.
+            .child(drag::follow_mouse(
+                cx.entity(),
+                Self::mouse_moved,
+                |page, _| page.press.up(),
+            ))
+    }
+}
+
+// #50: dragging a card into another app.
+impl LibraryPage {
+    fn mouse_moved(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        // A title being typed is dragged over to select its letters.
+        if self.renaming.is_some() {
+            return self.press.up();
+        }
+        let Some(file) = self.press.moved(event) else {
+            return;
+        };
+        // A video whose content is only in the cloud goes as it is: to
+        // tell whether it needs a copy, its provider would have to
+        // download it first.
+        let reads = |item: &Item| item.kind.is_video() && !item.is_online_only();
+        let Some(video) = self.item(&file).map(reads) else {
+            return;
+        };
+        let folder = self
+            .settings
+            .read(cx)
+            .recordings_folder()
+            .or_else(|| file.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        drag::drag_card(file, video, folder, cx);
     }
 }
 

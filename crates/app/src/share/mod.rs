@@ -11,11 +11,15 @@
 //!   estimate beside the strip, and the note when only the end fits.
 //! - `copy` makes the copy on a thread of its own and puts it on the
 //!   clipboard.
+//! - `drag` drags the copy out of the window into another app, from the
+//!   handle in the Copy tile and from a card of the library.
 //! - The one place a video can go today is Copy. The tiles for sites, the
 //!   temporary link and the phone come with their own tickets, and are
 //!   not drawn until then.
 
 mod copy;
+// #50: dragging the copy, or a card, out of the window into another app.
+pub mod drag;
 #[cfg(test)]
 mod tests;
 
@@ -206,6 +210,9 @@ pub struct ShareView {
     strip: Bounds<Pixels>,
     drag: Option<Drag>,
     _subscriptions: [Subscription; 2],
+
+    // #50: the press on the handle that drags the copy out of the window.
+    drag_out: drag::Press<()>,
 }
 
 /// What of the strip is being dragged.
@@ -234,6 +241,9 @@ struct Open {
     said: Option<Said>,
     /// Counts what was said, so that only the last "Copied" clears itself.
     says: u64,
+
+    // #50: the copy being made was asked for by a drag, not by Copy.
+    for_drag: bool,
 }
 
 /// What became of the last Copy.
@@ -245,6 +255,9 @@ enum Said {
     TooLong {
         fits: Duration,
     },
+
+    // #50: the copy a drag asked for is there, for the next drag.
+    ReadyToDrag,
 }
 
 impl EventEmitter<ShareEvent> for ShareView {}
@@ -266,6 +279,7 @@ impl ShareView {
             strip: Bounds::default(),
             drag: None,
             _subscriptions: subscriptions,
+            drag_out: drag::Press::default(),
         };
         view.take_asked(&asked, cx);
         view
@@ -312,6 +326,7 @@ impl ShareView {
             job: None,
             said: None,
             says: 0,
+            for_drag: false,
         });
         self.drag = None;
         self.wants_focus = true;
@@ -513,6 +528,10 @@ impl ShareView {
     }
 
     fn made(&mut self, result: Result<Made, String>, cx: &mut Context<Self>) {
+        // #50: a copy made for a drag waits for the next drag.
+        if drag::made_for_a_drag(self.open.as_mut(), &result) {
+            return self.say(Said::ReadyToDrag, cx);
+        }
         match result {
             Ok(Made::Copy(file)) => self.put_on_clipboard(&file, cx),
             Ok(Made::TooLong { fits }) => self.say(Said::TooLong { fits }, cx),
@@ -956,6 +975,7 @@ impl Render for ShareView {
             Said::Copied => Some((COPIED.to_string(), cx.theme().success)),
             Said::Failed(why) => Some((why.clone(), cx.theme().danger)),
             Said::TooLong { .. } => None,
+            Said::ReadyToDrag => Some((drag::READY.to_string(), cx.theme().success)),
         });
         let copy_tile = v_flex()
             .gap_2()
@@ -973,6 +993,8 @@ impl Render for ShareView {
                     .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
             )
             .child(Label::new(copy_help).text_xs().text_color(muted))
+            // #50: the handle that drags the copy into another app.
+            .children(planned.as_ref().map(|_| self.drag_handle(open, cx)))
             .children(copy_state.map(|(text, colour)| {
                 Label::new(text).id(COPY_STATE).text_sm().text_color(colour)
             }));
