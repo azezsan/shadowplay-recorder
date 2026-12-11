@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{ClipNews, Engine, free_name, working_clip_name};
+use super::{ClipNews, Engine, name_clip, working_clip_name};
 use crate::engine::Host;
 use crate::recorder::{LeftoverReplay, Recorder};
 use crate::recording_name;
@@ -24,8 +24,12 @@ use crate::session::GameWindow;
 
 /// A leftover ring being turned into a clip.
 struct Recovering {
-    /// The name the clip gets once it is whole.
-    file: PathBuf,
+    /// The hidden file it is written to.
+    working: PathBuf,
+    /// The game's folder it goes in.
+    folder: PathBuf,
+    /// The name it gets once it is whole, without " (2)" or the extension.
+    name: String,
 }
 
 #[derive(Default)]
@@ -110,6 +114,11 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
     }
 
+    /// Whether a leftover ring is being turned into a clip.
+    pub(super) fn is_recovering(&self) -> bool {
+        self.replay_on_disk.recovering.is_some()
+    }
+
     /// Starts on the next leftover ring, one at a time.
     fn begin_recovery(&mut self) {
         if self.replay_on_disk.recovering.is_some() {
@@ -135,13 +144,16 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         let stopped = UNIX_EPOCH + Duration::from_secs(leftover.stopped_at);
         let name = recording_name::stem(&game, stopped, &self.session.config.zone, None);
-        let file = free_name(&folder, &name);
         log::info!("recovering a clip from the instant replay a crash left");
         let working = working_clip_name(&folder);
         self.session
             .recorder_mut()
             .recover_replay(&leftover, &working);
-        self.replay_on_disk.recovering = Some(Recovering { file });
+        self.replay_on_disk.recovering = Some(Recovering {
+            working,
+            folder,
+            name,
+        });
     }
 
     /// Gives a recovered clip its name and tells the player.
@@ -152,21 +164,32 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         let Some(recovered) = self.session.recorder_mut().recovered_replay() else {
             return;
         };
-        let Some(Recovering { file }) = self.replay_on_disk.recovering.take() else {
+        let Some(Recovering {
+            working,
+            folder,
+            name,
+        }) = self.replay_on_disk.recovering.take()
+        else {
             return;
         };
         let working = match recovered {
-            Ok(working) => working,
-            Err(why) => return log::warn!("no clip recovered: {why}"),
+            Ok(written) => written,
+            Err(why) => {
+                let _ = std::fs::remove_file(&working);
+                return log::warn!("no clip recovered: {why}");
+            }
         };
         if std::fs::metadata(&working).map_or(0, |facts| facts.len()) == 0 {
             let _ = std::fs::remove_file(&working);
             return log::warn!("no clip recovered: it came out empty");
         }
-        if let Err(e) = std::fs::rename(&working, &file) {
-            let _ = std::fs::remove_file(&working);
-            return log::warn!("no clip recovered: it could not be named: {e}");
-        }
+        let file = match name_clip(&working, &folder, &name) {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = std::fs::remove_file(&working);
+                return log::warn!("no clip recovered: it could not be named: {e}");
+            }
+        };
         log::info!("clip recovered: {}", file.display());
         self.clip_news.push(ClipNews::Recovered { file });
     }

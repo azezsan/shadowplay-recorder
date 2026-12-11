@@ -276,33 +276,77 @@ impl ClipNews {
 
 /// A clip being written.
 struct ClipInFlight {
-    /// The name it has once it is whole.
-    file: PathBuf,
+    /// The hidden file the recorder writes it to.
+    working: PathBuf,
+    /// The game's folder it goes in.
+    folder: PathBuf,
+    /// The name it gets once it is whole, without " (2)" or the
+    /// extension: which of those is free is decided only then.
+    name: String,
 }
 
-/// A file name in `folder` that no file has: `name`, or `name (2)` and so
-/// on, as an MP4.
-fn free_name(folder: &Path, name: &str) -> PathBuf {
-    (1..)
-        .map(|n| match n {
+/// What a clip's file is called until it is whole: it starts with a dot,
+/// so the library does not list it, has nothing in it the recorder could
+/// misread, and ends as the video it is.
+const WORKING_CLIP: (&str, &str) = (".clip-", ".mp4");
+
+/// A name no file in `folder` has, for a clip until it is whole.
+fn working_clip_name(folder: &Path) -> PathBuf {
+    let (start, end) = WORKING_CLIP;
+    (0..)
+        .map(|n| folder.join(format!("{start}{n}{end}")))
+        .find(|file| !file.exists())
+        .expect("some name is free")
+}
+
+/// Gives the whole clip at `working` the name `name` in `folder`, or
+/// `name (2)` and so on: the first that no file has at this moment. It
+/// never replaces a file: the name is taken with a new empty file first,
+/// which only the clip then replaces.
+fn name_clip(working: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
+    for n in 1.. {
+        let file = match n {
             1 => folder.join(format!("{name}.mp4")),
             n => folder.join(format!("{name} ({n}).mp4")),
-        })
-        .find(|file| !file.exists())
-        .expect("some name is free")
+        };
+        match std::fs::File::create_new(&file) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        return match std::fs::rename(working, &file) {
+            Ok(()) => Ok(file),
+            Err(e) => {
+                let _ = std::fs::remove_file(&file);
+                Err(e)
+            }
+        };
+    }
+    unreachable!("some name is free")
 }
 
-/// A name no file in `folder` has, for a clip until it is whole. It starts
-/// with a dot, so the library does not list it, has nothing in it the
-/// recorder could misread, and ends as the video it is.
-fn working_clip_name(folder: &Path) -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs());
-    (0..)
-        .map(|n| folder.join(format!(".clip-{stamp}-{n}.mp4")))
-        .find(|file| !file.exists())
-        .expect("some name is free")
+/// Removes the clips an earlier run left unfinished (a crash, or a quit
+/// that could not wait) in `root` and in each game's folder in it.
+fn remove_unfinished_clips(root: &Path) {
+    let (start, end) = WORKING_CLIP;
+    let folders = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|entry| entry.path());
+    for folder in std::iter::once(root.to_path_buf()).chain(folders) {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let unfinished = name.starts_with(start) && name.ends_with(end);
+            if unfinished && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                match std::fs::remove_file(entry.path()) {
+                    Ok(()) => log::info!("removed a clip left unfinished: {name}"),
+                    Err(e) => log::warn!("could not remove the unfinished clip {name}: {e}"),
+                }
+            }
+        }
+    }
 }
 
 /// The game being followed.
@@ -375,6 +419,8 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     /// Instant replay starts afresh at the next step, after a save.
     replay_starts_afresh: bool,
     clip: Option<ClipInFlight>,
+    /// How long quitting waits for a clip being written.
+    clip_wait_on_quit: Duration,
     clip_news: Vec<ClipNews>,
 
     // Look back (#89).
@@ -428,6 +474,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             replay_paused: false,
             replay_starts_afresh: false,
             clip: None,
+            clip_wait_on_quit: CLIP_WAIT_ON_QUIT,
             clip_news: Vec::new(),
             look_back: look_back::LookBack::default(),
             replay_on_disk: replay_on_disk::ReplayOnDisk::default(),
@@ -527,6 +574,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             .recorder_mut()
             .set_recordings_folder(Path::new(&folder));
         self.warned_no_folder = false;
+        // No clip of this run can be in a folder taken up just now.
+        if self.clip.is_none() && !self.is_recovering() && !folder.is_empty() {
+            remove_unfinished_clips(Path::new(&folder));
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -773,15 +824,21 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         let Some(folder) = folder else {
             return;
         };
-        let name = instant_replay::clip_name(&game, platform::local_now());
-        let file = free_name(&folder, &name);
+        let name = instant_replay::clip_name(&game, (self.session.clock)());
         let working = working_clip_name(&folder);
         match self.session.recorder_mut().save_replay(&working, quick) {
             Ok(()) => {
                 log::info!("saving the last {seconds} s as a clip");
-                self.clip = Some(ClipInFlight { file });
+                self.clip = Some(ClipInFlight {
+                    working,
+                    folder,
+                    name,
+                });
             }
-            Err(why) => self.no_clip(why),
+            Err(why) => {
+                let _ = std::fs::remove_file(&working);
+                self.no_clip(why)
+            }
         }
     }
 
@@ -798,12 +855,21 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         let Some(saved) = self.session.recorder_mut().saved_replay() else {
             return;
         };
-        let Some(ClipInFlight { file }) = self.clip.take() else {
+        let Some(ClipInFlight {
+            working,
+            folder,
+            name,
+        }) = self.clip.take()
+        else {
             return;
         };
         let working = match saved {
-            Ok(working) => working,
-            Err(why) => return self.no_clip(why),
+            Ok(written) => written,
+            Err(why) => {
+                // What was written of it is of no use.
+                let _ = std::fs::remove_file(&working);
+                return self.no_clip(why);
+            }
         };
         let size = std::fs::metadata(&working).map_or(0, |facts| facts.len());
         let free = working
@@ -814,10 +880,13 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             let _ = std::fs::remove_file(&working);
             return self.no_clip(why.into());
         }
-        if let Err(e) = std::fs::rename(&working, &file) {
-            let _ = std::fs::remove_file(&working);
-            return self.no_clip(format!("The clip could not be named: {e}."));
-        }
+        let file = match name_clip(&working, &folder, &name) {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = std::fs::remove_file(&working);
+                return self.no_clip(format!("The clip could not be named: {e}."));
+            }
+        };
         log::info!("clip saved: {}", file.display());
         self.clip_news.push(ClipNews::Saved { file });
         if self.settings.instant_replay.fresh_after_save {
@@ -899,11 +968,17 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.end_look_back();
         // A clip being written is waited for, then instant replay ends.
         let waited = std::time::Instant::now();
-        while self.clip.is_some() && waited.elapsed() < CLIP_WAIT_ON_QUIT {
+        while self.clip.is_some() && waited.elapsed() < self.clip_wait_on_quit {
             self.finish_clip();
             if self.clip.is_some() {
                 std::thread::sleep(Duration::from_millis(50));
             }
+        }
+        // One that is still not whole is given up. If the recorder still
+        // holds it, the next start removes it.
+        if let Some(clip) = self.clip.take() {
+            log::warn!("quitting before the clip was saved; it is given up");
+            let _ = std::fs::remove_file(&clip.working);
         }
     }
 
@@ -3496,6 +3571,104 @@ mod tests {
         }
 
         assert_eq!(clips(&f, "Hollow Mole").len(), 2);
+    }
+
+    /// `f`'s session clock set to 14:03:22 on 10 December 2026.
+    fn at_a_fixed_time(f: &mut Fixture) {
+        f.engine.session_mut().clock = || platform::LocalTime {
+            year: 2026,
+            month: 12,
+            day: 10,
+            hour: 14,
+            minute: 3,
+            second: 22,
+        };
+    }
+
+    #[test]
+    fn a_clip_is_named_on_the_session_s_clock() {
+        let mut f = replaying();
+        at_a_fixed_time(&mut f);
+
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+
+        assert_eq!(
+            clips(&f, "Hollow Mole"),
+            ["Hollow Mole 2026-12-10 14-03-22.mp4"]
+        );
+    }
+
+    #[test]
+    fn a_file_that_took_the_clip_s_name_meanwhile_is_not_replaced() {
+        let mut f = replaying();
+        at_a_fixed_time(&mut f);
+        f.engine.recorder_mut().slow_save = true;
+        act(&mut f, Action::SaveClip);
+        let taken = f
+            .recordings
+            .join("Hollow Mole")
+            .join("Hollow Mole 2026-12-10 14-03-22.mp4");
+        fs::write(&taken, b"another file").unwrap();
+
+        f.engine.recorder_mut().finish_save();
+        f.run(1);
+
+        assert_eq!(fs::read(&taken).unwrap(), b"another file");
+        let clip = taken.with_file_name("Hollow Mole 2026-12-10 14-03-22 (2).mp4");
+        assert_eq!(fs::read(&clip).unwrap(), f.engine.recorder().clip);
+        assert_eq!(f.engine.take_clip_news(), [ClipNews::Saved { file: clip }]);
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_no_unfinished_clip_behind() {
+        let mut f = replaying();
+        f.engine.recorder_mut().save_failure = Some("The encoder stopped.".into());
+
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+
+        assert_eq!(not_saved(&mut f), "The encoder stopped.");
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_clip_still_unfinished_when_the_app_quits_is_removed() {
+        let mut f = replaying();
+        f.engine.recorder_mut().slow_save = true;
+        f.engine.recorder_mut().clip = b"half a clip".to_vec();
+        act(&mut f, Action::SaveClip);
+        // The recorder wrote part of it and never finished.
+        f.engine.recorder_mut().finish_save();
+        f.engine.recorder_mut().forget_save();
+        f.engine.clip_wait_on_quit = Duration::ZERO;
+
+        f.engine.quit();
+
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn unfinished_clips_left_by_an_earlier_run_are_removed_at_start() {
+        let mut f = replaying();
+        let other = f.recordings.parent().unwrap().join("other videos");
+        let game = other.join("Hollow Mole");
+        fs::create_dir_all(&game).unwrap();
+        for name in [".clip-1796756580-0.mp4", "kept.mp4", ".hidden.mp4"] {
+            fs::write(game.join(name), b"x").unwrap();
+        }
+        fs::write(other.join(".clip-1796756580-1.mp4"), b"x").unwrap();
+
+        f.change_settings(|s| s.recordings_folder = Some(other.to_string_lossy().into()));
+        f.run(1);
+
+        let mut left: Vec<String> = fs::read_dir(&game)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, [".hidden.mp4", "kept.mp4"]);
+        assert!(!other.join(".clip-1796756580-1.mp4").exists());
     }
 
     #[test]
