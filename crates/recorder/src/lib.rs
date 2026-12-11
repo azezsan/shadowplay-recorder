@@ -157,6 +157,8 @@ pub struct Started {
     /// The engine's name for the video encoder in use.
     pub encoder: String,
     pub hardware: bool,
+    /// The recording is HDR10 (#88).
+    pub hdr: bool,
 }
 
 /// Runs the recorder process's side of the conversation: starts the engine,
@@ -221,6 +223,7 @@ pub fn serve<E: Engine>(
                             file,
                             encoder: started.encoder,
                             hardware: started.hardware,
+                            hdr: started.hdr,
                         }
                     }
                     Err(reason) => Event::StartFailed { reason },
@@ -348,6 +351,7 @@ mod tests {
             Ok(Started {
                 encoder: "obs_nvenc_h264_tex".into(),
                 hardware: true,
+                hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
             })
         }
 
@@ -455,6 +459,7 @@ mod tests {
                     file: "a.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
                 Event::Stopped {
                     file: "a.mp4".into()
@@ -513,6 +518,7 @@ mod tests {
                     file: "b.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
             ]
         );
@@ -837,5 +843,31 @@ mod tests {
         );
         // Not answered, and the recording went on.
         assert_eq!(events.len(), 3);
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn a_start_s_answer_says_whether_the_recording_is_hdr() {
+        let hdr = Command::Start {
+            file: "a.mp4".into(),
+            video: VideoSettings {
+                attempts: vec![protocol::Attempt {
+                    encoder: "obs_nvenc_hevc_tex".into(),
+                    height: 1440,
+                    frames_per_second: 60,
+                    quality: 30,
+                    top_kbps: 28_750,
+                    b_frames: 2,
+                    hdr: true,
+                }],
+            },
+        };
+
+        let events = served(FakeEngine::default(), &[hdr]);
+
+        assert!(
+            matches!(events[1], Event::Started { hdr: true, .. }),
+            "{events:?}"
+        );
     }
 }

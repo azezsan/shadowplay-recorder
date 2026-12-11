@@ -46,8 +46,9 @@ pub enum Notice {
     EncoderFailed { why: String },
     /// The processor encodes because no graphics card encoder started.
     EncoderFallback,
-    /// The game shows HDR and the recording does not.
-    NoHdr,
+    /// HDR is chosen and the recording is made without it. `why` says
+    /// what is in the way.
+    NoHdr { why: NoHdr },
     /// Instant replay is held in memory because its file could not be used.
     InstantReplayInMemory,
     /// Another program on the PC is recording too. `name` is its name.
@@ -82,7 +83,17 @@ impl Notice {
                  recording. The game may run slower."
                     .into()
             }
-            Self::NoHdr => "The game shows HDR, and the recording is made without it.".into(),
+            Self::NoHdr { why } => match why {
+                NoHdr::H264 => "HDR is on, and recordings are made without it: H.264 cannot \
+                                hold HDR. Choose HEVC or AV1 on the Quality page."
+                    .into(),
+                NoHdr::Screen => "HDR is on, and the recording is made without it: the screen \
+                                  is not in Windows HDR."
+                    .into(),
+                NoHdr::Encoder => "HDR is on, and the recording is made without it: the \
+                                   encoder would not record HDR."
+                    .into(),
+            },
             Self::InstantReplayInMemory => {
                 "Instant replay is kept in memory, because its file could not be used.".into()
             }
@@ -92,6 +103,17 @@ impl Notice {
             ),
         }
     }
+}
+
+/// What keeps a recording from being HDR while HDR is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NoHdr {
+    /// The codec chosen is H.264, which cannot hold HDR.
+    H264,
+    /// The screen is not in Windows HDR, so there is none to keep.
+    Screen,
+    /// No encoder that was tried would record HDR.
+    Encoder,
 }
 
 /// The one notice to show out of all that hold now.
@@ -272,7 +294,11 @@ mod tests {
             Notice::AppsFallback { why: why() },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
-            Notice::NoHdr,
+            Notice::NoHdr { why: NoHdr::H264 },
+            Notice::NoHdr { why: NoHdr::Screen },
+            Notice::NoHdr {
+                why: NoHdr::Encoder,
+            },
             Notice::InstantReplayInMemory,
             Notice::OtherRecorder {
                 name: "Medal".into(),
@@ -301,7 +327,11 @@ mod tests {
             Notice::AppsFallback { why: why() },
             Notice::EncoderFailed { why: why() },
             Notice::EncoderFallback,
-            Notice::NoHdr,
+            Notice::NoHdr { why: NoHdr::H264 },
+            Notice::NoHdr { why: NoHdr::Screen },
+            Notice::NoHdr {
+                why: NoHdr::Encoder,
+            },
             Notice::InstantReplayInMemory,
             Notice::OtherRecorder {
                 name: "Medal".into(),
@@ -311,7 +341,7 @@ mod tests {
         .map(Notice::text)
         .collect();
 
-        assert_eq!(texts.len(), 11);
+        assert_eq!(texts.len(), 13);
         assert!(texts.iter().all(|text| text.ends_with('.')));
         assert_eq!(
             Notice::EncoderFailed { why: why() }.text(),

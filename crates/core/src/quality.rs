@@ -12,6 +12,7 @@
 //! - Custom's quality and top bitrate are used as typed, not scaled.
 //! - A recording is never larger than the screen: a resolution above the
 //!   screen's is the screen's.
+//! - HDR is off until chosen, and only HEVC and AV1 can hold it.
 //!
 //! Which encoder gets these numbers, and what is tried when one does not
 //! start, is in `encoders`.
@@ -102,6 +103,12 @@ impl Codec {
             Codec::Hevc => 1.15,
             Codec::H264 => 1.5,
         }
+    }
+
+    /// Whether a recording in this codec can be HDR10. H.264 cannot: no
+    /// graphics card encodes it in ten bits for players to read.
+    pub fn holds_hdr(self) -> bool {
+        self != Codec::H264
     }
 }
 
@@ -212,6 +219,11 @@ pub struct Quality {
     pub custom_quality: u8,
     /// Custom's top bitrate, in Mbps. Kept while another level is in use.
     pub custom_top_mbps: u32,
+
+    // HDR recordings (#88).
+    /// Keep the game's brightness: while the screen is in Windows HDR,
+    /// recordings are HDR10. Only HEVC and AV1 can hold it.
+    pub hdr: bool,
 }
 
 impl Default for Quality {
@@ -227,6 +239,7 @@ impl Default for Quality {
             frames_per_second: 60,
             custom_quality: 22,
             custom_top_mbps: 40,
+            hdr: false,
         }
     }
 }
@@ -494,7 +507,8 @@ mod tests {
         assert_eq!(
             json,
             "{\"level\":\"custom\",\"codec\":\"av1\",\"resolution\":\"p1080\",\
-             \"framesPerSecond\":120,\"customQuality\":22,\"customTopMbps\":40}"
+             \"framesPerSecond\":120,\"customQuality\":22,\"customTopMbps\":40,\
+             \"hdr\":false}"
         );
         assert_eq!(serde_json::from_str::<Quality>(&json).unwrap(), quality);
         // A file from before a value existed gets that value's default.
@@ -505,5 +519,25 @@ mod tests {
                 ..Quality::default()
             }
         );
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn hdr_is_off_until_chosen_and_stored_by_name() {
+        assert!(!Quality::default().hdr);
+        let chosen = Quality {
+            hdr: true,
+            ..Quality::default()
+        };
+        let json = serde_json::to_string(&chosen).unwrap();
+        assert!(json.ends_with(",\"hdr\":true}"), "{json}");
+        assert_eq!(serde_json::from_str::<Quality>(&json).unwrap(), chosen);
+    }
+
+    #[test]
+    fn only_hevc_and_av1_can_hold_hdr() {
+        assert!(!Codec::H264.holds_hdr());
+        assert!(Codec::Hevc.holds_hdr());
+        assert!(Codec::Av1.holds_hdr());
     }
 }

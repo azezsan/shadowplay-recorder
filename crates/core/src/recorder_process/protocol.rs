@@ -112,6 +112,10 @@ pub enum Event {
         encoder: String,
         /// False when the processor encodes, the fallback.
         hardware: bool,
+        /// The recording is HDR10 (#88). Left out of the message when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hdr: bool,
     },
     StartFailed {
         reason: String,
@@ -224,6 +228,12 @@ pub struct Attempt {
     pub top_kbps: u32,
     /// How many B-frames in a row the encoder may use.
     pub b_frames: u8,
+
+    // HDR recordings (#88).
+    /// Record HDR10: ten bits, BT.2020 colours, the PQ brightness curve.
+    /// Left out of the message when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
 }
 
 /// A message as the line that carries it, newline included.
@@ -327,6 +337,7 @@ mod tests {
             file: PathBuf::from("a b/é.mp4"),
             encoder: "obs_nvenc_h264_tex".into(),
             hardware: true,
+            hdr: false,
         };
 
         assert_eq!(decode::<Event>(&encode(&started)), Some(started));
@@ -387,6 +398,7 @@ mod tests {
                     quality: 30,
                     top_kbps: 24_357,
                     b_frames: 2,
+                    hdr: false,
                 }],
             },
         };
@@ -435,5 +447,38 @@ mod tests {
             encode(&Event::Paused { paused: false }),
             "{\"event\":\"paused\",\"paused\":false}\n"
         );
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn hdr_is_named_only_when_it_is_asked_for_or_recorded() {
+        let attempt = |hdr| Attempt {
+            encoder: "obs_nvenc_hevc_tex".into(),
+            height: 1440,
+            frames_per_second: 60,
+            quality: 30,
+            top_kbps: 28_750,
+            b_frames: 2,
+            hdr,
+        };
+        let normal = "{\"encoder\":\"obs_nvenc_hevc_tex\",\"height\":1440,\
+                      \"frames_per_second\":60,\"quality\":30,\"top_kbps\":28750,\"b_frames\":2}";
+        assert_eq!(serde_json::to_string(&attempt(false)).unwrap(), normal);
+        assert_eq!(serde_json::from_str::<Attempt>(normal).unwrap(), attempt(false));
+        let json = serde_json::to_string(&attempt(true)).unwrap();
+        assert!(json.ends_with(",\"hdr\":true}"), "{json}");
+        assert_eq!(serde_json::from_str::<Attempt>(&json).unwrap(), attempt(true));
+
+        let started = |hdr| Event::Started {
+            file: "a.mp4".into(),
+            encoder: "obs_nvenc_hevc_tex".into(),
+            hardware: true,
+            hdr,
+        };
+        let normal = "{\"event\":\"started\",\"file\":\"a.mp4\",\
+                      \"encoder\":\"obs_nvenc_hevc_tex\",\"hardware\":true}";
+        assert_eq!(encode(&started(false)).trim_end(), normal);
+        assert_eq!(decode::<Event>(normal), Some(started(false)));
+        assert_eq!(decode::<Event>(&encode(&started(true))), Some(started(true)));
     }
 }

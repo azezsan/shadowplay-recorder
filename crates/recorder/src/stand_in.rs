@@ -20,10 +20,12 @@ impl Engine for StandIn {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    fn start(&mut self, _file: &Path, _video: &VideoSettings) -> Result<Started, String> {
+    fn start(&mut self, _file: &Path, video: &VideoSettings) -> Result<Started, String> {
         Ok(Started {
             encoder: "none".into(),
             hardware: false,
+            // The first way asked for is taken at its word.
+            hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
         })
     }
 

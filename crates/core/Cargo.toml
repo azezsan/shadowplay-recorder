@@ -47,6 +47,8 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
+  # Whether the screen is in Windows HDR (`platform::main_screen_hdr`).
+  "Win32_Devices_Display",
 ] }
 # The safe registry API, for the login entry. The version Tauri's autostart
 # plugin already locks.

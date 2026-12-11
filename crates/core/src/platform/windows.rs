@@ -3,7 +3,15 @@ use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
+use windows::Win32::Devices::Display::{
+    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE, DISPLAYCONFIG_PATH_INFO,
+    DISPLAYCONFIG_SDR_WHITE_LEVEL, DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes,
+    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+};
+use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, ERROR_SUCCESS, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
@@ -879,4 +887,122 @@ pub fn pressed_hotkeys() -> Vec<i32> {
         pressed.push(i32::try_from(message.wParam.0).unwrap_or(0));
     }
     pressed
+}
+
+// HDR recordings (#88).
+
+/// The newer answer about a screen's colours (Windows 11 24H2), which the
+/// `windows` crate does not have yet: `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2`
+/// of `wingdi.h`.
+#[repr(C)]
+struct AdvancedColorInfo2 {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    flags: u32,
+    color_encoding: u32,
+    bits_per_color_channel: u32,
+    /// 0 normal, 1 wide colours, 2 HDR.
+    active_color_mode: u32,
+}
+const GET_ADVANCED_COLOR_INFO_2: DISPLAYCONFIG_DEVICE_INFO_TYPE =
+    DISPLAYCONFIG_DEVICE_INFO_TYPE(15);
+
+pub fn main_screen_hdr() -> Option<super::HdrScreen> {
+    let (adapter, target) = main_screen_target()?;
+    let header = |kind, size: usize| DISPLAYCONFIG_DEVICE_INFO_HEADER {
+        r#type: kind,
+        size: size as u32,
+        adapterId: adapter,
+        id: target,
+    };
+
+    let mut newer = AdvancedColorInfo2 {
+        header: header(GET_ADVANCED_COLOR_INFO_2, size_of::<AdvancedColorInfo2>()),
+        flags: 0,
+        color_encoding: 0,
+        bits_per_color_channel: 0,
+        active_color_mode: 0,
+    };
+    // SAFETY: the packet starts with its header, which names its own size,
+    // as the API requires. An older Windows refuses the type and writes
+    // nothing.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut newer.header) } == 0;
+    let active_mode = answered.then_some(newer.active_color_mode);
+
+    let mut older = DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO {
+        header: header(
+            DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+            size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>(),
+        ),
+        ..Default::default()
+    };
+    // SAFETY: as above.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut older.header) } == 0;
+    // SAFETY: every bit pattern is a valid `u32`.
+    let flags = if answered {
+        unsafe { older.Anonymous.value }
+    } else {
+        0
+    };
+    if !super::colours_mean_hdr(active_mode, flags) {
+        return None;
+    }
+
+    let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+        header: header(
+            DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+            size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>(),
+        ),
+        SDRWhiteLevel: 0,
+    };
+    // SAFETY: as above.
+    let answered = unsafe { DisplayConfigGetDeviceInfo(&mut white.header) } == 0;
+    Some(super::HdrScreen {
+        sdr_white_nits: super::sdr_white_nits(if answered { white.SDRWhiteLevel } else { 0 }),
+    })
+}
+
+/// The adapter and target of the main screen: the active display whose
+/// desktop starts at (0, 0).
+fn main_screen_target() -> Option<(windows::Win32::Foundation::LUID, u32)> {
+    let (mut paths, mut modes) = (0u32, 0u32);
+    // SAFETY: both counts are valid for writing.
+    let sized =
+        unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut paths, &mut modes) };
+    if sized != ERROR_SUCCESS {
+        return None;
+    }
+    let mut path_list = vec![DISPLAYCONFIG_PATH_INFO::default(); paths as usize];
+    let mut mode_list = vec![DISPLAYCONFIG_MODE_INFO::default(); modes as usize];
+    // SAFETY: each list has as many elements as its count says, and the
+    // API writes back how many it filled.
+    let read = unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut paths,
+            path_list.as_mut_ptr(),
+            &mut modes,
+            mode_list.as_mut_ptr(),
+            None,
+        )
+    };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    path_list.truncate(paths as usize);
+    mode_list.truncate(modes as usize);
+    let at_origin = |path: &&DISPLAYCONFIG_PATH_INFO| {
+        // SAFETY: without the virtual-mode flag this member of the union
+        // is the one Windows fills: the index of the source's mode.
+        let index = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
+        mode_list.get(index).is_some_and(|mode| {
+            mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && {
+                // SAFETY: the mode says it is a source's, so that member
+                // of the union is the one filled.
+                let position = unsafe { mode.Anonymous.sourceMode.position };
+                position.x == 0 && position.y == 0
+            }
+        })
+    };
+    let main = path_list.iter().find(at_origin).or(path_list.first())?;
+    Some((main.targetInfo.adapterId, main.targetInfo.id))
 }
