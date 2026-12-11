@@ -290,13 +290,15 @@ fn share_last_in_the_tray_opens_the_window_on_the_newest_video(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn copy_is_the_only_place_offered(cx: &mut TestAppContext) {
+fn copy_and_the_phone_are_the_places_offered(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     f.share(&video, cx);
 
     assert_eq!(shown(WHERE_TO, cx), "Where to?");
     assert_eq!(label(COPY, cx), "Copy");
+    // Send to phone (#51).
+    assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
     let unbuilt = [
         "X",
@@ -305,7 +307,6 @@ fn copy_is_the_only_place_offered(cx: &mut TestAppContext) {
         "YouTube",
         "Everywhere",
         "Temporary link",
-        "Send to phone",
         "Choose where to share",
     ];
     for tile in unbuilt {

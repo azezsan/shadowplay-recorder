@@ -13,13 +13,15 @@
 //!   clipboard.
 //! - `drag` drags the copy out of the window into another app, from the
 //!   handle in the Copy tile and from a card of the library.
-//! - The one place a video can go today is Copy. The tiles for sites, the
-//!   temporary link and the phone come with their own tickets, and are
-//!   not drawn until then.
+//! - The places a video can go today are Copy and the phone (`phone`).
+//!   The tiles for sites and the temporary link come with their own
+//!   tickets, and are not drawn until then.
 
 mod copy;
 // #50: dragging the copy, or a card, out of the window into another app.
 pub mod drag;
+// Send to phone (#51).
+pub mod phone;
 #[cfg(test)]
 mod tests;
 
@@ -1003,7 +1005,9 @@ impl Render for ShareView {
             .flex_shrink_0()
             .gap_2()
             .child(Label::new("Where to?").id(WHERE_TO).font_semibold())
-            .child(copy_tile);
+            .child(copy_tile)
+            // Send to phone (#51).
+            .child(self.phone_tile(cx));
 
         let left = v_flex()
             .flex_1()

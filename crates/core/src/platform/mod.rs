@@ -13,6 +13,8 @@
 //! the built-in disks' names, and whether a file's content is on the PC.
 //! Also a file put on the clipboard, and a file dragged out of the window
 //! into another app.
+//! For Send to phone: the PC's network adapters, and leaving a window out
+//! of screen captures.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -457,6 +459,22 @@ mod hdr_tests {
         assert_eq!(sdr_white_nits(500), 80);
         assert_eq!(sdr_white_nits(90_000), 480);
     }
+}
+
+// Send to phone (#51).
+
+/// The PC's network adapters with their IPv4 addresses, for finding the
+/// address a phone on the home network can reach
+/// (`share::phone::home_address`).
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    imp::network_adapters()
+}
+
+/// Leaves the window with this handle (an `HWND`) out of screen captures
+/// and recordings, or puts it back: it shows as nothing there. False
+/// when it could not be done, as on every system but Windows.
+pub fn hide_window_from_capture(window: isize, hidden: bool) -> bool {
+    imp::hide_window_from_capture(window, hidden)
 }
 
 /// The real controllers, for hearing the controller combinations: the four

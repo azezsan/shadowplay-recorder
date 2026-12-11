@@ -301,6 +301,18 @@ _Avoid_: Preset, quality
 Dragging a card of the library, or the handle in the share panel's Copy tile, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
 _Avoid_: Export, drop
 
+**Send to phone**:
+Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
+_Avoid_: Phone transfer, AirDrop, cast
+
+**Phone card**:
+What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
+_Avoid_: QR dialog, phone panel
+
+**Code**:
+The QR code on the phone card and the one-time address it stands for. It is good for ten minutes and for the first phone that opens it.
+_Avoid_: Link, token, PIN
+
 ### Playing
 
 **Picture**:
