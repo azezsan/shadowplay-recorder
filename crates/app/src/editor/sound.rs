@@ -89,8 +89,12 @@ pub(super) struct Tool {
     sheet: Option<Sheet>,
     /// What the preview was opened to show and play: when that changes
     /// it is opened again.
-    previewed: Option<(Vec<(PathBuf, std::ops::Range<Duration>)>, Heard)>,
+    previewed: Option<Previewed>,
 }
+
+/// What the preview plays: the edit's pictures, each a file and a
+/// stretch of it, and everything that decides its sound.
+type Previewed = (Vec<(PathBuf, std::ops::Range<Duration>)>, Heard);
 
 /// The open sound sheet.
 struct Sheet {
