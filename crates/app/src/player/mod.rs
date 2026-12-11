@@ -19,13 +19,25 @@
 //! - What is asked about the item rather than the playing of it (the
 //!   one before or after, edit, share, recycle, keep) leaves as a
 //!   [`PlayerEvent`]; the window hands it to the library page.
+//! - The smaller controls each have a file: `seek_preview` is the small
+//!   picture the seek bar shows under the pointer, `still` is "Save this
+//!   picture", and `marks` is where a video's marked moments are read
+//!   from. Which sound track is heard is `recorder_core::sound_choice`.
 
 mod playback;
 pub mod sound;
 #[cfg(test)]
 mod tests;
+// The player's extras (#41).
+#[cfg(test)]
+mod extras_tests;
+pub mod marks;
+mod seek_preview;
+mod still;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::assets::IconName;
@@ -34,18 +46,21 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent, Keystroke,
-    MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent, Subscription, Window, div,
-    img, px,
+    App, Bounds, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global,
+    KeyDownEvent, Keystroke, MouseMoveEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent,
+    Subscription, Window, canvas, div, img, px, relative,
 };
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use recorder_core::library::{length_text, size_text};
 use recorder_core::playback::{CONTROLS_STAY, Loudness, Request, SPEEDS, key_request, speed_text};
+use recorder_core::seek_bar::{PREVIEW_WIDTH, mark_places, preview_step, time_at};
+use recorder_core::sound_choice::{SoundChoice, sound_menu};
 use recorder_media::{Direction, Facts};
+use seek_preview::SeekPreview;
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 pub use playback::Playback;
@@ -83,6 +98,35 @@ pub const ERROR: &str = "player-error";
 /// The menu entry under the speeds.
 pub const LOOP: &str = "Loop";
 
+// The player's extras (#41).
+/// The star in the top bar. Its name says what a press does: `Keep` or
+/// `Stop keeping`.
+pub const KEEP: &str = "player-keep";
+pub const RECYCLE: &str = "player-recycle";
+pub const PREVIOUS: &str = "player-previous";
+pub const NEXT: &str = "player-next";
+/// The button that opens the menu of sound tracks, there only for a video
+/// with several. Its name says which is heard: `Sound All sounds`.
+pub const SOUND: &str = "player-sound";
+pub const SAVE_PICTURE: &str = "player-save-picture";
+/// What the player says about the last thing asked that has no other
+/// place to show: the name of a saved picture, or why there is none.
+pub const SAID: &str = "player-said";
+/// The area of the seek bar: the pointer over it shows the preview.
+pub const SEEK: &str = "player-seek";
+/// The small picture and the time shown above the seek bar under the
+/// pointer.
+pub const SEEK_PREVIEW: &str = "player-seek-preview";
+pub const SEEK_PREVIEW_PICTURE: &str = "player-seek-preview-picture";
+pub const SEEK_PREVIEW_TIME: &str = "player-seek-preview-time";
+/// The tick of the video's `number`th marked moment, counting from zero.
+pub fn mark_id(number: usize) -> ElementId {
+    ("player-mark", number).into()
+}
+
+/// How long the player says something for.
+const SAID_FOR: Duration = Duration::from_secs(4);
+
 /// How often the readout measures processor and memory use.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
 /// The dimmed edge of the window left around the player, in pixels.
@@ -101,6 +145,8 @@ pub struct Video {
     pub size: u64,
     /// The match a match recording is of (#44).
     pub match_id: Option<String>,
+    /// Whether the item is marked kept (#41): the star's state.
+    pub kept: bool,
 }
 
 impl Video {
@@ -120,15 +166,23 @@ impl Video {
                 .unwrap_or(SystemTime::UNIX_EPOCH),
             size: file.map_or(0, |file| file.len()),
             match_id: recorder_core::library::match_id_in_name(&path),
+            kept: false,
             path,
         }
     }
 }
 
-/// A video another part of the app asked to be played. It waits here until
+/// What another part of the app asked of the player. It waits here until
 /// a window's player exists to take it.
 #[derive(Default)]
-pub struct Asked(Option<Video>);
+pub struct Asked(Vec<Ask>);
+
+enum Ask {
+    Play(Video),
+    Close,
+    /// The item of this file was marked kept, or the mark was taken off.
+    Kept(PathBuf, bool),
+}
 
 struct AskedGlobal(Entity<Asked>);
 
@@ -145,8 +199,23 @@ fn asked(cx: &mut App) -> Entity<Asked> {
 
 /// Plays `video` in the player, now or when the window next opens.
 pub fn play(video: Video, cx: &mut App) {
+    ask(Ask::Play(video), cx);
+}
+
+/// Closes the player, if a video is open in it.
+pub fn close(cx: &mut App) {
+    ask(Ask::Close, cx);
+}
+
+/// Tells the player that the item of `file` is now kept, or no longer:
+/// its star follows if that is the video it plays.
+pub fn set_kept(file: &Path, kept: bool, cx: &mut App) {
+    ask(Ask::Kept(file.to_path_buf(), kept), cx);
+}
+
+fn ask(ask: Ask, cx: &mut App) {
     asked(cx).update(cx, |asked, cx| {
-        asked.0 = Some(video);
+        asked.0.push(ask);
         cx.notify();
     });
 }
@@ -171,6 +240,8 @@ pub enum ItemRequest {
     Recycle,
     /// Mark it kept, or take the mark off.
     KeepOrNot,
+    // The picture viewer's (#41).
+    ShowInFolder,
 }
 
 pub struct PlayerView {
@@ -200,6 +271,15 @@ pub struct PlayerView {
     wheel: f32,
     readout: bool,
     usage: Usage,
+    /// Where the seek bar was last drawn, so that the pointer's place on
+    /// it can be told.
+    seek_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// The pointer's place on the seek bar, from 0 to 1, while it is over
+    /// it.
+    seek_hover: Option<f32>,
+    /// The player left a video while in full screen without a window at
+    /// hand: the next draw leaves full screen.
+    leave_full_screen: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -215,6 +295,17 @@ struct Open {
     looping: bool,
     /// Whether this play-through's summary was written to the activity.
     summarised: bool,
+    /// The sound menu: empty for a video without separate tracks.
+    sounds: Vec<SoundChoice>,
+    /// The sound track being heard, counting from zero.
+    sound_track: usize,
+    /// The video's marked moments.
+    marks: Vec<Duration>,
+    preview: Option<SeekPreview>,
+    /// What the player says for a moment, under the top bar.
+    said: Option<String>,
+    /// Counts what was said, so that only the last one's timer clears it.
+    says: u64,
 }
 
 impl Open {
@@ -238,6 +329,19 @@ impl Open {
             counts.dropped,
             player.accelerator().unwrap_or("the processor"),
         );
+    }
+}
+
+impl Open {
+    /// Gives back what the video held in GPUI and on the sound output.
+    fn give_back(self, cx: &mut App) {
+        self.log_summary();
+        if let Some(playback) = self.playback {
+            playback.close(cx);
+        }
+        if let Some(preview) = self.preview {
+            preview.close(cx);
+        }
     }
 }
 
@@ -275,10 +379,7 @@ impl PlayerView {
             // playing.
             cx.on_release(|this, cx| {
                 if let Some(open) = this.open.take() {
-                    open.log_summary();
-                    if let Some(playback) = open.playback {
-                        playback.close(cx);
-                    }
+                    open.give_back(cx);
                 }
             }),
         ];
@@ -297,6 +398,9 @@ impl PlayerView {
             wheel: 0.,
             readout: false,
             usage: Usage::new(),
+            seek_bounds: Rc::default(),
+            seek_hover: None,
+            leave_full_screen: false,
             _subscriptions: subscriptions,
         };
         view.take_asked(&asked, cx);
@@ -314,9 +418,31 @@ impl PlayerView {
     }
 
     fn take_asked(&mut self, asked: &Entity<Asked>, cx: &mut Context<Self>) {
-        if let Some(video) = asked.update(cx, |asked, _| asked.0.take()) {
-            self.open(video, cx);
+        for ask in asked.update(cx, |asked, _| std::mem::take(&mut asked.0)) {
+            match ask {
+                Ask::Play(video) => self.open(video, cx),
+                Ask::Close => {
+                    if self.open.is_some() {
+                        self.shut(cx);
+                        self.leave_full_screen = true;
+                        cx.notify();
+                    }
+                }
+                Ask::Kept(file, kept) => {
+                    if let Some(open) = &mut self.open
+                        && open.video.path == file
+                    {
+                        open.video.kept = kept;
+                        cx.notify();
+                    }
+                }
+            }
         }
+    }
+
+    /// The seek bar's preview of the video in the player.
+    fn seek_preview(&mut self) -> Option<&mut SeekPreview> {
+        self.open.as_mut()?.preview.as_mut()
     }
 
     /// Plays `video` in place of the current one.
@@ -325,10 +451,17 @@ impl PlayerView {
         // sound must stop before the new one starts.
         self.shut(cx);
         let mut details = vec![made_text(video.made), size_text(video.size)];
+        let (mut sounds, mut preview) = (Vec::new(), None);
         let (playback, error) = match Playback::open(&video.path, true, cx) {
             Ok(playback) => {
                 let player = playback.player();
-                details.extend(picture_text(player.facts()));
+                let facts = player.facts();
+                details.extend(picture_text(facts));
+                let titles: Vec<_> = facts.sound_tracks.iter().map(|t| t.title.clone()).collect();
+                sounds = sound_menu(&titles);
+                preview = facts.picture.as_ref().map(|picture| {
+                    SeekPreview::new(&video.path, facts.length, picture.frame_rate.frame_time())
+                });
                 player.set_speed(self.speed);
                 player.play();
                 (Some(playback), None)
@@ -339,13 +472,20 @@ impl PlayerView {
             }
         };
         self.open = Some(Open {
+            marks: marks::of(&video.path, cx),
             video,
             details: details.join(" · "),
             playback,
             error,
             looping: false,
             summarised: false,
+            sounds,
+            sound_track: 0,
+            preview,
+            said: None,
+            says: 0,
         });
+        self.seek_hover = None;
         self.seeking = false;
         self.wants_focus = true;
         self.pointer = None;
@@ -356,11 +496,98 @@ impl PlayerView {
     /// Stops the video, if one is open, and gives back what it held.
     fn shut(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open.take() {
-            open.log_summary();
-            if let Some(playback) = open.playback {
-                playback.close(cx);
+            open.give_back(cx);
+        }
+    }
+
+    /// Plays the sound track `track` in place of the one being heard.
+    fn set_sound_track(&mut self, track: usize, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if let Some(playback) = &mut open.playback {
+            match playback.set_sound_track(track, cx) {
+                Ok(()) => open.sound_track = track,
+                Err(e) => {
+                    log::warn!("could not change the sound track: {e}");
+                    self.say(format!("Couldn't change the sound: {e}"), cx);
+                }
             }
         }
+        cx.notify();
+    }
+
+    /// Says `what` under the top bar for a moment.
+    fn say(&mut self, what: String, cx: &mut Context<Self>) {
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        open.said = Some(what);
+        open.says += 1;
+        let (says, video) = (open.says, open.video.path.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SAID_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(open) = &mut this.open
+                    && open.says == says
+                    && open.video.path == video
+                {
+                    open.said = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Saves the picture on show as a PNG beside the video, and says what
+    /// it is called.
+    fn save_picture(&mut self, cx: &mut Context<Self>) {
+        let (Some(player), Some(video)) = (self.player(), self.playing()) else {
+            return;
+        };
+        let video = video.to_path_buf();
+        // A time inside the stay of the picture on show, so that a rounded
+        // time stamp cannot give its neighbour.
+        let frame = player
+            .facts()
+            .picture
+            .as_ref()
+            .map(|picture| picture.frame_rate.frame_time())
+            .unwrap_or_default();
+        let at = match player.shown_at() {
+            Some(shown) if !player.picture_due() => shown + frame / 2,
+            // The picture for where the video was moved to is still on
+            // its way: that place is the picture meant.
+            _ => player.position(),
+        };
+        let saving = cx.background_spawn({
+            let video = video.clone();
+            async move { still::save_picture(&video, at, SystemTime::now()) }
+        });
+        cx.spawn(async move |this, cx| {
+            let saved = saving.await;
+            let _ = this.update(cx, |this, cx| {
+                // Said only while the video it is about is still open.
+                if this.playing() != Some(video.as_path()) {
+                    return;
+                }
+                let said = match saved {
+                    Ok(file) => {
+                        log::info!("saved a picture as {}", file.display());
+                        let name = file.file_name().unwrap_or_default().to_string_lossy();
+                        format!("Saved as {name}")
+                    }
+                    Err(e) => {
+                        log::warn!("could not save a picture of {}: {e}", video.display());
+                        format!("Couldn't save the picture: {e}")
+                    }
+                };
+                this.say(said, cx);
+            });
+        })
+        .detach();
     }
 
     /// Closes the player: the library is shown again.
@@ -476,7 +703,21 @@ impl PlayerView {
         // changes, which a playing video does on every refresh.
         if self.pointer.replace(to) != Some(to) {
             self.stir(cx);
+            self.follow_on_seek_bar(to, cx);
             cx.notify();
+        }
+    }
+
+    /// Notes the pointer's place on the seek bar, if it is over it, and
+    /// asks for the picture that belongs there.
+    fn follow_on_seek_bar(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let bar = self.seek_bounds.get();
+        self.seek_hover = (bar.size.width > px(0.) && bar.contains(&pointer))
+            .then(|| (pointer.x - bar.origin.x) / bar.size.width);
+        if let Some(place) = self.seek_hover
+            && let Some(preview) = self.seek_preview()
+        {
+            preview.want(preview_step(place), cx);
         }
     }
 
@@ -570,11 +811,15 @@ impl Render for PlayerView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
         let Some(open) = &self.open else {
+            if std::mem::take(&mut self.leave_full_screen) && window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
             return div().into_any_element();
         };
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
+        self.leave_full_screen = false;
         let loudness = sound::loudness(cx);
         if (self.volume.read(cx).value().end() - loudness.volume).abs() > 0.004 {
             self.volume.update(cx, |volume, cx| {
@@ -585,6 +830,9 @@ impl Render for PlayerView {
         let player = open.playback.as_ref().map(Playback::player);
         let playing = player.is_some_and(|player| player.is_playing());
         let controls_shown = self.stirred || !playing;
+        if !controls_shown {
+            self.seek_hover = None;
+        }
         if full_screen && !controls_shown && !self.pointer_hidden {
             self.pointer_hidden = true;
             // After this draw: the key goes to the window, which hands it
@@ -648,6 +896,21 @@ impl Render for PlayerView {
                     .label("Edit")
                     .disabled(true),
             )
+            // #41: the star that keeps the item.
+            .child({
+                let (icon, name) = if open.video.kept {
+                    (IconName::StarOff, "Stop keeping")
+                } else {
+                    (IconName::Star, "Keep")
+                };
+                Button::new(KEEP)
+                    .ghost()
+                    .icon(icon)
+                    .selected(open.video.kept)
+                    .tooltip(name)
+                    .accessibility_label(name)
+                    .on_click(ask(Request::KeepOrNot))
+            })
             .child(
                 Button::new(SHOW_IN_FOLDER)
                     .ghost()
@@ -658,6 +921,15 @@ impl Render for PlayerView {
                             cx.reveal_path(path);
                         }
                     })),
+            )
+            // #41.
+            .child(
+                Button::new(RECYCLE)
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .tooltip("Move to Recycle Bin")
+                    .accessibility_label("Move to Recycle Bin")
+                    .on_click(ask(Request::Recycle)),
             );
 
         let controls = player.map(|player| {
@@ -698,6 +970,96 @@ impl Render for PlayerView {
                         0.,
                     ))
                 });
+            // #41: the menu of sound tracks, for a video with several.
+            let heard = open.sound_track;
+            let sound = (!open.sounds.is_empty()).then(|| {
+                let (view, focus) = (cx.entity(), self.focus.clone());
+                let choices = open.sounds.clone();
+                let name = choices
+                    .iter()
+                    .find(|choice| choice.track == heard)
+                    .map_or_else(String::new, |choice| choice.name.clone());
+                Button::new(SOUND)
+                    .ghost()
+                    .small()
+                    .icon(IconName::AudioLines)
+                    .tooltip("Sound")
+                    .accessibility_label(format!("Sound {name}"))
+                    .dropdown_menu(move |menu, _, _| {
+                        choices.iter().fold(menu, |menu, choice| {
+                            let (view, focus, track) = (view.clone(), focus.clone(), choice.track);
+                            menu.item(
+                                PopupMenuItem::new(choice.name.clone())
+                                    .checked(track == heard)
+                                    .on_click(move |_, window, cx| {
+                                        view.update(cx, |view, cx| {
+                                            view.set_sound_track(track, cx);
+                                        });
+                                        // The keys go on working after
+                                        // the menu.
+                                        window.focus(&focus, cx);
+                                    }),
+                            )
+                        })
+                    })
+            });
+            // #41: the seek bar's ticks and what it shows under the
+            // pointer.
+            let length = player.facts().length;
+            let ticks = mark_places(&open.marks, length)
+                .into_iter()
+                .enumerate()
+                .map(|(number, place)| {
+                    div()
+                        .id(mark_id(number))
+                        .test_support()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(place))
+                        .w(px(2.))
+                        .rounded_sm()
+                        .bg(gpui_kit::white().opacity(0.9))
+                })
+                .collect::<Vec<_>>();
+            let bar_width = self.seek_bounds.get().size.width.as_f32();
+            let preview = self.seek_hover.map(|place| {
+                let picture = open
+                    .preview
+                    .as_ref()
+                    .and_then(|preview| preview.picture(preview_step(place)));
+                let width = PREVIEW_WIDTH as f32 + 8.;
+                let left = (bar_width * place - width / 2.).clamp(0., (bar_width - width).max(0.));
+                v_flex()
+                    .id(SEEK_PREVIEW)
+                    .test_support()
+                    .absolute()
+                    .bottom(px(30.))
+                    .left(px(left))
+                    .w(px(width))
+                    .p_1()
+                    .gap_1()
+                    .items_center()
+                    .rounded_md()
+                    .bg(gpui_kit::black().opacity(0.85))
+                    .children(picture.map(|picture| {
+                        let size = picture.size(0);
+                        let height = PREVIEW_WIDTH as f32 * size.height.0 as f32
+                            / (size.width.0 as f32).max(1.);
+                        img(picture)
+                            .id(SEEK_PREVIEW_PICTURE)
+                            .test_support()
+                            .w(px(PREVIEW_WIDTH as f32))
+                            .h(px(height))
+                            .rounded_sm()
+                    }))
+                    .child(
+                        Label::new(length_text(time_at(place, length)))
+                            .id(SEEK_PREVIEW_TIME)
+                            .text_xs(),
+                    )
+            });
+            let seek_bounds = self.seek_bounds.clone();
             let (play_icon, play_name) = if playing {
                 (IconName::Pause, "Pause")
             } else {
@@ -731,6 +1093,16 @@ impl Render for PlayerView {
                 .occlude()
                 .on_mouse_move(moved())
                 .on_scroll(cx.listener(Self::wheel_turned))
+                // #41.
+                .child(
+                    Button::new(PREVIOUS)
+                        .ghost()
+                        .small()
+                        .icon(IconName::SkipBack)
+                        .tooltip("Previous")
+                        .accessibility_label("Previous")
+                        .on_click(ask(Request::Previous)),
+                )
                 .child(
                     Button::new(PLAY)
                         .ghost()
@@ -739,12 +1111,36 @@ impl Render for PlayerView {
                         .accessibility_label(play_name)
                         .on_click(ask(Request::PlayOrPause)),
                 )
+                // #41.
+                .child(
+                    Button::new(NEXT)
+                        .ghost()
+                        .small()
+                        .icon(IconName::SkipForward)
+                        .tooltip("Next")
+                        .accessibility_label("Next")
+                        .on_click(ask(Request::Next)),
+                )
                 .child(Label::new(time).id(TIME).text_sm())
                 .child(
                     div()
+                        .id(SEEK)
+                        .test_support()
+                        .relative()
                         .flex_1()
                         .min_w_0()
-                        .child(Slider::new(&self.seek).accessibility_label("Seek")),
+                        .child(Slider::new(&self.seek).accessibility_label("Seek"))
+                        // #41: notes where the bar is, for the pointer's
+                        // place on it.
+                        .child(
+                            canvas(move |bounds, _, _| seek_bounds.set(bounds), |_, _, _, _| {})
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full(),
+                        )
+                        .children(ticks)
+                        .children(preview),
                 )
                 .child(
                     Button::new(MUTE)
@@ -766,6 +1162,17 @@ impl Render for PlayerView {
                         .text_color(muted),
                 )
                 .child(speeds)
+                // #41.
+                .children(sound)
+                .child(
+                    Button::new(SAVE_PICTURE)
+                        .ghost()
+                        .small()
+                        .icon(IconName::ImageDown)
+                        .tooltip("Save this picture")
+                        .accessibility_label("Save this picture")
+                        .on_click(cx.listener(|this, _, _, cx| this.save_picture(cx))),
+                )
                 .child(
                     Button::new(FULL_SCREEN)
                         .ghost()
@@ -812,6 +1219,24 @@ impl Render for PlayerView {
                     .justify_center()
                     .child(Label::new(error).id(ERROR).text_color(cx.theme().danger))
             });
+        // #41: the name of a saved picture, or why something asked for
+        // did not happen.
+        let said = open.said.clone().map(|said| {
+            div()
+                .absolute()
+                .top_2()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .px_2()
+                        .rounded_md()
+                        .bg(gpui_kit::black().opacity(0.6))
+                        .child(Label::new(said).id(SAID).text_sm()),
+                )
+        });
         let picture = open
             .playback
             .as_ref()
@@ -843,6 +1268,7 @@ impl Render for PlayerView {
             .children(picture)
             .children(readout)
             .children(error)
+            .children(said)
             .children(controls.filter(|_| controls_shown));
 
         // In full screen the top bar comes and goes with the controls.
@@ -890,7 +1316,7 @@ impl Render for PlayerView {
 }
 
 /// When a video was made, as the top bar says it: `Dec 9, 2026 21:03`.
-fn made_text(made: SystemTime) -> String {
+pub(crate) fn made_text(made: SystemTime) -> String {
     let Ok(made) = Timestamp::try_from(made) else {
         return String::new();
     };

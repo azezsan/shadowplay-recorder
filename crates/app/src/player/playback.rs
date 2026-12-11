@@ -14,7 +14,7 @@
 //! the last one in [`Playback::close`]: a view must call that when it is
 //! done with a video, since dropping the value cannot reach GPUI.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::{App, RenderImage, Window};
@@ -27,6 +27,8 @@ pub struct Playback {
     /// The picture on show.
     picture: Option<Arc<RenderImage>>,
     heard: bool,
+    /// The video's file, for opening it again on another sound track.
+    video: PathBuf,
 }
 
 impl Playback {
@@ -54,7 +56,37 @@ impl Playback {
             player,
             picture: None,
             heard,
+            video: video.to_path_buf(),
         })
+    }
+
+    /// Plays the sound track `track`, counting the file's tracks from
+    /// zero, in place of the one being heard. The video goes on from where
+    /// it is, playing or paused as it was, and the picture on show stays
+    /// until the next one comes. A decoder reads one track, so the file is
+    /// opened again.
+    pub fn set_sound_track(&mut self, track: usize, cx: &mut App) -> Result<(), Error> {
+        let options = PlayerOptions {
+            sound: if self.heard { sound::format(cx) } else { None },
+            sound_track: track,
+            ..PlayerOptions::default()
+        };
+        let player = Player::open(&self.video, options)?;
+        let old = &self.player;
+        player.set_speed(old.speed());
+        player.set_looping(old.is_looping());
+        player.set_volume(old.volume());
+        player.set_muted(old.is_muted());
+        player.seek(old.position());
+        let playing = old.is_playing();
+        if self.heard {
+            sound::connect(Some(player.sound_feed()), cx);
+        }
+        if playing {
+            player.play();
+        }
+        self.player = player;
+        Ok(())
     }
 
     /// The video's player: play, pause, seek, step, speed and the rest.

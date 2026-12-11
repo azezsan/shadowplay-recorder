@@ -499,6 +499,7 @@ impl LibraryPage {
                 made: item.modified,
                 size: item.size,
                 match_id: item.match_id.clone(),
+                kept: item.kept,
             };
             player::play(video, cx);
         } else {

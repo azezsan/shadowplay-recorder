@@ -14,7 +14,7 @@ use super::*;
 use crate::app::AppEvent;
 use crate::app::tests::{click, send, shown, start_app, try_shown};
 
-fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+pub(super) fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
     let window = cx.windows()[0];
     let result = cx
         .update_window(window, |_, window, cx| {
@@ -26,24 +26,24 @@ fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App)
     result
 }
 
-fn press(key: &str, cx: &mut TestAppContext) {
+pub(super) fn press(key: &str, cx: &mut TestAppContext) {
     in_window(cx, |window, cx| window.press(key, cx));
 }
 
-fn is_shown(id: &'static str, cx: &mut TestAppContext) -> bool {
+pub(super) fn is_shown(id: &'static str, cx: &mut TestAppContext) -> bool {
     in_window(cx, |window, _| {
         window.try_find(id).is_some_and(|element| element.visible())
     })
 }
 
 /// The name a button goes by, which says what a press of it does.
-fn name(id: &'static str, cx: &mut TestAppContext) -> String {
+pub(super) fn name(id: &'static str, cx: &mut TestAppContext) -> String {
     in_window(cx, |window, _| {
         window.find(id).label().unwrap_or_default().to_string()
     })
 }
 
-fn is_disabled(id: &'static str, cx: &mut TestAppContext) -> bool {
+pub(super) fn is_disabled(id: &'static str, cx: &mut TestAppContext) -> bool {
     in_window(cx, |window, _| window.find(id).disabled() == Some(true))
 }
 
@@ -53,7 +53,7 @@ fn is_full_screen(cx: &mut TestAppContext) -> bool {
 
 /// Draws the window until `done`. The decoder works on its own thread in
 /// real time, which the test clock knows nothing about.
-fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+pub(super) fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     let started = Instant::now();
     while !done(cx) {
         assert!(started.elapsed() < Duration::from_secs(10), "never {what}");
@@ -63,19 +63,19 @@ fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppC
 }
 
 /// Lets the time the controls stay up go by without the mouse moving.
-fn rest(cx: &mut TestAppContext) {
+pub(super) fn rest(cx: &mut TestAppContext) {
     cx.executor()
         .advance_clock(CONTROLS_STAY + Duration::from_millis(100));
     cx.run_until_parked();
 }
 
-fn play(file: &TestFile, events: &Sender<AppEvent>, cx: &mut TestAppContext) {
+pub(super) fn play(file: &TestFile, events: &Sender<AppEvent>, cx: &mut TestAppContext) {
     send(events, AppEvent::PlayVideo(file.path().to_path_buf()), cx);
     until("showed the first picture", cx, |cx| is_shown(PICTURE, cx));
 }
 
 /// The app with the player open on a two-second test video.
-fn playing_a_test_video(cx: &mut TestAppContext) -> TestFile {
+pub(super) fn playing_a_test_video(cx: &mut TestAppContext) -> TestFile {
     let events = start_app(false, cx);
     let file = TestVideo::new(TestCodec::H264).make();
     play(&file, &events, cx);
@@ -84,7 +84,7 @@ fn playing_a_test_video(cx: &mut TestAppContext) -> TestFile {
 
 /// The app with the player open on a twelve-second video, paused at its
 /// start so that the time shown is where the keys put it.
-fn paused_on_a_long_video(cx: &mut TestAppContext) -> TestFile {
+pub(super) fn paused_on_a_long_video(cx: &mut TestAppContext) -> TestFile {
     let events = start_app(false, cx);
     let file = TestVideo {
         seconds: 12,
@@ -98,7 +98,7 @@ fn paused_on_a_long_video(cx: &mut TestAppContext) -> TestFile {
     file
 }
 
-fn time(cx: &mut TestAppContext) -> String {
+pub(super) fn time(cx: &mut TestAppContext) -> String {
     let time = shown(TIME, cx);
     time.split(" / ").next().unwrap().to_string()
 }

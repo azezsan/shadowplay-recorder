@@ -192,6 +192,10 @@ fn main() -> ExitCode {
             .ok();
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
+                // The seek bar's ticks (#41) are read from the file the
+                // engine writes marks to.
+                let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
+                player::marks::keep_in(marks_file, cx);
             }
             app::start(
                 status, received, tray, settings, library, report, hidden, cx,
