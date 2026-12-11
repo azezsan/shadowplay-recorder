@@ -10,6 +10,9 @@
 
 pub mod x;
 
+// TikTok (#54).
+pub mod tiktok;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,7 +78,11 @@ impl Listed {
 
 /// Every site, in the order the share panel and the accounts page show
 /// them. A new site is a line at the end.
-pub const ALL: &[&Listed] = &[&x::X];
+pub const ALL: &[&Listed] = &[
+    &x::X,
+    // TikTok (#54).
+    &tiktok::TIKTOK,
+];
 
 /// The site with this name.
 pub fn named(name: &str) -> Option<&'static Listed> {
