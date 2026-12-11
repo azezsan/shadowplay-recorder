@@ -107,3 +107,9 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: writes a screenshot's PNG in the recorder process.
 - **Source**: <https://github.com/image-rs/image-png> at 0.18.
 - **Licence**: MIT or Apache License 2.0.
+
+## wgpu
+
+- **What**: draws every frame the new app shows from a video on the graphics card.
+- **Source**: <https://github.com/gfx-rs/wgpu> at 31.0, with `naga` for its shaders.
+- **Licence**: MIT or Apache License 2.0.

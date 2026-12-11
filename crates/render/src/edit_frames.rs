@@ -1,0 +1,112 @@
+//! The frames of an edit: what the preview shows and what an export
+//! encodes, from the same call.
+
+use std::time::Duration;
+
+use recorder_core::edit::Edit;
+use recorder_media::{DecodeOptions, Decoded, Decoder, Picture};
+
+use crate::{Canvas, Error, Renderer, Size};
+
+/// How far ahead of the picture in hand a frame is reached by decoding on
+/// rather than by seeking. Decoding on is what an export and a playing
+/// preview do; a seek is for a jump.
+const DECODE_ON: Duration = Duration::from_secs(1);
+
+/// An edit opened for drawing. Ask it for the frame at any time, in any
+/// order; frames asked for in order are decoded in one pass.
+pub struct EditFrames {
+    canvas: Canvas,
+    decoder: Decoder,
+    size: Size,
+    length: Duration,
+    frame_time: Duration,
+    /// The picture on show at the time last asked for, and the one after
+    /// it. Both as decoded: not yet drawn.
+    shown: Option<Picture>,
+    after: Option<Picture>,
+}
+
+impl EditFrames {
+    /// Opens `edit`'s video for drawing. Its pictures are decoded no wider
+    /// than `widest`: the widest frame that will be asked for, which is
+    /// `u32::MAX` for an export at the video's own size and
+    /// [`recorder_media::MAX_PICTURE_WIDTH`] for a preview.
+    pub fn open(renderer: &Renderer, edit: &Edit, widest: u32) -> Result<Self, Error> {
+        let media = recorder_media::open(&edit.source)?;
+        let facts = media.facts();
+        let picture = facts
+            .picture
+            .as_ref()
+            .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
+        let decoder = media.decoder(DecodeOptions {
+            max_width: widest,
+            keep_hdr: true,
+            ..DecodeOptions::default()
+        })?;
+        Ok(Self {
+            canvas: renderer.canvas(),
+            decoder,
+            size: Size::new(picture.width, picture.height),
+            length: facts.length,
+            frame_time: picture.frame_rate.frame_time(),
+            shown: None,
+            after: None,
+        })
+    }
+
+    /// The size of the edit's own picture: the size an export has unless
+    /// another is asked for.
+    pub fn size(&self) -> Size {
+        self.size
+    }
+
+    /// How long the edit runs.
+    pub fn length(&self) -> Duration {
+        self.length
+    }
+
+    /// The frame on show at `at`, drawn at `size`. A time past the end
+    /// gives the last frame.
+    pub fn frame(&mut self, at: Duration, size: Size) -> Result<Picture, Error> {
+        let at = at.min(self.length.saturating_sub(self.frame_time));
+        self.bring(at)?;
+        if self.shown.is_none() && !at.is_zero() {
+            // A video whose length is wrong still has a first picture.
+            self.bring(Duration::ZERO)?;
+        }
+        let picture = self
+            .shown
+            .as_ref()
+            .ok_or_else(|| Error::new("could not draw the edit", "its video has no picture"))?;
+        let mut frame = self.canvas.draw(picture, size)?;
+        frame.at = at;
+        Ok(frame)
+    }
+
+    /// Makes `shown` the picture on show at `at`.
+    fn bring(&mut self, at: Duration) -> Result<(), Error> {
+        let near = matches!(&self.shown, Some(shown)
+            if shown.starts <= at && at < shown.starts + DECODE_ON);
+        if !near {
+            self.decoder.seek(at)?;
+            self.shown = self.next_picture()?;
+            self.after = self.next_picture()?;
+        }
+        // On through the pictures that start at or before the time.
+        while matches!(&self.after, Some(after) if after.starts <= at) {
+            self.shown = self.after.take();
+            self.after = self.next_picture()?;
+        }
+        Ok(())
+    }
+
+    fn next_picture(&mut self) -> Result<Option<Picture>, Error> {
+        while let Some(decoded) = self.decoder.next()? {
+            if let Decoded::Picture(picture) = decoded {
+                return Ok(Some(picture));
+            }
+        }
+        Ok(None)
+    }
+}

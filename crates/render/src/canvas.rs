@@ -1,0 +1,264 @@
+//! Drawing one picture into a frame.
+
+use std::sync::mpsc;
+
+use recorder_media::{HdrSignal, Picture};
+
+use crate::renderer::FRAME_FORMAT;
+use crate::{Error, Renderer, Size};
+
+/// Draws frames, one at a time, and keeps the graphics card's memory for
+/// them between frames of the same size. Make one with
+/// [`Renderer::canvas`].
+pub struct Canvas {
+    renderer: Renderer,
+    source: Option<Source>,
+    frame: Option<Frame>,
+}
+
+/// The picture being drawn, on the graphics card.
+struct Source {
+    size: Size,
+    hdr: Option<HdrSignal>,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+/// The frame drawn into, and the memory it is read back through.
+struct Frame {
+    size: Size,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    read_back: wgpu::Buffer,
+    /// Bytes from one row's start to the next in `read_back`, which the
+    /// graphics card wants rounded up.
+    row_step: u32,
+}
+
+impl Canvas {
+    pub(crate) fn new(renderer: Renderer) -> Self {
+        Self {
+            renderer,
+            source: None,
+            frame: None,
+        }
+    }
+
+    /// Draws `picture` into a frame of `size`: as large as fits, in the
+    /// middle, with black around it where the shapes differ. A picture
+    /// that kept its HDR signal comes out at normal brightness. The frame
+    /// has the picture's times.
+    pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
+        let card = &*self.renderer.0;
+        let from = Size::of(picture);
+        for side in [from.width, from.height, size.width, size.height] {
+            if side == 0 || side > card.longest_side {
+                return Err(Error::new(
+                    "could not draw the frame",
+                    format!(
+                        "{} by {} into {} by {} is more than the graphics card takes",
+                        from.width, from.height, size.width, size.height
+                    ),
+                ));
+            }
+        }
+        if picture.bgra.len() != from.width as usize * from.height as usize * 4 {
+            return Err(Error::new(
+                "could not draw the frame",
+                "the picture does not hold its own size",
+            ));
+        }
+
+        if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
+            self.source = Some(Source::new(&self.renderer, from, picture.hdr));
+        }
+        if !matches!(&self.frame, Some(f) if f.size == size) {
+            self.frame = Some(Frame::new(&self.renderer, size));
+        }
+        let (source, frame) = (
+            self.source.as_ref().expect("just set"),
+            self.frame.as_ref().expect("just set"),
+        );
+
+        card.queue.write_texture(
+            source.texture.as_image_copy(),
+            &picture.bgra,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(from.width * 4),
+                rows_per_image: Some(from.height),
+            },
+            extent(from),
+        );
+
+        let (width, height) = from.fitted(size);
+        let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
+        let mut encoder = card
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &frame.view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_viewport(
+                ((size.width - width) / 2) as f32,
+                ((size.height - height) / 2) as f32,
+                width as f32,
+                height as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_pipeline(card.pipeline(picture.hdr));
+            pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            frame.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &frame.read_back,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(frame.row_step),
+                    rows_per_image: Some(size.height),
+                },
+            },
+            extent(size),
+        );
+        card.queue.submit([encoder.finish()]);
+
+        let bgra = frame.read(&self.renderer)?;
+        Ok(Picture {
+            at: picture.at,
+            starts: picture.starts,
+            width: size.width,
+            height: size.height,
+            bgra,
+            hdr: None,
+        })
+    }
+}
+
+impl Source {
+    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>) -> Self {
+        let card = &*renderer.0;
+        let texture = card.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: extent(size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            // Neither is marked as sRGB: the bytes are read as they are.
+            format: match hdr {
+                None => wgpu::TextureFormat::Bgra8Unorm,
+                // Ten bits a colour, red lowest: how the decoder packs a
+                // kept HDR signal.
+                Some(_) => wgpu::TextureFormat::Rgb10a2Unorm,
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("picture"),
+            layout: &card.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&card.sampler),
+                },
+            ],
+        });
+        Self {
+            size,
+            hdr,
+            texture,
+            bind_group,
+        }
+    }
+}
+
+impl Frame {
+    fn new(renderer: &Renderer, size: Size) -> Self {
+        let card = &*renderer.0;
+        let texture = card.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("frame"),
+            size: extent(size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: FRAME_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let row_step = (size.width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let read_back = card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame read back"),
+            size: u64::from(row_step) * u64::from(size.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        Self {
+            size,
+            texture,
+            view,
+            read_back,
+            row_step,
+        }
+    }
+
+    /// Waits for the frame just drawn and copies it into memory.
+    fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
+        let failed = |e: &dyn std::fmt::Display| Error::new("could not read the frame back", e);
+        let card = &*renderer.0;
+        let (sender, receiver) = mpsc::channel();
+        self.read_back
+            .map_async(wgpu::MapMode::Read, .., move |result| {
+                let _ = sender.send(result);
+            });
+        card.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| failed(&e))?;
+        receiver
+            .recv()
+            .map_err(|e| failed(&e))?
+            .map_err(|e| failed(&e))?;
+        let row = self.size.width as usize * 4;
+        let mut bgra = Vec::with_capacity(row * self.size.height as usize);
+        {
+            let mapped = self
+                .read_back
+                .get_mapped_range(..)
+                .map_err(|e| failed(&e))?;
+            for padded in mapped.chunks(self.row_step as usize) {
+                bgra.extend_from_slice(&padded[..row]);
+            }
+        }
+        self.read_back.unmap();
+        Ok(bgra)
+    }
+}
+
+fn extent(size: Size) -> wgpu::Extent3d {
+    wgpu::Extent3d {
+        width: size.width,
+        height: size.height,
+        depth_or_array_layers: 1,
+    }
+}

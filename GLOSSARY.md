@@ -316,6 +316,14 @@ _Avoid_: Autosave, project
 The video file written from an edit.
 _Avoid_: Render, output
 
+**Renderer**:
+The one piece of code that draws every frame, on the graphics card: for the player, for the editor's preview and for an export.
+_Avoid_: Compositor, preview renderer, export renderer
+
+**Frame**:
+One picture of an edit as the renderer draws it, at the size asked for. A picture is what a video file holds; a frame is what is shown or exported.
+_Avoid_: Rendered image, output picture
+
 ### NVIDIA
 
 **Overlay**:
