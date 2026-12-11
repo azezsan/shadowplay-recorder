@@ -48,10 +48,19 @@ pub fn call_devtools(
     }
 }
 
+/// What the browser is started with. Setting any argument replaces wry's
+/// own, so those are repeated: no "mini menu" and no SmartScreen. The
+/// cache is capped, because the sites' caches grew to hundreds of MB in a
+/// few days; a sign-in is not in the cache.
+const BROWSER_ARGUMENTS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                                 --disk-cache-size=67108864";
+
 /// No browser shortcuts: dev tools, printing, reload, find. Copy, paste and
-/// select all are not among them.
+/// select all are not among them. And a cache of at most 64 MB.
 pub fn builder(builder: WebViewBuilder<'_>) -> WebViewBuilder<'_> {
-    builder.with_browser_accelerator_keys(false)
+    builder
+        .with_browser_accelerator_keys(false)
+        .with_additional_browser_args(BROWSER_ARGUMENTS)
 }
 
 /// What wry's own options do not reach: no saved passwords.

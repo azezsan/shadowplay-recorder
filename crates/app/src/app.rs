@@ -276,6 +276,14 @@ fn open_window(cx: &mut App) {
     .detach();
 }
 
+// Posting (#53).
+/// Whether a game is running, as the engine last said. A site's window
+/// does not come up by itself meanwhile.
+pub fn game_running(cx: &App) -> bool {
+    cx.try_global::<Shell>()
+        .is_some_and(|shell| shell.status.read(cx).phase != recorder_core::session::Phase::Idle)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
@@ -749,7 +757,7 @@ pub(crate) mod tests {
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 7] = [
+        let pages: [(&str, &str); 8] = [
             (status::PAGE, PHASE),
             (setup::PAGE, SUMMARY),
             (activity::PAGE, NO_ACTIVITY),
@@ -758,6 +766,11 @@ pub(crate) mod tests {
             (library::PAGE, library::MESSAGE),
             // Instant replay (#81).
             (instant_replay::PAGE, instant_replay::ON),
+            // Posting (#53).
+            (
+                crate::pages::accounts::PAGE,
+                crate::pages::accounts::SIGN_OUT_OF_ALL,
+            ),
         ];
 
         for (page, sign) in pages {
