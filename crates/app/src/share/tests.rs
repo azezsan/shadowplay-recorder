@@ -290,7 +290,7 @@ fn share_last_in_the_tray_opens_the_window_on_the_newest_video(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn copy_and_the_phone_are_the_places_offered(cx: &mut TestAppContext) {
+fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     f.share(&video, cx);
@@ -301,18 +301,19 @@ fn copy_and_the_phone_are_the_places_offered(cx: &mut TestAppContext) {
     assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
     let unbuilt = [
-        "X",
         "TikTok",
         "Instagram",
         "YouTube",
         "Everywhere",
         "Temporary link",
-        "Choose where to share",
     ];
     for tile in unbuilt {
         let there = in_window(cx, |window, _| window.try_find_by_label(tile).is_some());
         assert!(!there, "{tile} is offered");
     }
+    // X is built (#53). Until a tile is chosen the main button says so.
+    assert!(is_shown(site::site_id("x"), cx));
+    assert_eq!(label(site::POST, cx), site::CHOOSE_WHERE);
 }
 
 #[gpui_kit::test]

@@ -42,6 +42,8 @@ The **WebView2 Runtime** (Evergreen) is part of Windows 11 and is on "the vast m
 | No second window      | `with_new_window_req_handler` answering `Deny`. A new window would be a WebView2 window with none of these rules.                                |
 | No page-to-app bridge | No IPC handler and no initialization script are set. The driver talks to the page only from outside, through DevTools.                           |
 
+The browser is started with `--disk-cache-size=67108864`, so a profile's cache stays under 64 MB. Giving wry any browser argument replaces its own, so `windows.rs` repeats them (`--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection`).
+
 Copy, paste, cut, select all and undo keep working with the accelerator keys off; Microsoft's reference says they always do.
 
 Open for the site tickets: a sign-in that needs a pop-up window (a "Continue with Google" button) is refused by the last rule. If a site's sign-in needs one, load the pop-up's address in the same page instead of allowing a window.
@@ -65,10 +67,17 @@ Methods the driver uses (`cdp.rs`):
 | `Input.dispatchKeyEvent`         | Typing, one key down and up per character, and select-all before it.                       |
 | `Emulation.setUserAgentOverride` | Asking for `en-US` (`acceptLanguage`) with the browser's own user agent, before first use. |
 | `Runtime.releaseObject`          | Letting go of the file input's object id.                                                  |
+| `Network.getCookies`             | Whether a site's session cookie exists. Only cookie names are looked at (`session.rs`).    |
+| `Network.clearBrowserCache`      | Emptying the cache after each post. Sign-ins are cookies and stay.                         |
 
 - **Language:** wry sets the environment's language to the user's, so the override above is what makes labels English. It changes the `Accept-Language` header and `navigator.language`. It lasts for the page's DevTools session, so a page opened without the driver (a sign-in from the accounts page) is in the user's language.
 - **Select-all** is sent as Ctrl+A with the `selectAll` editing command attached. Windows acts on the key, macOS on the command; the end-to-end test only proves the macOS half until CI runs it on Windows.
 - **Text set by script is ignored** by the sites' editors, so nothing is ever typed with `Runtime.evaluate`.
+
+### Closing, signing in and signing out
+
+- `site_window::close` removes a site's GPUI window, which drops the webview. A driver's `Remote` then reports closed, and the post in it ends as cancelled.
+- A sign-in is found by its cookie and a sign-out deletes the profile folder. `docs/apis/x.md` has the details for the first site.
 
 ## Tests
 

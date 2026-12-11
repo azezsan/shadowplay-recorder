@@ -36,6 +36,10 @@ use crate::viewer::PictureView;
 // The editor (#61).
 use crate::editor::{EditorEvent, EditorView};
 
+// Posting (#53).
+use crate::pages::accounts::{self, AccountsPage};
+use crate::posting::line::{self, PostLine};
+
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
 pub const PAGES: &str = "pages";
@@ -90,6 +94,10 @@ pub struct MainWindow {
     /// too.
     phone: Entity<PhoneView>,
     _phone_closed: Subscription,
+
+    // Posting (#53).
+    /// The status line under the pages, while there is a post.
+    post_line: Entity<PostLine>,
 }
 
 impl MainWindow {
@@ -164,6 +172,12 @@ impl MainWindow {
                 instant_replay::PAGE,
                 IconName::Rewind,
                 cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
+            ),
+            // The sites' accounts (#53).
+            Page::new(
+                accounts::PAGE,
+                IconName::CircleUser,
+                cx.new(AccountsPage::new),
             ),
         ];
         // A video asked for before the window opened is taken by the
@@ -241,6 +255,7 @@ impl MainWindow {
             _editor_closed: editor_closed,
             phone,
             _phone_closed: phone_closed,
+            post_line: cx.new(|cx| PostLine::new(line::MAIN, cx)),
         })
     }
 
@@ -311,6 +326,11 @@ impl Render for MainWindow {
                             .child(self.pages[self.shown].view.clone()),
                     ),
             );
+        // The pages, and under them the line that follows a post (#53).
+        let pages = v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().w_full().child(pages))
+            .child(self.post_line.clone());
         div()
             .relative()
             .size_full()
