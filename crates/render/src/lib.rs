@@ -33,6 +33,8 @@ mod canvas;
 mod edit_canvas;
 mod edit_frames;
 mod export;
+// Speed, reverse and hold (#64).
+mod pieces;
 mod renderer;
 // Transitions (#71).
 mod transition;
@@ -46,6 +48,8 @@ pub use export::{Exported, export};
 // Export options (#63).
 pub use export::{export_with, is_copyable, source_of};
 pub use renderer::Renderer;
+// Speed, reverse and hold (#64).
+pub use pieces::pieces;
 
 /// Why a frame could not be drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]

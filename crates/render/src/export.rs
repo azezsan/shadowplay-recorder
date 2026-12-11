@@ -35,15 +35,11 @@ use recorder_core::edit::export_options::{self as options, Format, Options, Reci
 use recorder_core::edit::{self, Edit};
 use recorder_core::platform::BelowNormal;
 use recorder_media::{
-    EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media,
-    PictureCodec, SoundFormat, SoundReader, copy_parts, encoders,
+    EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media, PacedSound,
+    PictureCodec, SoundFormat, copy_parts, encoders,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};
-
-/// How far a sound track may be from where it belongs before it is put
-/// right with silence or by dropping samples: rounding is less.
-const SOUND_SLACK: Duration = Duration::from_millis(5);
 
 /// How an export ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,13 +311,6 @@ impl Writer {
         }
     }
 
-    fn sound_written(&self, track: usize) -> u64 {
-        match self {
-            Self::Video(encoder) => encoder.sound_written(track),
-            Self::Gif(_) => 0,
-        }
-    }
-
     fn finish(self) -> Result<(), Failure> {
         match self {
             Self::Video(encoder) => encoder.finish(),
@@ -346,8 +335,7 @@ fn plan(edit: &Edit, media: &Media) -> Plan {
 const PALETTE_SAMPLES: u32 = 8;
 
 /// An export being drawn and encoded.
-struct Encoding<'a> {
-    edit: &'a Edit,
+struct Encoding {
     frames: EditFrames,
     size: Size,
     /// How long a frame of the export stays up, and how many it has.
@@ -355,19 +343,17 @@ struct Encoding<'a> {
     frame_count: u64,
     frames_written: u64,
     /// `None` for an export without sound.
-    sound: Option<SoundReader>,
-    /// The format each of the source's tracks is read in.
-    formats: Vec<SoundFormat>,
+    sound: Option<PacedSound>,
     /// How many of them the export carries, from the first.
     carried: usize,
     writer: Writer,
 }
 
-impl<'a> Encoding<'a> {
+impl Encoding {
     /// Opens the edit's frames and the file, with the first of
     /// `encoders` that opens.
     fn start(
-        job: &Job<'a>,
+        job: &Job<'_>,
         encode: &options::Encode,
         encoders: Vec<&'static str>,
     ) -> Result<Self, Error> {
@@ -422,16 +408,18 @@ impl<'a> Encoding<'a> {
         };
         log::info!("exporting with the encoder {}", writer.name());
         Ok(Self {
-            edit: job.edit,
             frames,
             size,
             frame_time,
             frame_count: (frame_count as u64).max(1),
             frames_written: 0,
-            sound: (carried > 0)
-                .then(|| media.sound_reader(&formats))
-                .transpose()?,
-            formats,
+            sound: match carried > 0 {
+                true => {
+                    let reader = media.sound_reader(&formats)?;
+                    Some(PacedSound::new(reader, &formats, &crate::pieces(job.edit)))
+                }
+                false => None,
+            },
             carried,
             writer,
         })
@@ -446,61 +434,20 @@ impl<'a> Encoding<'a> {
     ) -> Result<bool, Failure> {
         // Sound leads and the frames follow it, so that the file holds
         // the two side by side in time.
-        let mut before = Duration::ZERO;
-        for part in self.edit.footage() {
-            let Some(mut sound) = self.sound.take() else {
-                break;
-            };
-            sound.seek(part.start)?;
-            // A track the export does not carry is done before it starts.
-            let mut done: Vec<bool> = (0..self.formats.len())
-                .map(|track| track >= self.carried)
-                .collect();
-            while let Some((track, mut heard)) = sound.next()? {
-                if heard.at >= part.end {
-                    done[track] = true;
-                    if done.iter().all(|done| *done) {
-                        break;
-                    }
-                }
-                if done[track] {
+        // The sound comes paced as the edit's parts play (#64): every
+        // track unbroken and as long as the edit, whatever the source's
+        // tracks hold.
+        if let Some(mut sound) = self.sound.take() {
+            while let Some((track, heard)) = sound.next()? {
+                // A track the export does not carry is read and dropped.
+                if track >= self.carried {
                     continue;
                 }
-                let format = self.formats[track];
-                let channels = usize::from(format.channels).max(1);
-                let frames = |time: Duration| {
-                    (time.as_secs_f64() * f64::from(format.sample_rate)).round() as u64
-                };
-                // What plays past the cut is cut off.
-                let room = frames(part.end.saturating_sub(heard.at)) as usize;
-                heard.samples.truncate(room * channels);
-                let at = before + heard.at.saturating_sub(part.start);
-                if !self.frames_until(at, progress, cancel)? {
+                if !self.frames_until(heard.at, progress, cancel)? {
                     return Ok(false);
-                }
-                // A hole in the track is silence, and sound that comes
-                // early is cut, so every track stays where it belongs.
-                let (belongs, written) = (frames(at), self.writer.sound_written(track));
-                let slack = frames(SOUND_SLACK);
-                if belongs > written + slack {
-                    self.silence(track, belongs - written)?;
-                } else if written > belongs + slack {
-                    let early = ((written - belongs) as usize * channels).min(heard.samples.len());
-                    heard.samples.drain(..early);
                 }
                 self.writer.write_sound(track, &heard.samples)?;
             }
-            before += part.end - part.start;
-            // A track that ends before the part does is silent to its end.
-            for track in 0..self.carried {
-                let rate = f64::from(self.formats[track].sample_rate);
-                let belongs = (before.as_secs_f64() * rate).round() as u64;
-                let written = self.writer.sound_written(track);
-                if belongs > written {
-                    self.silence(track, belongs - written)?;
-                }
-            }
-            self.sound = Some(sound);
         }
         if !self.frames_until(self.frames.length(), progress, cancel)? {
             return Ok(false);
@@ -534,11 +481,5 @@ impl<'a> Encoding<'a> {
             progress(self.frames_written as f32 / (self.frame_count + 1) as f32);
         }
         Ok(true)
-    }
-
-    fn silence(&mut self, track: usize, frames: u64) -> Result<(), Failure> {
-        let channels = usize::from(self.formats[track].channels).max(1);
-        self.writer
-            .write_sound(track, &vec![0.0; frames as usize * channels])
     }
 }
