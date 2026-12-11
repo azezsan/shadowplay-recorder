@@ -167,6 +167,11 @@ impl PictureEditor {
             controls: tools::Controls::new(cx),
             _subscriptions: subscriptions,
         };
+        #[cfg(test)]
+        {
+            let editor = cx.weak_entity();
+            cx.set_global(ShownEditor(editor));
+        }
         view.take_asked(&asked, cx);
         view
     }
@@ -538,4 +543,17 @@ impl Render for PictureEditor {
             )
             .into_any_element()
     }
+}
+
+/// The picture editor of the window under test, for a test that must
+/// read what its preview shows.
+#[cfg(test)]
+struct ShownEditor(gpui_kit::WeakEntity<PictureEditor>);
+
+#[cfg(test)]
+impl Global for ShownEditor {}
+
+#[cfg(test)]
+fn shown_editor(cx: &App) -> Option<Entity<PictureEditor>> {
+    cx.try_global::<ShownEditor>()?.0.upgrade()
 }

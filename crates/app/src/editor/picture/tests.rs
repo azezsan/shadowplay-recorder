@@ -1,3 +1,331 @@
-//! The picture editor as a person uses it (#72).
+//! The picture editor as a person uses it (#72): opened on a screenshot,
+//! worked with clicks, drags and keys, and read from the picture the
+//! preview shows and from the file Save writes. The screenshots are made
+//! when the tests run.
 
+use std::fs;
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{ElementId, Point, TestAppContext, point, px};
+use recorder_core::edit::colours::Look;
+use recorder_core::edit::picture::{Shape, ShapeMark};
+use recorder_core::settings::Settings;
+use tempfile::TempDir;
+
+use super::tools::*;
 use super::*;
+use crate::app::tests::{click, shown, start_app_with};
+
+/// The app with a recordings folder in a temp folder.
+struct Fixture {
+    dir: TempDir,
+    files: LibraryFiles,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("videos")).unwrap();
+        let files = LibraryFiles::in_folder(&dir.path().join("data"));
+        Self { dir, files }
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.dir.path().join("videos").canonicalize().unwrap()
+    }
+
+    /// Puts a 320 by 240 screenshot in the recordings folder: four
+    /// coloured quarters, red, green, blue and white from the top left,
+    /// with a fine black and white check over the top left one's middle.
+    fn put_screenshot(&self, path: &str) -> PathBuf {
+        let picture = image::RgbImage::from_fn(320, 240, |x, y| {
+            if (40..120).contains(&x) && (30..90).contains(&y) {
+                let light = (x / 2 + y / 2) % 2 == 0;
+                return image::Rgb(if light { [255; 3] } else { [0; 3] });
+            }
+            image::Rgb(match (x < 160, y < 120) {
+                (true, true) => [200, 30, 30],
+                (false, true) => [30, 200, 30],
+                (true, false) => [30, 30, 200],
+                (false, false) => [230, 230, 230],
+            })
+        });
+        let path = self.folder().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        picture.save(&path).unwrap();
+        path
+    }
+
+    /// Starts the app and opens the picture editor on `picture`, once it
+    /// shows the picture.
+    fn edit(&mut self, picture: &Path, cx: &mut TestAppContext) {
+        let settings = Settings {
+            recordings_folder: Some(self.folder().to_string_lossy().into_owned()),
+            ..Settings::default()
+        };
+        let settings = crate::settings::SettingsStore::detached(settings);
+        start_app_with(settings, self.files.clone(), None, false, cx);
+        cx.update(|cx| open(picture.to_path_buf(), cx));
+        until("showed the picture", cx, |cx| is_shown(PICTURE, cx));
+    }
+}
+
+fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+    let started = Instant::now();
+    while !done(cx) {
+        assert!(started.elapsed() < Duration::from_secs(30), "never {what}");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.run_until_parked();
+    }
+}
+
+fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+    let window = cx.windows()[0];
+    let result = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    result
+}
+
+fn is_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+    let id = id.into();
+    in_window(cx, |window, _| {
+        window.try_find(id).is_some_and(|element| element.visible())
+    })
+}
+
+fn is_disabled(id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
+    let id = id.into();
+    in_window(cx, |window, _| window.find(id).disabled() == Some(true))
+}
+
+fn label(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
+    let id = id.into();
+    in_window(cx, |window, _| {
+        window.find(id).label().unwrap_or_default().to_string()
+    })
+}
+
+fn press(key: &str, cx: &mut TestAppContext) {
+    in_window(cx, |window, cx| window.press(key, cx));
+}
+
+/// The picture the preview shows: its size and its BGRA bytes.
+struct Shown {
+    width: u32,
+    height: u32,
+    bgra: Vec<u8>,
+}
+
+impl Shown {
+    /// The colour (red, green, blue) at a place, as shares of the width
+    /// and the height.
+    fn at(&self, (x, y): (f32, f32)) -> [u8; 3] {
+        let x = ((self.width as f32 * x) as u32).min(self.width - 1);
+        let y = ((self.height as f32 * y) as u32).min(self.height - 1);
+        let at = ((y * self.width + x) * 4) as usize;
+        [self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]]
+    }
+
+    /// How much there is to see in a stretch: the mean step in brightness
+    /// from each pixel to the next along its row, in levels of 255.
+    fn detail(&self, ((left, top), (right, bottom)): ((f32, f32), (f32, f32))) -> f64 {
+        let across = (self.width as f32 * left) as u32..(self.width as f32 * right) as u32;
+        let down = (self.height as f32 * top) as u32..(self.height as f32 * bottom) as u32;
+        let light = |x: u32, y: u32| {
+            let at = ((y * self.width + x) * 4) as usize;
+            self.bgra[at..at + 3].iter().map(|c| f64::from(*c)).sum::<f64>() / 3.0
+        };
+        let (mut sum, mut steps) = (0.0, 0.0);
+        for y in down {
+            for x in across.start..across.end - 1 {
+                sum += (light(x, y) - light(x + 1, y)).abs();
+                steps += 1.0;
+            }
+        }
+        sum / steps
+    }
+}
+
+fn shown_picture(cx: &mut TestAppContext) -> Shown {
+    in_window(cx, |_, cx| {
+        let editor = shown_editor(cx).expect("an editor");
+        let editor = editor.read(cx);
+        let (image, _) = editor.open.as_ref()?.shown.as_ref()?.clone();
+        let size = image.size(0);
+        Some(Shown {
+            width: size.width.0 as u32,
+            height: size.height.0 as u32,
+            bgra: image.as_bytes(0)?.to_vec(),
+        })
+    })
+    .expect("a picture on show")
+}
+
+/// Waits for the preview to show a picture of this size.
+fn until_shown_at(width: u32, height: u32, cx: &mut TestAppContext) {
+    until(&format!("showed {width}×{height}"), cx, |cx| {
+        let shown = shown_picture(cx);
+        (shown.width, shown.height) == (width, height)
+    });
+}
+
+/// Waits for the preview to draw the edit as it now is.
+fn until_drawn(cx: &mut TestAppContext) {
+    until("drew the edit", cx, |cx| {
+        in_window(cx, |_, cx| {
+            let editor = shown_editor(cx).unwrap();
+            let editor = editor.read(cx);
+            let open = editor.open.as_ref().unwrap();
+            open.shown
+                .as_ref()
+                .is_some_and(|(_, edit)| *edit == PictureEditor::edit_to_show(open))
+        })
+    });
+}
+
+/// Drags over the preview from one place in the picture on show to
+/// another, each as shares of its width and height.
+fn drag_over_the_picture(from: (f32, f32), to: (f32, f32), cx: &mut TestAppContext) {
+    let shown = shown_picture(cx);
+    let area = in_window(cx, |window, _| window.find(PREVIEW).bounds());
+    let shape = shown.width as f32 / shown.height as f32;
+    let picture = crate::editor::zoom::picture_in(area, shape);
+    let place = |(x, y): (f32, f32)| -> Point<Pixels> {
+        point(
+            picture.origin.x + picture.size.width * x,
+            picture.origin.y + picture.size.height * y,
+        )
+    };
+    in_window(cx, |window, cx| window.drag(place(from), place(to), cx));
+}
+
+fn names(f: &Fixture, folder: &str) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(f.folder().join(folder))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+const RED: [u8; 3] = [200, 30, 30];
+const GREEN: [u8; 3] = [30, 200, 30];
+const BLUE: [u8; 3] = [30, 30, 200];
+const WHITE: [u8; 3] = [230, 230, 230];
+
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 12)
+}
+
+#[gpui_kit::test]
+fn a_screenshot_opens_as_it_is_with_nothing_to_save(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+
+    assert_eq!(shown(TITLE, cx), "Edit a");
+    let shown = shown_picture(cx);
+    assert_eq!((shown.width, shown.height), (320, 240));
+    assert!(near(shown.at((0.9, 0.1)), GREEN));
+    assert!(near(shown.at((0.1, 0.9)), BLUE));
+    assert!(is_disabled(SAVE, cx));
+    assert!(is_disabled(UNDO, cx));
+    for tile in [CROP, TEXT, DRAW, SHAPES, BLUR, COLOURS] {
+        assert!(!is_disabled(tile, cx), "{tile}");
+    }
+    assert!(!is_shown(PANEL, cx));
+}
+
+#[gpui_kit::test]
+fn each_shape_crops_the_picture_at_once(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+
+    click(CROP, cx);
+    assert_eq!(shown(HINT, cx), "Drag over the picture to crop it");
+    click(shape_id(Shape::Square), cx);
+    until_drawn(cx);
+
+    // While the crop is worked on the whole picture shows, with the crop
+    // outlined.
+    assert_eq!((shown_picture(cx).width, shown_picture(cx).height), (320, 240));
+    assert!(is_shown(OUTLINE, cx));
+
+    // Out of the tool, the picture is cropped.
+    press("escape", cx);
+    until_shown_at(240, 240, cx);
+    // 40 pixels are cut from the left: the green begins at 120 of 240.
+    let shown = shown_picture(cx);
+    assert!(near(shown.at((0.49, 0.8)), BLUE));
+    assert!(near(shown.at((0.51, 0.8)), WHITE));
+    assert!(!is_disabled(SAVE, cx));
+
+    click(CROP, cx);
+    click(shape_id(Shape::Tall), cx);
+    click(CROP, cx);
+    until_shown_at(135, 240, cx);
+
+    click(CROP, cx);
+    click(shape_id(Shape::Wide), cx);
+    click(CROP, cx);
+    until_shown_at(320, 180, cx);
+
+    // And the whole picture back.
+    click(CROP, cx);
+    click(WHOLE, cx);
+    click(CROP, cx);
+    until_shown_at(320, 240, cx);
+}
+
+#[gpui_kit::test]
+fn a_free_crop_is_dragged_over_the_picture(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+
+    click(CROP, cx);
+    assert!(!is_shown(OUTLINE, cx), "nothing is cropped yet");
+    drag_over_the_picture((0.5, 0.5), (1.0, 1.0), cx);
+    click(CROP, cx);
+
+    until_shown_at(160, 120, cx);
+    let shown = shown_picture(cx);
+    assert!(near(shown.at((0.5, 0.5)), WHITE));
+
+    // A drag in a shape keeps the shape: the bottom right quarter is
+    // 160 by 120, the square that holds it 160 by 160.
+    click(CROP, cx);
+    click(shape_id(Shape::Square), cx);
+    drag_over_the_picture((0.5, 0.5), (1.0, 1.0), cx);
+    click(CROP, cx);
+    until_shown_at(160, 160, cx);
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_take_back_a_crop_and_make_it_again(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(CROP, cx);
+    click(shape_id(Shape::Square), cx);
+    click(CROP, cx);
+    until_shown_at(240, 240, cx);
+
+    click(UNDO, cx);
+    until_shown_at(320, 240, cx);
+    assert!(is_disabled(SAVE, cx));
+
+    press("ctrl-y", cx);
+    until_shown_at(240, 240, cx);
+    press("ctrl-z", cx);
+    until_shown_at(320, 240, cx);
+    press("ctrl-shift-z", cx);
+    until_shown_at(240, 240, cx);
+}
