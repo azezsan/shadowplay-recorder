@@ -463,9 +463,7 @@ fn prepare(sending: &Sending, recordings_folder: Option<&Path>) -> Result<Prepar
     if plan.work == Work::AsIs {
         return Ok(Prepared::Ready(file.clone()));
     }
-    let folder = recordings_folder
-        .or(file.parent())
-        .unwrap_or(Path::new(""));
+    let folder = recordings_folder.or(file.parent()).unwrap_or(Path::new(""));
     let to = phone::copy_file(folder, file, &source, &plan)
         .ok_or_else(|| unread("it has no name".into()))?;
     Ok(Prepared::Making(Box::new(Order {
@@ -641,12 +639,7 @@ impl Render for PhoneView {
                     .occlude()
                     .child(top_bar)
                     .children(code)
-                    .child(
-                        Label::new(said)
-                            .id(STATE)
-                            .text_sm()
-                            .text_color(colour),
-                    )
+                    .child(Label::new(said).id(STATE).text_sm().text_color(colour))
                     .children(new_code)
                     .children(help),
             )

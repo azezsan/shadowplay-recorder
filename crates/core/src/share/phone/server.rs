@@ -452,7 +452,11 @@ impl Shared {
                 percent_encoded(&file.name)
             );
         }
-        let status = if part { "206 Partial Content" } else { "200 OK" };
+        let status = if part {
+            "206 Partial Content"
+        } else {
+            "200 OK"
+        };
         let top = top(status, content_type(&file.path), to - from, &more);
         stream.write_all(top.as_bytes())?;
         if head {
@@ -628,7 +632,14 @@ fn send(
 }
 
 fn not_found(stream: &mut TcpStream, head: bool) -> io::Result<()> {
-    send(stream, "404 Not Found", "text/plain", "", b"Not found", head)
+    send(
+        stream,
+        "404 Not Found",
+        "text/plain",
+        "",
+        b"Not found",
+        head,
+    )
 }
 
 /// `name` for a header's quoted text: plain letters only.
@@ -844,7 +855,10 @@ mod tests {
 
         let page = share.get(&share.path(""));
         assert_eq!(page.status, 200);
-        assert_eq!(page.header("content-type"), Some("text/html; charset=utf-8"));
+        assert_eq!(
+            page.header("content-type"),
+            Some("text/html; charset=utf-8")
+        );
         assert!(page.text().contains("Save all (2)"));
         assert!(page.text().contains("a.mp4"));
 
@@ -950,7 +964,10 @@ mod tests {
         assert_eq!(part.body, all[10..20]);
 
         let rest = share.get_range(&path, "bytes=99990-");
-        assert_eq!(rest.header("content-range"), Some("bytes 99990-99999/100000"));
+        assert_eq!(
+            rest.header("content-range"),
+            Some("bytes 99990-99999/100000")
+        );
         assert_eq!(rest.body, all[99_990..]);
 
         let last = share.get_range(&path, "bytes=-5");
@@ -960,7 +977,13 @@ mod tests {
         let over = share.get_range(&path, "bytes=99998-200000");
         assert_eq!(over.body, all[99_998..]);
 
-        for none in ["bytes=100000-", "bytes=5-2", "bytes=a-b", "lines=1-2", "bytes=1-2,5-6"] {
+        for none in [
+            "bytes=100000-",
+            "bytes=5-2",
+            "bytes=a-b",
+            "lines=1-2",
+            "bytes=1-2,5-6",
+        ] {
             let reply = share.get_range(&path, none);
             assert_eq!(reply.status, 416, "{none}");
             assert_eq!(reply.header("content-range"), Some("bytes */100000"));
@@ -1038,7 +1061,11 @@ mod tests {
         share.get(&share.path("/2/save"));
         assert!(matches!(
             share.server.state(),
-            State::Saving { percent: 4, saved: 1, .. }
+            State::Saving {
+                percent: 4,
+                saved: 1,
+                ..
+            }
         ));
 
         share.get(&share.path("/1/save"));
@@ -1074,7 +1101,10 @@ mod tests {
         );
         // The same half again is not the other half.
         share.get_range(&path, "bytes=0-49999");
-        assert!(matches!(share.server.state(), State::Saving { percent: 50, .. }));
+        assert!(matches!(
+            share.server.state(),
+            State::Saving { percent: 50, .. }
+        ));
 
         share.get_range(&path, "bytes=50000-");
         share.wait_for(State::Saved);
@@ -1143,7 +1173,11 @@ mod tests {
         assert!(share.refuses_connections());
         assert!(matches!(
             share.server.state(),
-            State::Saving { saved: 0, of: 1, .. }
+            State::Saving {
+                saved: 0,
+                of: 1,
+                ..
+            }
         ));
         let rest = read_rest(stream);
 

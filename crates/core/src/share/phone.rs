@@ -455,10 +455,16 @@ mod tests {
             ..adapter("Wi-Fi", "Intel Wi-Fi 6", [192, 168, 1, 33])
         };
         let skipped = [
-            ("vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter"),
+            (
+                "vEthernet (Default Switch)",
+                "Hyper-V Virtual Ethernet Adapter",
+            ),
             ("vEthernet (WSL)", "Hyper-V Virtual Ethernet Adapter #2"),
             ("Ethernet 3", "Docker Desktop Network"),
-            ("VMware Network Adapter VMnet8", "VMware Virtual Ethernet Adapter"),
+            (
+                "VMware Network Adapter VMnet8",
+                "VMware Virtual Ethernet Adapter",
+            ),
             ("Tailscale", "Tailscale Tunnel"),
             ("Ethernet 4", "VirtualBox Host-Only Ethernet Adapter"),
             ("NordLynx", "NordLynx Tunnel"),
@@ -625,7 +631,8 @@ mod tests {
             h264: false,
             ..H264
         };
-        let file = |cut, video_is| copy_file(folder, video, &source(), &plan(&source(), cut, video_is));
+        let file =
+            |cut, video_is| copy_file(folder, video, &source(), &plan(&source(), cut, video_is));
 
         assert_eq!(file(whole, H264), None);
         assert_eq!(
