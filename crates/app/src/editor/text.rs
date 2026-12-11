@@ -187,6 +187,10 @@ impl Open {
             // One chip is chosen at a time: a blur's (#69) is let go.
             self.blur.chosen = None;
         }
+        if place.is_some() {
+            // Transitions (#71): so does their sheet.
+            self.transitions = None;
+        }
         if place.is_some() && self.zoom.take().is_some() {
             self.show();
         }
@@ -250,9 +254,9 @@ impl EditorView {
                 self.let_go_of_text();
             }
             (Request::StepBack, Some(_)) => self.let_go_of_text(),
-            // The zoom sheet and the colours panel (#68) take the text
-            // panel's place.
-            (Request::ZoomSheet | Request::Colours, Some(_)) => {
+            // The zoom sheet, the colours panel (#68) and the
+            // transitions sheet (#71) take the text panel's place.
+            (Request::ZoomSheet | Request::Colours | Request::TransitionSheet, Some(_)) => {
                 self.let_go_of_text();
                 return false;
             }

@@ -368,3 +368,22 @@ fn a_text_s_chip_and_a_blur_s_share_the_rows_and_one_is_chosen_at_a_time(cx: &mu
     assert!(is_picked(chip_id(0), cx));
     assert!(!blur_is_picked(cx));
 }
+
+#[gpui_kit::test]
+fn the_text_panel_and_the_transitions_sheet_take_each_other_s_place(cx: &mut TestAppContext) {
+    use crate::editor::transitions;
+
+    let mut f = Fixture::new();
+    with_a_text(&mut f, cx);
+    assert!(is_shown(PANEL, cx));
+
+    click(transitions::TILE, cx);
+
+    assert!(is_shown(transitions::SHEET, cx));
+    assert!(!is_shown(PANEL, cx));
+
+    click(chip_id(0), cx);
+
+    assert!(is_shown(PANEL, cx));
+    assert!(!is_shown(transitions::SHEET, cx));
+}
