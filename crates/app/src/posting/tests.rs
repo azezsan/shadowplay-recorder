@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{App, ElementId, TestAppContext, Window};
+use gpui_kit::{App, ElementId, TestAppContext, Window, point, px};
 use recorder_core::engine::Status;
 use recorder_core::posting::Remembered;
 use recorder_core::posting::accounts::Kept;
@@ -39,6 +39,7 @@ use crate::app::AppEvent;
 use crate::app::tests::{click, open_page, send, start_app_with};
 use crate::library::LibraryFiles;
 use crate::pages::accounts;
+use crate::share::drag::SystemDrag;
 use crate::share::site::{CAPTION, CHOOSE_WHERE, POST, site_id};
 use crate::share::{self, Clipboard};
 
@@ -225,6 +226,8 @@ struct Fixture {
     dir: TempDir,
     x: Fake,
     clipboard: Rc<RefCell<Vec<PathBuf>>>,
+    /// Every file the system's drag was handed.
+    dragged: Rc<RefCell<Vec<PathBuf>>>,
     events: Option<Sender<AppEvent>>,
 }
 
@@ -245,6 +248,7 @@ impl Fixture {
             },
             dir,
             clipboard: Rc::default(),
+            dragged: Rc::default(),
             events: None,
         }
     }
@@ -282,7 +286,12 @@ impl Fixture {
         let files = LibraryFiles::in_folder(&self.data());
         let settings = crate::settings::SettingsStore::detached(settings);
         let (taken, x, data) = (self.clipboard.clone(), self.x.clone(), self.data());
+        let dragged = self.dragged.clone();
         cx.update(|cx| {
+            cx.set_global(SystemDrag(Rc::new(move |file| {
+                dragged.borrow_mut().push(file.to_path_buf());
+                Ok(true)
+            })));
             cx.set_global(Clipboard(Rc::new(move |file| {
                 taken.borrow_mut().push(file.to_path_buf());
                 Ok(())
@@ -611,9 +620,7 @@ fn a_video_x_does_not_play_is_made_into_h264_with_aac_first(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn closing_the_panel_does_not_cancel_and_the_main_window_follows_the_post(
-    cx: &mut TestAppContext,
-) {
+fn closing_the_panel_does_not_cancel_and_the_main_window_follows_the_post(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     f.share_to_x(&video, cx);
@@ -704,9 +711,23 @@ fn a_required_step_that_times_out_hands_over_with_the_file_ready(cx: &mut TestAp
     // X's window is up for the user, and the file is at hand.
     assert!(f.on_screen());
     assert!(is_shown(line::id(IN_PANEL, line::SHOW_FILE), cx));
+    // The line's handle drags the file out of the app, into X's window.
+    let from = in_window(cx, |window, _| {
+        window
+            .find(line::id(IN_PANEL, line::DRAG))
+            .bounds()
+            .center()
+    });
+    let to = point(from.x + px(40.), from.y);
+    in_window(cx, |window, cx| window.drag(from, to, cx));
+    cx.run_until_parked();
+    assert_eq!(*f.dragged.borrow(), [video.clone()]);
     click(line::id(IN_PANEL, line::IN_MY_BROWSER), cx);
     assert_eq!(*f.clipboard.borrow(), [video]);
-    assert_eq!(cx.opened_url().as_deref(), Some("https://x.com/compose/post"));
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://x.com/compose/post")
+    );
 
     // The user drags it in and posts: it still counts on X's notice.
     f.world().sent = Some(LINK.into());
@@ -751,7 +772,11 @@ fn xs_window_comes_up_for_a_sign_in_and_the_post_starts_over_after_it(cx: &mut T
     f.world().signed_in = true;
     until_line(IN_PANEL, "Posting to X: upload", cx);
     assert!(!f.on_screen());
-    assert_eq!(f.world().went_to.len(), 2, "started over from the first step");
+    assert_eq!(
+        f.world().went_to.len(),
+        2,
+        "started over from the first step"
+    );
     assert_eq!(f.world().attached, [video]);
 
     f.world().uploading = false;
@@ -1009,7 +1034,10 @@ fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) 
     f.start(cx);
     let window = cx.windows()[0];
     let (width, height) = crate::window::LEAST_SIZE;
-    cx.simulate_window_resize(window, gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)));
+    cx.simulate_window_resize(
+        window,
+        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+    );
 
     open_page(accounts::PAGE, cx);
 

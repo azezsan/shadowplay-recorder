@@ -179,7 +179,10 @@ mod tests {
     fn choosing_x_cuts_an_untouched_video_to_its_last_140_seconds() {
         let longest = x::LIMITS.longest;
         let whole = Cut::whole(seconds(600.));
-        assert_eq!(cut_for(whole, false, seconds(600.), longest), cut(460., 600.));
+        assert_eq!(
+            cut_for(whole, false, seconds(600.), longest),
+            cut(460., 600.)
+        );
         // A video X takes whole stays whole.
         let short = Cut::whole(seconds(42.5));
         assert_eq!(cut_for(short, false, seconds(42.5), longest), short);
@@ -201,9 +204,18 @@ mod tests {
     #[test]
     fn a_handle_dragged_past_the_sites_length_takes_the_other_along() {
         let longest = seconds(140.);
-        assert_eq!(held_to(cut(50., 400.), longest, Moved::Start), cut(50., 190.));
-        assert_eq!(held_to(cut(260., 500.), longest, Moved::End), cut(360., 500.));
-        assert_eq!(held_to(cut(260., 300.), longest, Moved::End), cut(260., 300.));
+        assert_eq!(
+            held_to(cut(50., 400.), longest, Moved::Start),
+            cut(50., 190.)
+        );
+        assert_eq!(
+            held_to(cut(260., 500.), longest, Moved::End),
+            cut(360., 500.)
+        );
+        assert_eq!(
+            held_to(cut(260., 300.), longest, Moved::End),
+            cut(260., 300.)
+        );
     }
 
     #[test]
@@ -256,9 +268,17 @@ mod tests {
             height: 1440,
             ..recording(30., 200 * MB)
         };
-        let encode = encoded(&plan(&ultrawide, true, Cut::whole(ultrawide.length), &x::LIMITS));
+        let encode = encoded(&plan(
+            &ultrawide,
+            true,
+            Cut::whole(ultrawide.length),
+            &x::LIMITS,
+        ));
         assert_eq!((encode.width, encode.height), (2580, 1080));
-        assert_eq!(encode.video_bits, 16_125_000, "12 Mb/s scaled by the pixels");
+        assert_eq!(
+            encode.video_bits, 16_125_000,
+            "12 Mb/s scaled by the pixels"
+        );
 
         // A tall picture's short side is its width.
         let tall = Source {
@@ -341,7 +361,10 @@ mod tests {
     fn a_video_posted_as_it_is_has_no_copy() {
         let source = recording(60., 80 * MB);
         let whole = plan(&source, true, Cut::whole(source.length), &x::LIMITS);
-        assert_eq!(copy_file(Path::new("data"), Path::new("a.mp4"), &whole, "x"), None);
+        assert_eq!(
+            copy_file(Path::new("data"), Path::new("a.mp4"), &whole, "x"),
+            None
+        );
     }
 
     #[test]

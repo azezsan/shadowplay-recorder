@@ -373,6 +373,15 @@ impl Posting {
         }
     }
 
+    /// Hands the file being posted to the system's drag, to drop on the
+    /// site's window.
+    pub fn drag_file(&self, cx: &mut App) {
+        if let Some(post) = &self.post {
+            // Why it failed is in the log; the line keeps its other ways.
+            crate::share::drag::hand_over(post.file.clone(), |_, _| {}, cx);
+        }
+    }
+
     /// Hands the post to the user's own browser: the file goes on the
     /// clipboard, and the site opens there.
     pub fn in_my_browser(&self, cx: &mut App) {
@@ -388,7 +397,10 @@ impl Posting {
     /// `listed`'s sign-in, as the accounts page shows it.
     pub fn account(&self, listed: &Listed, cx: &App) -> Account {
         let folder = browser::in_use(cx).profile_folder(&listed.site(), cx);
-        let checking = self.signing_in.iter().any(|at| at.listed.name == listed.name)
+        let checking = self
+            .signing_in
+            .iter()
+            .any(|at| at.listed.name == listed.name)
             || self
                 .signing_out
                 .iter()
@@ -414,7 +426,11 @@ impl Posting {
     /// Opens `listed`'s sign-in page in its window and watches for the
     /// site's session cookie. The window closes itself once it is there.
     pub fn sign_in(&mut self, listed: &'static Listed, cx: &mut Context<Self>) {
-        if self.posting_to(listed) || self.signing_in.iter().any(|at| at.listed.name == listed.name)
+        if self.posting_to(listed)
+            || self
+                .signing_in
+                .iter()
+                .any(|at| at.listed.name == listed.name)
         {
             return;
         }
@@ -711,9 +727,9 @@ impl Post {
                     self.listed.label
                 ))),
                 Ok(Made::Cancelled) => Stage::Cancelled,
-                Err(e) => {
-                    Stage::NotPosted(NotPosted::NoCopy(format!("the copy could not be made. {e}")))
-                }
+                Err(e) => Stage::NotPosted(NotPosted::NoCopy(format!(
+                    "the copy could not be made. {e}"
+                ))),
             };
         }
         let Some(drive) = &self.drive else {

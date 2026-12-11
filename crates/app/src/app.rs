@@ -280,9 +280,8 @@ fn open_window(cx: &mut App) {
 /// Whether a game is running, as the engine last said. A site's window
 /// does not come up by itself meanwhile.
 pub fn game_running(cx: &App) -> bool {
-    cx.try_global::<Shell>().is_some_and(|shell| {
-        shell.status.read(cx).phase != recorder_core::session::Phase::Idle
-    })
+    cx.try_global::<Shell>()
+        .is_some_and(|shell| shell.status.read(cx).phase != recorder_core::session::Phase::Idle)
 }
 
 #[cfg(test)]

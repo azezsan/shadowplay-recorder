@@ -22,15 +22,23 @@ pub enum NotPosted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stage {
     /// The copy for the site is being made.
-    Preparing { percent: u32 },
+    Preparing {
+        percent: u32,
+    },
     /// The step the driver is on.
-    Step { name: &'static str },
+    Step {
+        name: &'static str,
+    },
     /// The site's window is wanted on screen: the user is needed.
     Wants(Shown),
     /// A required step ran out of time. The user finishes the post in the
     /// site's window, and the site's own confirmation is still waited for.
-    HandedOver { step: &'static str },
-    Posted { link: Option<String> },
+    HandedOver {
+        step: &'static str,
+    },
+    Posted {
+        link: Option<String>,
+    },
     NotPosted(NotPosted),
     Cancelled,
 }
@@ -282,9 +290,6 @@ mod tests {
                 link: Some(LINK.into())
             }
         );
-        assert_eq!(
-            Stage::after_hand_over(Outcome::Cancelled),
-            Stage::Cancelled
-        );
+        assert_eq!(Stage::after_hand_over(Outcome::Cancelled), Stage::Cancelled);
     }
 }

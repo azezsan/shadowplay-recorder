@@ -99,7 +99,10 @@ mod tests {
             account(Some(Kept::NeedsSignIn), true, false),
             Account::NeedsSignIn
         );
-        assert_eq!(account(Some(Kept::Connected), true, true), Account::Checking);
+        assert_eq!(
+            account(Some(Kept::Connected), true, true),
+            Account::Checking
+        );
     }
 
     #[test]
@@ -130,7 +133,11 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let profile = data.path().join("sites").join("x");
         fs::create_dir_all(profile.join("EBWebView").join("Default")).unwrap();
-        fs::write(profile.join("EBWebView").join("Default").join("Cookies"), "c").unwrap();
+        fs::write(
+            profile.join("EBWebView").join("Default").join("Cookies"),
+            "c",
+        )
+        .unwrap();
         let other = data.path().join("sites").join("tiktok");
         fs::create_dir_all(&other).unwrap();
 

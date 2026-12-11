@@ -12,14 +12,14 @@ Read on 2026-12-11 from X's help centre and its documentation for websites, and 
 
 ## What X takes
 
-| Limit            | Value                  | From                                                                 |
-| ---------------- | ---------------------- | -------------------------------------------------------------------- |
-| Longest video    | 140 seconds            | X's help centre, "How to share and watch videos on X"                |
-| Largest file     | 512 MB                 | The same page                                                        |
-| Picture          | 1080 on the short side | The sharing reference                                                |
-| Frames a second  | 60                     | The sharing reference                                                |
-| Format           | MP4, H.264 with AAC    | The sharing reference's recipe                                       |
-| Caption          | 280 characters         | X's documentation for websites                                       |
+| Limit           | Value                  | From                                                  |
+| --------------- | ---------------------- | ----------------------------------------------------- |
+| Longest video   | 140 seconds            | X's help centre, "How to share and watch videos on X" |
+| Largest file    | 512 MB                 | The same page                                         |
+| Picture         | 1080 on the short side | The sharing reference                                 |
+| Frames a second | 60                     | The sharing reference                                 |
+| Format          | MP4, H.264 with AAC    | The sharing reference's recipe                        |
+| Caption         | 280 characters         | X's documentation for websites                        |
 
 These are the limits of an account without Premium. A Premium account may post hours and gigabytes; the app does not ask which kind of account it is, so every post is cut to 140 seconds. Offering the longer limit is a later ticket's.
 
@@ -27,14 +27,14 @@ The app does not count the caption's characters. X's composer shows when a capti
 
 ## The page flow
 
-| Step              | What the app does                                                              | What it relies on                                                                 |
-| ----------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| open the composer | Goes to `https://x.com/intent/tweet?text=<caption>`                            | X's documented web intent. `text` is the caption, URL-encoded UTF-8               |
-| composer          | Waits for `[data-testid="tweetTextarea_0"]`                                    | The composer's text box                                                           |
-| attach the video  | Attaches the file to `input[data-testid="fileInput"]`                          | The composer's own file input, hidden behind its media button                     |
-| video attached    | Waits for `[data-testid="attachments"]`                                        | The video's preview in the composer                                               |
-| upload            | Waits up to 15 minutes for `[data-testid="tweetButton"]` to stop being disabled | X sets `aria-disabled="true"` on the Post button while the video uploads          |
-| press Post        | Shows the window and waits up to 30 minutes for `[data-testid="toast"] a[href*="/status/"]` | X's "Your post was sent" notice, whose View link is the post's address |
+| Step              | What the app does                                                                           | What it relies on                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| open the composer | Goes to `https://x.com/intent/tweet?text=<caption>`                                         | X's documented web intent. `text` is the caption, URL-encoded UTF-8      |
+| composer          | Waits for `[data-testid="tweetTextarea_0"]`                                                 | The composer's text box                                                  |
+| attach the video  | Attaches the file to `input[data-testid="fileInput"]`                                       | The composer's own file input, hidden behind its media button            |
+| video attached    | Waits for `[data-testid="attachments"]`                                                     | The video's preview in the composer                                      |
+| upload            | Waits up to 15 minutes for `[data-testid="tweetButton"]` to stop being disabled             | X sets `aria-disabled="true"` on the Post button while the video uploads |
+| press Post        | Shows the window and waits up to 30 minutes for `[data-testid="toast"] a[href*="/status/"]` | X's "Your post was sent" notice, whose View link is the post's address   |
 
 - **The caption comes in the address.** Nothing is typed into X's page, so the rule that the sites' editors ignore text set by script does not come into it. The sharing reference names `x.com/intent/post`; `intent/tweet` is the address X documents, and the one used. The address holds the caption, so it is never logged.
 - **The Post button is live as soon as there is text**, before any video. That is why "video attached" comes before "upload": the button says nothing until the video is in the composer.

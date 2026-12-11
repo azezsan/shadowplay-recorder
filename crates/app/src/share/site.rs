@@ -6,11 +6,11 @@
 //! The post itself is `crate::posting`'s: it goes on when the panel
 //! closes, and a line across the bottom of the panel follows it.
 
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable, h_flex, v_flex};
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, ElementId, Entity, Focusable, Window, div};
 use recorder_core::posting::{caption, copy};
@@ -91,7 +91,11 @@ impl ShareView {
 
     /// A site's tile was pressed: it is chosen, or let go of.
     fn choose_site(&mut self, listed: &'static Listed, cx: &mut Context<Self>) {
-        if self.site.chosen.is_some_and(|chosen| chosen.name == listed.name) {
+        if self
+            .site
+            .chosen
+            .is_some_and(|chosen| chosen.name == listed.name)
+        {
             self.site.chosen = None;
             cx.notify();
             return;
@@ -172,22 +176,28 @@ impl ShareView {
         let busy = posting.read(cx).busy();
         let can_post = self.open.as_ref().is_some_and(|open| open.source.is_some());
 
-        let tiles = sites::ALL.iter().copied().enumerate().map(|(place, listed)| {
-            let is_chosen = chosen.is_some_and(|chosen| chosen.name == listed.name);
-            div()
-                .id(site_id(listed.name))
-                .role(gpui_kit::Role::RadioButton)
-                .aria_label(listed.label)
-                .aria_selected(is_chosen)
-                .test_support()
-                .child(
-                    Button::new(("share-site-button", place))
-                        .small()
-                        .label(listed.label)
-                        .selected(is_chosen)
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_site(listed, cx))),
-                )
-        });
+        let tiles = sites::ALL
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(place, listed)| {
+                let is_chosen = chosen.is_some_and(|chosen| chosen.name == listed.name);
+                div()
+                    .id(site_id(listed.name))
+                    .role(gpui_kit::Role::RadioButton)
+                    .aria_label(listed.label)
+                    .aria_selected(is_chosen)
+                    .test_support()
+                    .child(
+                        Button::new(("share-site-button", place))
+                            .small()
+                            .label(listed.label)
+                            .selected(is_chosen)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_site(listed, cx)),
+                            ),
+                    )
+            });
         let caption = chosen.and(self.site.caption.as_ref()).map(|caption| {
             v_flex()
                 .gap_1()

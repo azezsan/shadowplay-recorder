@@ -3,14 +3,19 @@
 //! the share panel draws one of its own, so a post is followed whether
 //! the panel is open or not.
 
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, ElementId, Entity, Subscription, Window, div};
+use gpui_kit::{
+    App, Context, ElementId, Entity, MouseButton, MouseDownEvent, Subscription, Window, div,
+};
 use recorder_core::posting::stage::Stage;
 
 use super::{Posting, posting};
+use crate::share::drag::{Press, follow_mouse};
 
 /// The prefix of the element ids of the main window's line.
 pub const MAIN: &str = "post";
@@ -24,6 +29,8 @@ pub const CANCEL: &str = "cancel";
 pub const SHOW: &str = "show";
 /// Shows the file being posted in its folder, to drag in.
 pub const SHOW_FILE: &str = "file";
+/// The handle that drags the file being posted out of the app.
+pub const DRAG: &str = "drag";
 pub const IN_MY_BROWSER: &str = "browser";
 pub const OPEN: &str = "open";
 pub const COPY_LINK: &str = "copy-link";
@@ -39,6 +46,8 @@ pub struct PostLine {
     prefix: &'static str,
     posting: Entity<Posting>,
     _posting_changed: Subscription,
+    /// The press on the handle that drags the file out of the app.
+    drag_out: Press<()>,
 }
 
 impl PostLine {
@@ -48,7 +57,43 @@ impl PostLine {
             prefix,
             _posting_changed: cx.observe(&posting, |_, _, cx| cx.notify()),
             posting,
+            drag_out: Press::default(),
         }
+    }
+
+    /// The handle of a post handed over: dragging it drags the file being
+    /// posted out of the app, to drop on the site's window.
+    fn drag_handle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        h_flex()
+            .id(id(self.prefix, DRAG))
+            .test_support()
+            .relative()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_dashed()
+            .border_color(cx.theme().border)
+            .cursor_grab()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    this.drag_out.down((), event.position);
+                }),
+            )
+            .child(Icon::new(IconName::GripVertical).small())
+            .child(Label::new("Drag the video").text_sm())
+            .child(follow_mouse(
+                cx.entity(),
+                |this, event, cx| {
+                    if this.drag_out.moved(event).is_some() {
+                        this.posting.update(cx, |posting, cx| posting.drag_file(cx));
+                    }
+                },
+                |this, _| this.drag_out.up(),
+            ))
     }
 
     fn button(
@@ -102,14 +147,15 @@ impl Render for PostLine {
                 row.child(self.button(SHOW, "Show", Posting::show))
             })
             .when(handed_over, |row| {
-                row.child(self.button(SHOW_FILE, "Show in folder", |posting, cx| {
-                    posting.show_file(cx);
-                }))
-                .child(
-                    self.button(IN_MY_BROWSER, "Open in my browser", |posting, cx| {
-                        posting.in_my_browser(cx);
-                    }),
-                )
+                row.child(self.drag_handle(cx))
+                    .child(self.button(SHOW_FILE, "Show in folder", |posting, cx| {
+                        posting.show_file(cx);
+                    }))
+                    .child(
+                        self.button(IN_MY_BROWSER, "Open in my browser", |posting, cx| {
+                            posting.in_my_browser(cx);
+                        }),
+                    )
             })
             .when(has_link, |row| {
                 row.child(

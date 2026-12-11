@@ -98,10 +98,7 @@ mod tests {
             hashtag("Counter-Strike 2").as_deref(),
             Some("#CounterStrike2")
         );
-        assert_eq!(
-            hashtag("Baldur's Gate 3").as_deref(),
-            Some("#BaldursGate3")
-        );
+        assert_eq!(hashtag("Baldur's Gate 3").as_deref(), Some("#BaldursGate3"));
         assert_eq!(hashtag("ELDEN RING").as_deref(), Some("#ELDENRING"));
         assert_eq!(hashtag("Pokémon: Z-A").as_deref(), Some("#PokémonZA"));
     }
@@ -115,10 +112,7 @@ mod tests {
 
     #[test]
     fn the_caption_is_the_games_hashtag_then_the_saved_ones() {
-        assert_eq!(
-            filled(Some("Elden Ring"), "#gaming"),
-            "#EldenRing #gaming"
-        );
+        assert_eq!(filled(Some("Elden Ring"), "#gaming"), "#EldenRing #gaming");
         assert_eq!(
             filled(Some("Deadlock"), "#clips  #fps"),
             "#Deadlock #clips #fps"
@@ -149,15 +143,15 @@ mod tests {
     fn a_videos_game_is_its_folder_under_the_recordings_folder() {
         let root = Path::new("videos");
         let in_game = root.join("Elden Ring").join("a.mp4");
-        assert_eq!(
-            game_of(&in_game, Some(root)).as_deref(),
-            Some("Elden Ring")
-        );
+        assert_eq!(game_of(&in_game, Some(root)).as_deref(), Some("Elden Ring"));
         let deeper = root.join("Deadlock").join("old").join("a.mp4");
         assert_eq!(game_of(&deeper, Some(root)).as_deref(), Some("Deadlock"));
 
         assert_eq!(game_of(&root.join("a.mp4"), Some(root)), None);
-        assert_eq!(game_of(&root.join("Shared").join("a.mp4"), Some(root)), None);
+        assert_eq!(
+            game_of(&root.join("Shared").join("a.mp4"), Some(root)),
+            None
+        );
         assert_eq!(game_of(Path::new("elsewhere/Game/a.mp4"), Some(root)), None);
         assert_eq!(game_of(&in_game, None), None);
     }

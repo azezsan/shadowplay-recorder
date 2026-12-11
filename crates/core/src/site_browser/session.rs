@@ -51,7 +51,10 @@ mod tests {
     #[test]
     fn the_cookie_is_matched_by_its_whole_name() {
         let mut cdp = Answers(json!({ "cookies": [{ "name": "auth_token_2", "value": "s" }] }));
-        assert_eq!(has_cookie(&mut cdp, "https://x.com/", "auth_token"), Ok(false));
+        assert_eq!(
+            has_cookie(&mut cdp, "https://x.com/", "auth_token"),
+            Ok(false)
+        );
     }
 
     #[test]
@@ -77,7 +80,10 @@ mod tests {
         go(&mut cdp, "/signed-in");
         let started = Instant::now();
         while has_cookie(&mut cdp, &site, "auth_token") != Ok(true) {
-            assert!(started.elapsed() < Duration::from_secs(10), "never signed in");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "never signed in"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
 
