@@ -56,4 +56,5 @@ pub mod update;
 pub mod edit;
 
 // Instant replay on disk (#82).
+pub mod replay_disk;
 pub mod replay_ring;

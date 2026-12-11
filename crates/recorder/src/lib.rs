@@ -36,6 +36,8 @@ mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+// Instant replay on disk (#82).
+pub mod ring;
 pub mod screenshot;
 pub mod sound;
 pub mod stand_in;
@@ -170,6 +172,24 @@ pub trait Engine {
     fn saved_replay(&mut self) -> Option<Result<(), String>> {
         None
     }
+
+    // Instant replay on disk (#82).
+    /// Why the ring file instant replay was to be kept in cannot be used,
+    /// if that is so since this was last asked: it could not be made, a
+    /// write failed, or writing fell too far behind. Asked right after
+    /// `keep_replay` and at every tick. An engine that was asked for a
+    /// ring and keeps none must say so here.
+    fn ring_failed(&mut self) -> Option<String> {
+        Some("this engine keeps no ring file".into())
+    }
+    /// Seals everything instant replay took so far into its ring file.
+    fn seal_replay(&mut self) -> Result<(), String> {
+        Err("this engine keeps no ring file".into())
+    }
+    /// The process is ending without having been told to stop keeping:
+    /// the ring file and its key stay on disk when instant replay is
+    /// dropped next, so that the app can recover a clip from them.
+    fn leave_ring(&mut self) {}
 }
 
 /// Where commands come from, a line each.
@@ -391,6 +411,8 @@ pub fn serve<E: Engine>(
                     say(Event::ReplaySaveFailed { reason });
                 }
             }
+            // Instant replay on disk (#82).
+            Command::SealReplay => say(replay.seal(&mut engine)),
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -403,6 +425,9 @@ pub fn serve<E: Engine>(
     {
         log::warn!("could not finish the recording on the way out: {reason}");
     }
+    // Instant replay on disk (#82): nobody said to stop keeping, so what
+    // the ring holds is left for the app to recover.
+    engine.leave_ring();
     // A clip being written is finished first.
     replay
         .drop(&mut engine, "the recorder process is ending")
@@ -430,6 +455,11 @@ impl Replay {
         let mut said = self.drop(engine, "started afresh");
         said.retain(|event| !matches!(event, Event::ReplayEnded { .. }));
         said.push(match engine.keep_replay(&keep) {
+            // On disk (#82): a ring that could not be made is no start.
+            Ok(()) if keep.ring.is_some() && let Some(reason) = engine.ring_failed() => {
+                engine.drop_replay();
+                Event::ReplayRingFailed { reason }
+            }
             Ok(()) => {
                 self.keeping = Some(keep);
                 Event::ReplayStarted
@@ -437,6 +467,33 @@ impl Replay {
             Err(reason) => Event::ReplayEnded { reason },
         });
         said
+    }
+
+    // Instant replay on disk (#82).
+    /// Whether instant replay is kept in a ring file.
+    fn in_a_ring(&self) -> bool {
+        self.keeping.as_ref().is_some_and(|keep| keep.ring.is_some())
+    }
+
+    /// Seals the ring for a save the app reads out of it. A ring that
+    /// cannot be sealed has failed.
+    fn seal<E: Engine>(&mut self, engine: &mut E) -> Event {
+        if !self.in_a_ring() {
+            return Event::ReplaySaveFailed {
+                reason: "instant replay is not kept in a ring file".into(),
+            };
+        }
+        match engine.seal_replay() {
+            Ok(()) => Event::ReplaySealed,
+            Err(reason) => self.ring_failed(engine, reason),
+        }
+    }
+
+    /// Stops keeping in a ring that failed, and says so.
+    fn ring_failed<E: Engine>(&mut self, engine: &mut E, reason: String) -> Event {
+        self.keeping = None;
+        engine.drop_replay();
+        Event::ReplayRingFailed { reason }
     }
 
     /// Stops keeping, once a clip being written is whole. Says how that
@@ -476,6 +533,10 @@ impl Replay {
         if self.saving.is_some() {
             return Err("still saving the previous clip".into());
         }
+        // On disk (#82): the app reads a clip out of the ring itself.
+        if keep.ring.is_some() {
+            return Err("instant replay is kept in a ring file".into());
+        }
         if quick && keep.quick.is_none() {
             return Err("the shorter save is not kept".into());
         }
@@ -498,6 +559,12 @@ impl Replay {
             self.keeping = None;
             engine.drop_replay();
             said.push(Event::ReplayEnded { reason });
+        }
+        // On disk (#82).
+        if self.in_a_ring()
+            && let Some(reason) = engine.ring_failed()
+        {
+            said.push(self.ring_failed(engine, reason));
         }
         said
     }
@@ -570,6 +637,9 @@ mod tests {
         writing: bool,
         /// Why instant replay ended by itself, until asked.
         replay_ended: Option<String>,
+        /// Why its ring file cannot be used, until asked (#82).
+        ring_failed: Option<String>,
+        seal_fails: bool,
     }
 
     impl Engine for FakeEngine {
@@ -667,7 +737,30 @@ mod tests {
             self.hears_the_app
         }
 
+        fn ring_failed(&mut self) -> Option<String> {
+            self.ring_failed.take()
+        }
+
+        fn seal_replay(&mut self) -> Result<(), String> {
+            self.asked.borrow_mut().push("seal".into());
+            match self.seal_fails {
+                true => Err("the ring file was not written in time".into()),
+                false => Ok(()),
+            }
+        }
+
+        fn leave_ring(&mut self) {
+            self.asked.borrow_mut().push("leave the ring".into());
+        }
+
         fn keep_replay(&mut self, keep: &ReplayKeep) -> Result<(), String> {
+            if let Some(ring) = &keep.ring {
+                self.asked.borrow_mut().push(format!(
+                    "keep {} s in a ring of {} MB",
+                    keep.full.seconds, ring.megabytes
+                ));
+                return Ok(());
+            }
             self.asked.borrow_mut().push(format!(
                 "keep {} s in {} MB",
                 keep.full.seconds, keep.full.megabytes
@@ -725,7 +818,26 @@ mod tests {
                 full: kept(seconds),
                 quick: quick.map(kept),
                 video: VideoSettings::default(),
+                ring: None,
             }),
+        }
+    }
+
+    /// Instant replay asked for in a ring file (#82).
+    fn keep_in_a_ring(seconds: u32) -> Command {
+        let Command::Replay { keep: Some(mut keep) } = keep(seconds, None) else {
+            unreachable!()
+        };
+        keep.ring = Some(protocol::RingAsk {
+            file: "replay-1.ring".into(),
+            megabytes: 2011,
+        });
+        Command::Replay { keep: Some(keep) }
+    }
+
+    fn ring_failed(reason: &str) -> Event {
+        Event::ReplayRingFailed {
+            reason: reason.into(),
         }
     }
 
@@ -1694,5 +1806,121 @@ mod tests {
                 save_failed("instant replay is not running"),
             ]
         );
+    }
+
+    // Instant replay on disk (#82).
+
+    #[test]
+    fn instant_replay_is_kept_in_a_ring_and_sealed_for_a_save() {
+        let engine = FakeEngine::default();
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[keep_in_a_ring(300), Command::SealReplay]);
+
+        assert_eq!(events[1..3], [Event::ReplayStarted, Event::ReplaySealed]);
+        assert_eq!(
+            *asked.borrow(),
+            ["keep 300 s in a ring of 2011 MB", "seal", "leave the ring", "drop"]
+        );
+    }
+
+    #[test]
+    fn a_ring_that_cannot_be_made_is_said_in_place_of_a_start() {
+        let engine = FakeEngine {
+            ring_failed: Some("the ring file could not be made: the disk is full".into()),
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        let events = served(engine, &[keep_in_a_ring(300), Command::SealReplay]);
+
+        assert_eq!(
+            events[1..],
+            [
+                ring_failed("the ring file could not be made: the disk is full"),
+                save_failed("instant replay is not kept in a ring file"),
+            ]
+        );
+        // Nothing is kept, so nothing is left behind.
+        assert_eq!(
+            *asked.borrow(),
+            ["keep 300 s in a ring of 2011 MB", "drop", "leave the ring"]
+        );
+    }
+
+    #[test]
+    fn a_ring_that_fails_while_kept_is_told_at_the_next_tick() {
+        let mut engine = FakeEngine::default();
+        let mut replay = Replay::default();
+        assert_eq!(
+            replay.keep(&mut engine, match keep_in_a_ring(300) {
+                Command::Replay { keep: Some(keep) } => keep,
+                _ => unreachable!(),
+            }),
+            [Event::ReplayStarted]
+        );
+        assert_eq!(replay.look(&mut engine), []);
+
+        engine.ring_failed = Some("writing the ring file fell 512 MB behind".into());
+
+        assert_eq!(
+            replay.look(&mut engine),
+            [ring_failed("writing the ring file fell 512 MB behind")]
+        );
+        assert!(replay.keeping.is_none());
+        assert_eq!(engine.asked.borrow().last().unwrap(), "drop");
+    }
+
+    #[test]
+    fn a_ring_that_cannot_be_sealed_has_failed() {
+        let engine = FakeEngine {
+            seal_fails: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[keep_in_a_ring(300), Command::SealReplay]);
+
+        assert_eq!(
+            events[1..],
+            [
+                Event::ReplayStarted,
+                ring_failed("the ring file was not written in time"),
+            ]
+        );
+        assert!(events.len() == 3, "nothing is kept at the end");
+    }
+
+    #[test]
+    fn a_clip_is_not_written_by_the_process_out_of_a_ring() {
+        let events = served(
+            FakeEngine::default(),
+            &[
+                keep_in_a_ring(300),
+                Command::SaveReplay {
+                    file: "clip.mp4".into(),
+                    quick: false,
+                },
+            ],
+        );
+
+        assert_eq!(
+            events[2],
+            save_failed("instant replay is kept in a ring file")
+        );
+    }
+
+    #[test]
+    fn instant_replay_in_memory_is_not_asked_about_a_ring() {
+        // An engine that keeps no ring says so whenever asked; one kept in
+        // memory must never hear of it.
+        let engine = FakeEngine {
+            ring_failed: Some("never asked".into()),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[keep(300, None), Command::Progress]);
+
+        assert_eq!(events[1], Event::ReplayStarted);
+        assert!(!events.iter().any(|e| matches!(e, Event::ReplayRingFailed { .. })));
     }
 }

@@ -492,3 +492,23 @@ pub mod testing {
         }
     }
 }
+
+/// Writes the last `seconds` of the ring at `ring` into the video `file`:
+/// the ring's key is unwrapped by `guard`, and `maker` writes the packets.
+/// `None` takes all the ring was made to keep. An error is a sentence without
+/// its full stop, and may leave a part of `file`.
+pub fn clip(
+    ring: &Path,
+    seconds: Option<u32>,
+    guard: &dyn KeyGuard,
+    maker: &dyn ClipMaker,
+    file: &Path,
+) -> Result<(), String> {
+    let key = Key::of(ring, guard).map_err(|e| format!("the ring's key cannot be used: {e}"))?;
+    let ring = Ring::open(ring, &key).map_err(|e| format!("the ring file cannot be read: {e}"))?;
+    let seconds = seconds.unwrap_or(ring.header().seconds);
+    let (streams, mut packets) = ring
+        .last(seconds)
+        .map_err(|e| format!("the ring file cannot be read: {e}"))?;
+    maker.make(&streams, &mut packets, file)
+}
