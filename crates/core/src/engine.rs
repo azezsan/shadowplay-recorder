@@ -29,6 +29,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
+use crate::cloud::{self, Pc, Provider};
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
@@ -219,11 +220,17 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
 }
 
 /// What the retention rule works on: the library's items when there are
-/// some, else the one folder.
-fn scope(listed: &Option<Vec<Item>>) -> Scope<'_> {
-    match listed {
-        Some(items) => Scope::Library(items),
-        None => Scope::Folder,
+/// some, else the one folder. `cloud` is the provider whose folder the
+/// library is in, where a rule never deletes.
+fn scope<'a>(listed: &'a Option<Vec<Item>>, cloud: Option<(Provider, &'a dyn Pc)>) -> Scope<'a> {
+    match (listed, cloud) {
+        (Some(items), Some((provider, pc))) => Scope::Cloud {
+            items,
+            provider,
+            pc,
+        },
+        (Some(items), None) => Scope::Library(items),
+        (None, _) => Scope::Folder,
     }
 }
 
@@ -338,6 +345,9 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     warned_library_unreadable: bool,
     next_disk_watch: Duration,
     low_disk: LowDisk,
+    /// Asked about cloud folders, see [`Engine::manage_cloud`].
+    cloud: Option<Box<dyn Pc>>,
+    warned_cloud_not_running: bool,
 
     // Instant replay (#81).
     replay_gate: Gate,
@@ -391,6 +401,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             warned_library_unreadable: false,
             next_disk_watch: Duration::ZERO,
             low_disk: LowDisk::default(),
+            cloud: None,
+            warned_cloud_not_running: false,
             replay_gate: Gate::default(),
             in_a_game: false,
             last_game: LastGame::default(),
@@ -411,6 +423,31 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     /// ShadowPlay saves in, as in today's app.
     pub fn manage_library(&mut self, list: impl FnMut(&Path) -> Option<Vec<Item>> + 'static) {
         self.library = Some(Box::new(list));
+    }
+
+    /// Makes the retention rule ask `pc`, every time it runs, whether the
+    /// library's recordings folder is in a cloud provider's folder. There
+    /// it frees local copies or does nothing, and never deletes
+    /// (`retention::Scope::Cloud`). `list` of [`Engine::manage_library`]
+    /// is to say where each item's content is (`cloud::mark`). The user is
+    /// warned when the provider's sync program is not running.
+    pub fn manage_cloud(&mut self, pc: impl Pc + 'static) {
+        self.cloud = Some(Box::new(pc));
+    }
+
+    /// The cloud provider `folder` is in, looked for now, with a warning
+    /// the first time its sync program is found not running.
+    fn cloud_provider(&mut self, folder: &Path) -> Option<Provider> {
+        let pc = self.cloud.as_deref()?;
+        let provider = cloud::provider_at(pc, folder);
+        let warning = provider.and_then(|provider| cloud::not_running(pc, provider));
+        if let Some(warning) = &warning
+            && !self.warned_cloud_not_running
+        {
+            log::warn!("{warning}");
+        }
+        self.warned_cloud_not_running = warning.is_some();
+        provider
     }
 
     pub fn session_mut(&mut self) -> &mut Session<R, W> {
@@ -1067,9 +1104,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 && let Some(listed) = self.list_library(Path::new(&folder))
             {
                 let cap = retention::gib_to_bytes(self.settings.max_size_gb);
+                let provider = self.cloud_provider(Path::new(&folder));
                 retention::enforce_size_cap(
                     Path::new(&folder),
-                    scope(&listed),
+                    scope(&listed, provider.zip(self.cloud.as_deref())),
                     cap,
                     self.session.recording_since(),
                 );
@@ -1168,7 +1206,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             self.storage = None;
             return;
         };
-        let scope = scope(&listed);
+        let provider = self.cloud_provider(folder_path);
+        let scope = scope(&listed, provider.zip(self.cloud.as_deref()));
         let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path, scope));
         let outcome = retention::keep_reserve(
             folder_path,
@@ -2961,6 +3000,152 @@ mod tests {
             ]
         );
         assert!(f.recordings.join(&taken[2]).exists());
+    }
+
+    // Cloud folders (#47).
+
+    use crate::cloud::testing::FakePc;
+    use crate::cloud::{self, Provider};
+
+    /// A fixture with game folders whose engine asks `pc` about cloud
+    /// folders, and whose library is listed with what `pc` says of each
+    /// file.
+    fn with_cloud(pc: &FakePc) -> Fixture {
+        let mut f = Fixture::with_game_folders();
+        let index = f.index.clone();
+        let asked = pc.clone();
+        f.engine.manage_library(move |root| {
+            let mut items = library::items(root, &mut index.borrow_mut()).ok()?;
+            cloud::mark(&asked, root, &mut items);
+            Some(items)
+        });
+        f.engine.manage_cloud(pc.clone());
+        f
+    }
+
+    /// A fixture whose recordings folder is OneDrive's.
+    fn in_onedrive() -> (Fixture, FakePc) {
+        let pc = FakePc::new();
+        let f = with_cloud(&pc);
+        pc.set_variable("OneDrive", &f.recordings);
+        pc.run(Provider::OneDrive, true);
+        (f, pc)
+    }
+
+    fn lines_with(level: log::Level, part: &str) -> Vec<String> {
+        test_log::lines(level)
+            .into_iter()
+            .filter(|line| line.contains(part))
+            .collect()
+    }
+
+    #[test]
+    fn in_onedrive_the_size_cap_frees_the_oldest_local_copy_and_deletes_nothing() {
+        let (mut f, pc) = in_onedrive();
+        f.run(1);
+        // The cap is 1 GB.
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
+        assert!(old.exists() && new.exists());
+        assert_eq!(
+            lines_with(log::Level::Info, "size cap"),
+            [
+                r#"size cap: freed the local copy of "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#
+            ]
+        );
+
+        // Online only now, it counts for nothing: the next run frees
+        // nothing more.
+        play_and_close(&mut f);
+        assert_eq!(pc.freed(), [old]);
+    }
+
+    #[test]
+    fn in_onedrive_fill_the_disk_frees_local_copies() {
+        let (mut f, pc) = in_onedrive();
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
+        // 6 GB of videos and 91 of other things leave 3 GB free of 5.
+        f.fill_the_disk(5.0, 91);
+
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(!storage.short);
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
+        assert!(old.exists() && new.exists());
+    }
+
+    #[test]
+    fn in_google_drive_no_rule_does_anything() {
+        let pc = FakePc::new();
+        let mut f = with_cloud(&pc);
+        // Google Drive's disk holds `My Drive`, and the recordings in it.
+        let disk = f.recordings.clone();
+        f.recordings = disk.join("My Drive");
+        fs::create_dir(&f.recordings).unwrap();
+        pc.add_drive(&disk, "Google Drive");
+        pc.run(Provider::GoogleDrive, true);
+        let folder = f.recordings.to_string_lossy().into_owned();
+        f.change_settings(|s| s.recordings_folder = Some(folder));
+        let old = f.recording_of("Deadlock", "Deadlock 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+        f.fill_the_disk(50.0, 91);
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(old.exists() && new.exists());
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+        assert!(
+            !storage.short,
+            "nothing to warn about: the rule is off here"
+        );
+        assert_eq!(test_log::lines(log::Level::Warn), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_provider_signed_into_later_is_found_before_the_next_rule_runs() {
+        let pc = FakePc::new();
+        let mut f = with_cloud(&pc);
+        f.run(1);
+        let old = f.recording_of("Deadlock", "Deadlock 2026-12-08 19-03-00.mp4", 1, 3);
+        f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+
+        // The user signs into OneDrive, whose folder the recordings are in.
+        pc.set_variable("OneDrive", &f.recordings);
+        pc.run(Provider::OneDrive, true);
+        play_and_close(&mut f);
+
+        assert!(old.exists(), "never deleted from the cloud");
+        assert_eq!(pc.freed(), [old]);
+    }
+
+    #[test]
+    fn a_provider_that_is_not_running_is_warned_about_once() {
+        let (mut f, pc) = in_onedrive();
+        pc.run(Provider::OneDrive, false);
+        test_log::start();
+        let warnings = || lines_with(log::Level::Warn, "not running");
+
+        play_and_close(&mut f);
+        play_and_close(&mut f);
+        assert_eq!(
+            warnings(),
+            ["OneDrive is not running, so recordings will not upload."]
+        );
+
+        // Started and stopped again: said again.
+        pc.run(Provider::OneDrive, true);
+        play_and_close(&mut f);
+        pc.run(Provider::OneDrive, false);
+        play_and_close(&mut f);
+        assert_eq!(warnings().len(), 2);
     }
 
     // Instant replay (#81).

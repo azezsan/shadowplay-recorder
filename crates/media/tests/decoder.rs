@@ -257,3 +257,34 @@ fn a_normal_picture_has_no_hdr_signal_to_keep() {
     assert_eq!(picture.hdr, None);
     assert!(shows(&picture, COLOURS[0]));
 }
+
+// ---- #45: HLG ----
+
+#[test]
+fn an_hlg_picture_keeps_its_signal_and_says_which() {
+    use recorder_media::HdrSignal;
+    use recorder_media::testing::TestPicture;
+
+    // Grey at 191 of 255 is 766 of 1023.
+    let video = TestVideo {
+        hdr: true,
+        hlg: true,
+        shows: TestPicture::Flat([191, 191, 191]),
+        ..TestVideo::new(TestCodec::Hevc)
+    };
+    let options = DecodeOptions {
+        keep_hdr: true,
+        ..DecodeOptions::default()
+    };
+    let (mut decoder, _file) = decoder(&video, options);
+
+    let picture = next_picture(&mut decoder).unwrap();
+
+    assert_eq!(picture.hdr, Some(HdrSignal::Hlg));
+    let middle = ((120 * 320 + 160) * 4) as usize;
+    let pixel = u32::from_le_bytes(picture.bgra[middle..middle + 4].try_into().unwrap());
+    let [red, green, blue] = [0, 10, 20].map(|shift| (pixel >> shift) & 0x3ff);
+    for colour in [red, green, blue] {
+        assert!(colour.abs_diff(766) <= 8, "{red} {green} {blue}");
+    }
+}

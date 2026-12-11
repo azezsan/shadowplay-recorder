@@ -197,7 +197,7 @@ How long recording continues after a match ends, to capture the post-match scree
 The folder that holds one folder per game, each with that game's recordings. It is the library's root, and the retention rule applies to the recordings in every game's folder. In today's app it is instead the one folder ShadowPlay is set to save a game's recordings in; the new app moves such a setting up to that folder's parent the first time it runs.
 
 **Retention rule**:
-How the app decides when to delete the oldest recordings: either the size cap or fill the disk.
+How the app decides when to delete the oldest recordings: either the size cap or fill the disk. In a cloud folder a rule never deletes: in OneDrive and Dropbox it frees the oldest local copies, and in Google Drive it does nothing.
 _Avoid_: Mode, policy
 
 **Size cap**:
@@ -261,6 +261,37 @@ _Avoid_: Pinned, favourite, protected
 **Shared copy**:
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
+
+**Cloud folder**:
+A recordings folder inside the folder of OneDrive, Dropbox or Google Drive. The provider's own program uploads what is in it; the app never uploads.
+_Avoid_: Synced folder, backup folder
+
+**Provider**:
+OneDrive, Dropbox or Google Drive, as the owner of a cloud folder.
+_Avoid_: Cloud service, sync client
+
+**Local copy**:
+The content of a file in a cloud folder, as far as it is on the PC's disk.
+
+**Online only**:
+Said of a file in a cloud folder whose content is in the cloud and not on the PC. It is listed with the thumbnail cached while it was here, and is downloaded before it is played or edited.
+_Avoid_: Dehydrated, placeholder, offline
+
+**Free up space**:
+Asking the provider to make a file online only once it is uploaded. The setting of that name does it after each save. In OneDrive and Dropbox a retention rule does it to the oldest local copies in place of deleting.
+_Avoid_: Dehydrate, unpin, evict
+
+**Share panel**:
+What opens over the window to share one video: its picture, the trim strip, and a tile for each place it can go. Copy is the first tile.
+_Avoid_: Share dialog, share sheet
+
+**Trim strip**:
+The row of small pictures in the share panel with a handle at each end. What lies between the handles is what gets shared.
+_Avoid_: Timeline, scrubber
+
+**Copy size**:
+The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
+_Avoid_: Preset, quality
 
 ### Playing
 
@@ -366,12 +397,16 @@ The line in the overlay's config file that opens the debug port. An NVIDIA App u
 The conditions that must hold before a match can be recorded: Deadlock writes its console log, a recordings folder is set, and whatever the recorder needs. ShadowPlay needs the overlay to be reachable.
 
 **Action**:
-Something the player asks for with a hotkey or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
+Something the player asks for with a hotkey, a controller combination or the tray: save a clip, start or stop a recording, pause it, take a screenshot, mark the moment.
 _Avoid_: Command, shortcut
 
 **Hotkey**:
 The key, with what is held with it, that does an action while a game is in front. Each action has one or none.
 _Avoid_: Shortcut, keybind, binding
+
+**Controller combination**:
+The controller buttons that do an action when all of them are down on one controller, while a game is in front. Each action has one or none, beside its hotkey. A single button is allowed and warned against.
+_Avoid_: Gamepad shortcut, button binding, chord
 
 **Activity**:
 The running list of what the app did, shown in the window and written to a log file.

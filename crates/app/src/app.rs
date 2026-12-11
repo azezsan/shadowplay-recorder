@@ -51,6 +51,15 @@ pub enum AppEvent {
     /// The capture notice changed: why the screen is recorded in place of
     /// the chosen apps, or `None` when it no longer is.
     CaptureNotice(Option<String>),
+
+    // Controller buttons (#87).
+    /// A combination was pressed on a controller while a box of the Hotkeys
+    /// page waited.
+    ControllerButtons(recorder_core::controller::Combination),
+
+    // Sharing (#49).
+    /// Open the share panel on the newest video: the tray's "Share last".
+    ShareLast,
     // Instant replay (#81).
     /// A clip was saved, or a save was refused or failed.
     Clip(recorder_core::engine::ClipNews),
@@ -184,6 +193,17 @@ fn handle(event: AppEvent, cx: &mut App) {
         AppEvent::Notice(notice) => crate::pages::status::ShownNotice::set(notice, cx),
         AppEvent::CaptureNotice(notice) => {
             cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
+        AppEvent::ControllerButtons(combination) => {
+            cx.set_global(crate::pages::hotkeys::PressedButtons(Some(combination)));
+        }
+        // Sharing (#49).
+        AppEvent::ShareLast => {
+            match recordings_folder(cx) {
+                Some(folder) => crate::share::open_last(folder, cx),
+                None => log::warn!("no recordings folder is set"),
+            }
+            show_window(cx);
         }
         // Instant replay (#81).
         AppEvent::Clip(news) => crate::pages::instant_replay::Confirmation::show(&news, cx),
