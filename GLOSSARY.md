@@ -447,6 +447,18 @@ _Avoid_: Crop, magnify, punch-in
 The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
 _Avoid_: Region, rectangle, viewport
 
+**Blur**:
+What hides a piece of the picture for a while, so that nothing under it can be read. It stays on its footage: cutting footage away before it does not move it off what it hides.
+_Avoid_: Censor, mosaic, pixelate, redaction
+
+**Box**:
+The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged.
+_Avoid_: Mask, region, rectangle
+
+**Chip**:
+What shows a blur on the timeline, under the parts: as wide as the time the blur hides for. It is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
+_Avoid_: Bar, clip, block
+
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
