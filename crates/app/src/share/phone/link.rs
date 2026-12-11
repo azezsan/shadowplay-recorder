@@ -15,7 +15,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{ActiveTheme, v_flex};
@@ -190,7 +189,6 @@ impl PhoneView {
                         .text_xs()
                         .text_color(cx.theme().muted_foreground),
                 )
-                .test_support()
                 .into_any_element()
         })
     }

@@ -280,3 +280,133 @@ fn streamables_real_step_list_is_what_the_page_of_these_tests_answers() {
         assert!(steps.contains(mark), "{mark}");
     }
 }
+
+// Send to phone's way out: a link and its QR code.
+
+mod for_phone {
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use recorder_core::share::link::FOR_PHONE;
+    use recorder_core::share::phone::NO_NETWORK;
+
+    use super::*;
+    use crate::share::phone::link::{LINK_ADDRESS, LINK_QR, OFFER, SCAN};
+    use crate::share::phone::{self, Hidden, Network, Sending};
+
+    /// Opens the card that sends `files` to a phone.
+    fn send(files: &[&Path], cx: &mut TestAppContext) {
+        let files = files.iter().map(|file| Sending::whole(file)).collect();
+        cx.update(|cx| phone::open(files, cx));
+        cx.run_until_parked();
+    }
+
+    fn on_the_home_network(cx: &mut TestAppContext) {
+        let address = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        cx.update(|cx| cx.set_global(Network(Rc::new(move || address))));
+    }
+
+    fn hidden_from_capture(cx: &mut TestAppContext) -> bool {
+        is_shown(phone::CARD, cx);
+        cx.update(|cx| cx.try_global::<Hidden>().is_some_and(|hidden| hidden.0))
+    }
+
+    #[gpui_kit::test]
+    fn when_the_phones_page_did_not_open_the_card_makes_a_link_and_shows_its_code(
+        cx: &mut TestAppContext,
+    ) {
+        let mut f = Fixture::new();
+        let video = f.put_video("Deadlock/a.mp4", 2);
+        f.world().link = Some(VIDEO_LINK.into());
+        f.world().uploading = true;
+        on_the_home_network(cx);
+        f.start(cx);
+        send(&[&video], cx);
+        until("showed the phone's code", cx, |cx| is_shown(phone::QR, cx));
+
+        // The way out is offered while no phone has opened the page.
+        assert_eq!(text(OFFER, cx), FOR_PHONE);
+        click(OFFER, cx);
+
+        // The phone's own code is gone, and the video goes to Streamable.
+        assert!(!is_shown(phone::QR, cx));
+        until("said it uploads", cx, |cx| {
+            text(phone::STATE, cx) == UPLOADING
+        });
+        assert!(!is_shown(LINK_QR, cx));
+        assert!(!is_shown(OFFER, cx));
+        assert_eq!(f.world().attached, std::slice::from_ref(&video));
+
+        f.world().uploading = false;
+        until("showed the link's code", cx, |cx| is_shown(LINK_QR, cx));
+
+        assert_eq!(text(LINK_ADDRESS, cx), VIDEO_LINK);
+        assert_eq!(text(phone::STATE, cx), SCAN);
+        // The window is out of screen captures while the link's code shows.
+        assert!(hidden_from_capture(cx));
+        // The link is for the phone: it is not put on the clipboard, and
+        // the status line offers to.
+        assert_eq!(clipboard(cx), None);
+        assert_eq!(text(line::id(MAIN, line::TEXT), cx), READY);
+        assert!(f.kept(&video, whole(2), SystemTime::now()).is_some());
+
+        click(phone::CLOSE, cx);
+        assert!(!is_shown(phone::CARD, cx));
+        assert!(!hidden_from_capture(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_part_that_has_a_link_shows_its_code_at_once_even_without_a_network(
+        cx: &mut TestAppContext,
+    ) {
+        let mut f = Fixture::new();
+        let video = f.put_video("Deadlock/a.mp4", 2);
+        let now = SystemTime::now();
+        let link = Link::made(VIDEO_LINK.into(), now);
+        LibraryFiles::in_folder(&f.data())
+            .index(|index| index.keep_link(&video, whole(2), &link, now));
+        f.start(cx);
+        send(&[&video], cx);
+        assert_eq!(text(phone::STATE, cx), NO_NETWORK);
+
+        click(OFFER, cx);
+
+        assert!(is_shown(LINK_QR, cx));
+        assert_eq!(text(LINK_ADDRESS, cx), VIDEO_LINK);
+        assert!(f.world().opened.is_empty(), "nothing was uploaded");
+    }
+
+    #[gpui_kit::test]
+    fn a_link_is_offered_for_one_video_only(cx: &mut TestAppContext) {
+        let mut f = Fixture::new();
+        let video = f.put_video("Deadlock/a.mp4", 2);
+        let other = f.put_video("Deadlock/b.mp4", 2);
+        let picture = f.folder().join("Deadlock").join("c.png");
+        fs::write(&picture, b"a picture").unwrap();
+        on_the_home_network(cx);
+        f.start(cx);
+
+        send(&[&video, &other], cx);
+        until("showed the phone's code", cx, |cx| is_shown(phone::QR, cx));
+        assert!(!is_shown(OFFER, cx));
+
+        send(&[&picture], cx);
+        until("showed the phone's code", cx, |cx| is_shown(phone::QR, cx));
+        assert!(!is_shown(OFFER, cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_upload_that_fails_says_so_on_the_card(cx: &mut TestAppContext) {
+        let mut f = Fixture::new();
+        let video = f.put_video("Deadlock/a.mp4", 2);
+        f.world().link = Some("https://streamable.com/login".into());
+        f.start(cx);
+        send(&[&video], cx);
+
+        click(OFFER, cx);
+
+        until("said why", cx, |cx| {
+            text(phone::STATE, cx) == "No link was made: Streamable never showed one."
+        });
+        assert!(!is_shown(LINK_QR, cx));
+    }
+}
