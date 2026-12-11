@@ -371,3 +371,27 @@ fn a_still_hides_what_its_blur_hides() {
         assert!(hidden < 1.5, "the clock is hidden under its blur: {hidden}");
     }
 }
+
+#[test]
+fn a_still_is_in_the_colours_of_its_own_part() {
+    use recorder_core::edit::colours::{Colours, Slider};
+
+    let file = colours();
+    let mut edit = cut(file.path(), Some(Kind::Fade));
+    // The blue part, with no colour left in it.
+    edit.parts[1].colours = Some(Colours::default().with_slider(Slider::Saturation, -1.0));
+    let mut frames = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+    let size = frames.size();
+
+    // A third of the way through, the red part still plays and the
+    // blue part's first picture stands in for it: grey, so the mix has
+    // some green, which neither red nor blue has.
+    let before = frames.frame(BEFORE, size).unwrap();
+    let [red, green, _] = colour_at(&before, 160, 120);
+    assert!(
+        green > 5,
+        "the still is grey: {:?}",
+        colour_at(&before, 160, 120)
+    );
+    assert!(red > 150, "the red part plays as it is: {red}");
+}
