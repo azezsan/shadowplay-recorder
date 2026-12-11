@@ -160,6 +160,22 @@ _Avoid_: Short clip, mini clip
 The line the window shows for a few seconds after a save of instant replay: the clip's name, or why no clip was saved.
 _Avoid_: Toast, popup
 
+**Look back**:
+Seeing what was just recorded while the recording goes on, in a window over the game: the recording in progress a second or two behind live, or what instant replay holds when no recording runs. An action with a hotkey of its own.
+_Avoid_: Rewind, instant review, time shift
+
+**Look-back window**:
+The app's own window that look back opens over the game. It is always on top, kept out of every capture, and has the keyboard and mouse until the hotkey or Esc closes it. It cannot show over a game in exclusive full screen.
+_Avoid_: Overlay, in-game overlay, popup
+
+**Live**:
+The end of what can be read of a recording in progress. The look-back window opens two seconds behind it.
+_Avoid_: Real time, now
+
+**Piece**:
+One part of a recording in progress, about a second long, that the recorder writes whole before it starts the next. Everything up to the last whole piece can be played while the recording goes on.
+_Avoid_: Fragment, chunk, segment
+
 **Screenshot**:
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot
