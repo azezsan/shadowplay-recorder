@@ -185,7 +185,11 @@ impl Open {
 impl EditorView {
     /// Opens the sound sheet, or closes it.
     pub(super) fn sound_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.sound.sheet.is_some()) {
+        if self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.sound.sheet.is_some())
+        {
             if let Some(open) = &mut self.open {
                 open.sound.sheet = None;
             }

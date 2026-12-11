@@ -317,9 +317,15 @@ fn the_sound_sheet_takes_the_place_of_another_sheet_and_gives_it_up(cx: &mut Tes
     ] {
         click(tile, cx);
         assert!(is_shown(sheet, cx), "{sheet} opens");
-        assert!(!is_shown(SHEET, cx), "{sheet} takes the sound sheet's place");
+        assert!(
+            !is_shown(SHEET, cx),
+            "{sheet} takes the sound sheet's place"
+        );
         click(TILE, cx);
         assert!(is_shown(SHEET, cx));
-        assert!(!is_shown(sheet, cx), "the sound sheet takes {sheet}'s place");
+        assert!(
+            !is_shown(sheet, cx),
+            "the sound sheet takes {sheet}'s place"
+        );
     }
 }
