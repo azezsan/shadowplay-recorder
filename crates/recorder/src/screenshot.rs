@@ -24,7 +24,10 @@ impl Picture {
     /// card hands them over. `None` when `rows` is too short for that.
     pub fn from_rgbx(rows: &[u8], stride: usize, width: u32, height: u32) -> Option<Self> {
         let (wide, high) = (width as usize, height as usize);
-        if wide == 0 || high == 0 || stride < wide * 4 || rows.len() < stride * (high - 1) + wide * 4
+        if wide == 0
+            || high == 0
+            || stride < wide * 4
+            || rows.len() < stride * (high - 1) + wide * 4
         {
             return None;
         }
@@ -95,7 +98,9 @@ pub fn read(file: &Path) -> Result<Picture, String> {
     let mut reader = png::Decoder::new(input)
         .read_info()
         .map_err(|e| explain(&e))?;
-    let size = reader.output_buffer_size().ok_or("the picture is too large")?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or("the picture is too large")?;
     let mut rgb = vec![0; size];
     let info = reader.next_frame(&mut rgb).map_err(|e| explain(&e))?;
     if info.color_type != png::ColorType::Rgb || info.bit_depth != png::BitDepth::Eight {

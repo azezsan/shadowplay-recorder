@@ -732,13 +732,12 @@ impl Picture {
 /// One still of `source`, drawn by itself at its own size.
 fn still_of(source: &impl ObsSourceTrait) -> Result<screenshot::Picture, String> {
     let handle = source.__native_handle();
-    let (rows, stride, width, height) =
-        run_with_obs!(source.runtime(), (handle), move || unsafe {
-            // SAFETY: `handle` keeps the source alive through this call on
-            // OBS's own thread.
-            grab(handle.raw_ptr_unchecked())
-        })
-        .map_err(explain("OBS could not be asked for the picture"))??;
+    let (rows, stride, width, height) = run_with_obs!(source.runtime(), (handle), move || unsafe {
+        // SAFETY: `handle` keeps the source alive through this call on
+        // OBS's own thread.
+        grab(handle.raw_ptr_unchecked())
+    })
+    .map_err(explain("OBS could not be asked for the picture"))??;
     screenshot::Picture::from_rgbx(&rows, stride, width, height)
         .ok_or_else(|| "the graphics card handed over less than the picture".into())
 }

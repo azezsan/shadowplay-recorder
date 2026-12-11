@@ -2386,7 +2386,10 @@ mod tests {
 
         shoot(&mut f);
         f.run(1);
-        assert!(f.engine.is_taking_screenshot(), "one second is not too long");
+        assert!(
+            f.engine.is_taking_screenshot(),
+            "one second is not too long"
+        );
         f.run(1);
         assert!(f.engine.is_taking_screenshot(), "nor are two");
         f.now += Duration::from_millis(100);

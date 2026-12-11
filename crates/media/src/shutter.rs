@@ -71,8 +71,11 @@ mod tests {
     #[test]
     fn the_sound_is_two_clicks_that_are_never_loud_and_end_in_silence() {
         let sound = samples(48_000);
-        let loudest =
-            |from: usize, to: usize| sound[from..to].iter().fold(0f32, |most, s| most.max(s.abs()));
+        let loudest = |from: usize, to: usize| {
+            sound[from..to]
+                .iter()
+                .fold(0f32, |most, s| most.max(s.abs()))
+        };
 
         assert!(loudest(0, sound.len()) <= 0.25);
         // The first click, the quiet before the second, the second.

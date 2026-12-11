@@ -154,10 +154,7 @@ mod tests {
 
         let window = cx.windows()[0];
         cx.update_window(window, |_, window, cx| {
-            assert_eq!(
-                window.find(SCREENSHOT).label().as_deref(),
-                Some("Take a screenshot")
-            );
+            assert_eq!(window.find(SCREENSHOT).label(), Some("Take a screenshot"));
             window.click(SCREENSHOT, cx);
         })
         .unwrap();
