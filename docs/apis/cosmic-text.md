@@ -4,12 +4,12 @@ What the render area (`crates/render`) relies on to draw a text over the video. 
 
 ## Version
 
-| Part          | Version | Licence           | From                  |
-| ------------- | ------- | ----------------- | --------------------- |
-| `cosmic-text` | `0.19`  | MIT or Apache-2.0 | `pop-os/cosmic-text`  |
-| `swash`       | `0.2`   | MIT or Apache-2.0 | `dfrg/swash`          |
-| `harfrust`    | `0.5`   | MIT               | `harfbuzz/harfrust`   |
-| `fontdb`      | `0.23`  | MIT               | `RazrFalcon/fontdb`   |
+| Part          | Version | Licence           | From                 |
+| ------------- | ------- | ----------------- | -------------------- |
+| `cosmic-text` | `0.19`  | MIT or Apache-2.0 | `pop-os/cosmic-text` |
+| `swash`       | `0.2`   | MIT or Apache-2.0 | `dfrg/swash`         |
+| `harfrust`    | `0.5`   | MIT               | `harfbuzz/harfrust`  |
+| `fontdb`      | `0.23`  | MIT               | `RazrFalcon/fontdb`  |
 
 cosmic-text was already in `Cargo.lock` through GPUI, which uses it on Linux, so the app's text is drawn with the version GPUI brings. Built with `std` and `swash` only: without `fontconfig`, which is how it finds a PC's fonts.
 

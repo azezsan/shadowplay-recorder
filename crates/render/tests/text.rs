@@ -356,12 +356,22 @@ fn a_text_shows_only_while_its_time_lasts_and_moves_in() {
     // Over the bars the text is stored at two sizes.
     let mut whole = EditFrames::open(&renderer(), &bars_with_text(file.path()), u32::MAX).unwrap();
     let at_size = |frames: &mut EditFrames, w, h| frames.frame(Duration::ZERO, Size::new(w, h));
-    looks_like(&at_size(&mut whole, 320, 240).unwrap(), "text-over-bars-320x240");
-    looks_like(&at_size(&mut whole, 200, 150).unwrap(), "text-over-bars-200x150");
+    looks_like(
+        &at_size(&mut whole, 320, 240).unwrap(),
+        "text-over-bars-320x240",
+    );
+    looks_like(
+        &at_size(&mut whole, 200, 150).unwrap(),
+        "text-over-bars-200x150",
+    );
 
     let mut frames = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
     let size = Size::new(320, 240);
-    let mut frame = |seconds: f64| frames.frame(Duration::from_secs_f64(seconds), size).unwrap();
+    let mut frame = |seconds: f64| {
+        frames
+            .frame(Duration::from_secs_f64(seconds), size)
+            .unwrap()
+    };
 
     looks_like_the_stored(&frame(0.1), "bars-320x240");
     looks_like_the_stored(&frame(0.5), "text-over-bars-320x240");

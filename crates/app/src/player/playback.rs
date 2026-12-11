@@ -24,8 +24,8 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
@@ -486,9 +486,13 @@ mod tests {
         edit.texts[0].words = "GG".to_string();
         let dressed: Dressed = Arc::new(Mutex::new(edit.clone()));
         let finish = drawn_as(&renderer, Room::unknown(), dressed.clone());
-        let player =
-            Player::open_parts(file.path(), PlayerOptions::default(), edit.footage(), finish)
-                .unwrap();
+        let player = Player::open_parts(
+            file.path(),
+            PlayerOptions::default(),
+            edit.footage(),
+            finish,
+        )
+        .unwrap();
 
         assert_eq!(whitest_of_the_next_picture(&player), 255);
 

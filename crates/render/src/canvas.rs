@@ -106,7 +106,10 @@ impl Canvas {
 
         // The texts are laid on the picture's place in the frame (#65).
         let (width, height) = from.fitted(size);
-        self.lay(texts, Size::new(width.clamp(1, size.width), height.clamp(1, size.height)));
+        self.lay(
+            texts,
+            Size::new(width.clamp(1, size.width), height.clamp(1, size.height)),
+        );
         let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
@@ -241,7 +244,12 @@ impl Canvas {
                 }
             };
             let mut how = Vec::with_capacity(32);
-            let motion = [shown.down as f32, shown.scale as f32, shown.opacity as f32, 0.0];
+            let motion = [
+                shown.down as f32,
+                shown.scale as f32,
+                shown.opacity as f32,
+                0.0,
+            ];
             for value in laid.sits.into_iter().chain(motion) {
                 how.extend_from_slice(&value.to_le_bytes());
             }

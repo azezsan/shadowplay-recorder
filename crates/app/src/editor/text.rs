@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, Bounds, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role,
-    canvas, rgb,
+    AnyElement, Bounds, Focusable, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    Pixels, Role, canvas, rgb,
 };
 use recorder_core::edit::text::{
     Colour, Edge, Font, LARGEST_SIZE, Motion, Place, SMALLEST_SIZE, Style, Text,
@@ -205,10 +205,11 @@ impl Open {
         self.texting.chosen = self.texting.chosen.filter(|place| *place < texts);
         self.texting.gesture = None;
         let stays_open = self.history.edit().footage() == self.footage;
-        if self.dress() && stays_open {
-            if let Some(playback) = &self.playback {
-                playback.draw_again();
-            }
+        if self.dress()
+            && stays_open
+            && let Some(playback) = &self.playback
+        {
+            playback.draw_again();
         }
     }
 
@@ -403,16 +404,11 @@ impl EditorView {
         );
     }
 
-    pub(super) fn text_dropped(
-        &mut self,
-        _: &MouseUpEvent,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) {
-        if let Some(open) = &mut self.open {
-            if open.texting.drag.take().is_some() {
-                open.texting.gesture = None;
-            }
+    pub(super) fn text_dropped(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(open) = &mut self.open
+            && open.texting.drag.take().is_some()
+        {
+            open.texting.gesture = None;
         }
     }
 
@@ -555,10 +551,16 @@ impl EditorView {
                 .rounded_sm()
                 .border_1()
                 .border_color(if chosen { theme.primary } else { theme.border })
-                .bg(if chosen { theme.accent } else { theme.secondary })
+                .bg(if chosen {
+                    theme.accent
+                } else {
+                    theme.secondary
+                })
                 .cursor_pointer()
                 .px_2()
-                .child(Label::new(if words.is_empty() { "Text" } else { words }.to_string()).text_xs())
+                .child(
+                    Label::new(if words.is_empty() { "Text" } else { words }.to_string()).text_xs(),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -604,7 +606,11 @@ impl EditorView {
                 .rounded_md()
                 .border_1()
                 .border_color(if chosen { theme.primary } else { theme.border })
-                .bg(if chosen { theme.accent } else { theme.background })
+                .bg(if chosen {
+                    theme.accent
+                } else {
+                    theme.background
+                })
                 .cursor_pointer()
         };
         let named = |id, name, chosen| choice(id, name, chosen).child(Label::new(name).text_xs());
@@ -687,7 +693,10 @@ impl EditorView {
                 .child(Input::new(words).id(WORDS))
                 .child(section("Font", row().children(fonts).into_any_element()))
                 .child(section("Size", sizer.into_any_element()))
-                .child(section("Colour", row().children(colours).into_any_element()))
+                .child(section(
+                    "Colour",
+                    row().children(colours).into_any_element(),
+                ))
                 .child(section("Style", row().children(styles).into_any_element()))
                 .child(section("Place", row().children(places).into_any_element()))
                 .child(section("In", row().children(arrives).into_any_element()))
