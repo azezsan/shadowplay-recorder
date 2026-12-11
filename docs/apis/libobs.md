@@ -151,23 +151,22 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 - **Two quality scales.** OBS lets NVIDIA's `target_quality` and the `cqp` settings run from 1 to 63 for AV1 and 1 to 51 for H.264 and HEVC; Intel's `icq_quality` and x264's `crf` stop at 51 for every codec. The levels' quality values (22 to 34) and Custom's (12 to 45) are on AV1's scale, as the reference's table is for AV1. For an encoder that counts to 51 the recorder sends the value × 51 ÷ 63, rounded: Balanced's 30 is 24 for H.264. **This conversion is the project's own reading**, not something the reference states; a recorded match shows whether it lands where the comparison did.
 - **Lighter settings**, for a game that makes recording fall behind (#85): the encoder's own speed setting, one notch or more towards less work. Names and values **read** from OBS 32.1.0's source on 2026-12-11 (`nvenc-properties.c`, `texture-amf.cpp`, `obs-qsv11.c`, `obs-x264.c`), none tried on a card. `encoder::lighter` holds them.
 
-| Card      | Setting        | Usual                    | Lighter     |
-| --------- | -------------- | ------------------------ | ----------- |
-| NVIDIA    | `preset`       | `p5`                     | `p3`        |
-| AMD       | `preset`       | `quality` (OBS's own)    | `speed`     |
-| Intel     | `target_usage` | `TU4` (OBS's own)        | `TU7`       |
-| Processor | `preset`       | `veryfast` (OBS's own)   | `superfast` |
-
+| Card      | Setting        | Usual                  | Lighter     |
+| --------- | -------------- | ---------------------- | ----------- |
+| NVIDIA    | `preset`       | `p5`                   | `p3`        |
+| AMD       | `preset`       | `quality` (OBS's own)  | `speed`     |
+| Intel     | `target_usage` | `TU4` (OBS's own)      | `TU7`       |
+| Processor | `preset`       | `veryfast` (OBS's own) | `superfast` |
 
 ## Frame counters
 
 What the app watches to tell that a game makes recording fall behind (`recorder_core::lighter`). They are the numbers OBS Studio's Stats window shows. The bindings' `status_snapshot` has none of them (its dropped frames are a stream's network drops), so `capture.rs` reads the raw calls through `libobs_wrapper::sys`. **None has been read from a real engine.**
 
-| Count      | Call                                               | What OBS counts                                                             |
-| ---------- | -------------------------------------------------- | --------------------------------------------------------------------------- |
-| `rendered` | `obs_get_total_frames()`                           | pictures its drawing thread was due to draw                                 |
-| `lagged`   | `obs_get_lagged_frames()`                          | those it did not draw in time ("frames missed due to rendering lag")        |
-| `encoded`  | `video_output_get_total_frames(obs_get_video())`   | pictures due to go to the encoders                                          |
+| Count      | Call                                               | What OBS counts                                                                 |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `rendered` | `obs_get_total_frames()`                           | pictures its drawing thread was due to draw                                     |
+| `lagged`   | `obs_get_lagged_frames()`                          | those it did not draw in time ("frames missed due to rendering lag")            |
+| `encoded`  | `video_output_get_total_frames(obs_get_video())`   | pictures due to go to the encoders                                              |
 | `skipped`  | `video_output_get_skipped_frames(obs_get_video())` | those the encoders were too slow to take ("skipped frames due to encoding lag") |
 
 - All four are OBS's own, not one output's, and are kept in atomics, so they are read from the recorder process's own thread.
