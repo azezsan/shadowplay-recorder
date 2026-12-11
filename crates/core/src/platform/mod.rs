@@ -1,8 +1,9 @@
 //! The only code that calls the operating system directly: finding the game
 //! process, describing the app in front, moving the game's window to the
 //! foreground, locating Steam, naming the Windows version, reading a disk's
-//! free space, a file's hidden mark, keeping the PC awake, counting its
-//! wakes from sleep, the signs of other recorders, running a command with
+//! free space, a file's hidden mark, the Recycle Bin, keeping the PC awake,
+//! counting its wakes from sleep, the signs of other recorders, running a
+//! command with
 //! administrator rights, the command Windows runs at login, listing the
 //! windows that are open, the time of day where the PC is, the keys that
 //! are down with the hotkeys Windows reports, and what Windows knows about
@@ -123,6 +124,31 @@ pub fn is_hidden(file: &std::fs::Metadata) -> bool {
     imp::is_hidden(file)
 }
 
+/// Why the Recycle Bin did not take a file. In every case the file is
+/// still where it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BinError {
+    /// Another program holds the file open.
+    InUse,
+    /// The bin will not take this file: it is too big for the bin, or its
+    /// disk has none. Only deleting it for good would remove it.
+    Refused,
+    Failed(String),
+}
+
+/// Moves `file` to the Recycle Bin. It never deletes a file for good: a
+/// file the bin will not take is [`BinError::Refused`] and left alone. May
+/// take a moment, so call it off the main thread.
+pub fn recycle(file: &Path) -> Result<(), BinError> {
+    imp::recycle(file)
+}
+
+/// True if a file operation failed because another program holds the file
+/// open.
+pub fn is_in_use(error: &io::Error) -> bool {
+    imp::is_in_use(error)
+}
+
 /// Keeps the PC from going to sleep or turning its screen off, or lets it
 /// again. Windows holds this for the calling thread, so both calls must
 /// come from the same one.
@@ -146,6 +172,24 @@ pub fn game_bar_records_in_background() -> bool {
 /// `docs/apis/other-recorders.md`.
 pub fn shadowplay_instant_replay_is_on() -> bool {
     imp::shadowplay_instant_replay_is_on()
+}
+
+/// The main screen: its size in real pixels and its refresh rate. `None`
+/// when Windows does not say.
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    imp::main_screen()
+}
+
+/// The graphics drivers installed and their versions, as one text. It
+/// changes when a driver is updated. Empty when it cannot be read.
+pub fn graphics_drivers() -> String {
+    imp::graphics_drivers()
+}
+
+/// When the PC was started, in seconds since 1970. Two readings can differ
+/// by a second or two.
+pub fn pc_started() -> u64 {
+    imp::pc_started()
 }
 
 /// The command Windows runs under `name` when this user logs in. `None` when

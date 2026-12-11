@@ -3,13 +3,13 @@
 //! headings.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
-use super::{Facts, Item, Kind};
+use super::{Facts, Item, Kind, title};
 
 /// The least width of a card and the space between two, in pixels.
 const CARD_WIDTH: f32 = 240.;
@@ -44,6 +44,30 @@ pub struct Filter {
     pub show: Show,
     /// Only this game's folder. `None` shows every folder.
     pub group: Option<String>,
+    /// What the search box holds (#44), as typed. See [`Filter::finds`].
+    pub search: String,
+}
+
+impl Filter {
+    /// Whether the search lets `item` through: every word typed is in the
+    /// item's title, its game or its match id, whatever the case. An empty
+    /// search finds everything.
+    pub fn finds(&self, item: &Item) -> bool {
+        let fields = [
+            Some(&item.title),
+            item.group.as_ref(),
+            item.match_id.as_ref(),
+        ];
+        let fields: Vec<String> = fields
+            .into_iter()
+            .flatten()
+            .map(|f| f.to_lowercase())
+            .collect();
+        let words = self.search.split_whitespace().map(str::to_lowercase);
+        words
+            .into_iter()
+            .all(|word| fields.iter().any(|field| field.contains(&word)))
+    }
 }
 
 /// How many items each choice of [`Show`] would list.
@@ -184,6 +208,12 @@ impl Listing {
         self.filter.group = group;
     }
 
+    /// Shows only what the text of the search box finds (#44), within the
+    /// kinds and the folder shown.
+    pub fn search(&mut self, text: &str) {
+        self.filter.search = text.to_string();
+    }
+
     /// Puts what was read from one item's file on its card, so that a
     /// card's length does not wait for the next scan.
     pub fn remembered(&mut self, key: &str, facts: Facts) {
@@ -192,7 +222,27 @@ impl Listing {
         }
     }
 
-    /// The counts beside All, Videos and Screenshots, in the folder shown.
+    /// Shows the item at `path` as kept or not, ahead of the next scan.
+    pub fn set_kept(&mut self, path: &Path, kept: bool) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+            item.kept = kept;
+        }
+    }
+
+    /// The item at `from` was renamed to `to` by the app: it is the same
+    /// item under its new title, not one that arrived.
+    pub fn renamed(&mut self, from: &Path, to: &Path) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == from) {
+            item.path = to.to_path_buf();
+            item.title = title(to);
+        }
+        if self.new.remove(from) {
+            self.new.insert(to.to_path_buf());
+        }
+    }
+
+    /// The counts beside All, Videos and Screenshots, in the folder shown
+    /// and of what the search finds.
     pub fn counts(&self) -> Counts {
         let mut counts = Counts::default();
         for item in self.in_group() {
@@ -213,7 +263,7 @@ impl Listing {
         let mut groups: BTreeMap<(String, &str), usize> = BTreeMap::new();
         for item in &self.items {
             if let Some(group) = &item.group {
-                let shown = self.filter.show.takes(item.kind);
+                let shown = self.filter.show.takes(item.kind) && self.filter.finds(item);
                 *groups.entry((group.to_lowercase(), group)).or_default() += usize::from(shown);
             }
         }
@@ -226,7 +276,7 @@ impl Listing {
     /// How many of the kinds shown there are in every folder together: the
     /// count beside "All folders".
     pub fn count_in_all_folders(&self) -> usize {
-        let shown = |item: &&Item| self.filter.show.takes(item.kind);
+        let shown = |item: &&Item| self.filter.show.takes(item.kind) && self.filter.finds(item);
         self.items.iter().filter(shown).count()
     }
 
@@ -235,6 +285,7 @@ impl Listing {
         self.items
             .iter()
             .filter(move |item| group.is_none() || item.group.as_ref() == group)
+            .filter(|item| self.filter.finds(item))
     }
 
     /// The places in [`Self::items`] of the items the filter lets through,
@@ -242,7 +293,9 @@ impl Listing {
     pub fn shown(&self) -> Vec<usize> {
         let filter = &self.filter;
         let takes = |item: &Item| {
-            filter.show.takes(item.kind) && (filter.group.is_none() || item.group == filter.group)
+            filter.show.takes(item.kind)
+                && (filter.group.is_none() || item.group == filter.group)
+                && filter.finds(item)
         };
         let places = self.items.iter().enumerate();
         places
@@ -308,6 +361,8 @@ mod tests {
             size: 1,
             facts: None,
             made_by_the_app: false,
+            kept: false,
+            match_id: None,
             path,
         }
     }
@@ -397,6 +452,28 @@ mod tests {
                 "g"
             ]
         );
+    }
+
+    #[test]
+    fn an_item_the_app_renamed_is_the_same_item_and_not_a_new_one() {
+        let mut listing = listing(vec![item("Deadlock/a.mp4", "2026-12-10T20:00:00")]);
+        let arrived = item("Deadlock/b 2026-12-10 20-30-00.mp4", "2026-12-10T20:30:00");
+        listing.scanned(vec![arrived.clone(), listing.items()[0].clone()]);
+        assert!(listing.is_new(&arrived));
+        let renamed = Path::new("Deadlock/ace 2026-12-10 20-30-00.mp4");
+
+        listing.renamed(&arrived.path, renamed);
+        listing.set_kept(renamed, true);
+
+        let shown = &listing.items()[0];
+        assert_eq!((shown.title.as_str(), shown.kept), ("ace", true));
+        assert!(listing.is_new(shown));
+        // The scan that follows finds nothing it did not know.
+        let mut rescanned = listing.items().to_vec();
+        rescanned[1].kept = false;
+        listing.opened();
+        listing.scanned(rescanned);
+        assert!(!listing.is_new(&listing.items()[0]));
     }
 
     #[test]
@@ -556,5 +633,110 @@ mod tests {
 
         assert_eq!(listing.items()[0].length(), Some(Duration::from_secs(65)));
         assert_eq!(listing.items()[1].length(), None);
+    }
+
+    // #44: the search.
+
+    /// Three games' items, two of them recordings of a match.
+    fn searched() -> Listing {
+        let of_match = |path: &str, made: &str, title: &str, id: &str| Item {
+            title: title.into(),
+            match_id: Some(id.into()),
+            ..item(path, made)
+        };
+        listing(vec![
+            of_match(
+                "Deadlock/81038409.mp4",
+                "2026-12-10T20:00:00",
+                "Deadlock",
+                "81038409",
+            ),
+            of_match(
+                "Deadlock/the pentakill.mp4",
+                "2026-12-10T19:00:00",
+                "the pentakill",
+                "81040000",
+            ),
+            item("Hades II/first run.mp4", "2026-12-10T18:00:00"),
+            item("Hades II/shot.png", "2026-12-10T17:00:00"),
+            item("loose.mp4", "2026-12-10T16:00:00"),
+        ])
+    }
+
+    fn found(listing: &mut Listing, text: &str) -> Vec<String> {
+        listing.search(text);
+        let title = |place: usize| listing.items()[place].title.clone();
+        listing.shown().into_iter().map(title).collect()
+    }
+
+    #[test]
+    fn a_search_finds_items_by_title_game_and_match_id() {
+        let mut listing = searched();
+
+        assert_eq!(found(&mut listing, "penta"), ["the pentakill"]);
+        assert_eq!(found(&mut listing, "hades"), ["first run", "shot"]);
+        assert_eq!(found(&mut listing, "81038409"), ["Deadlock"]);
+        // Part of an id is enough, as the user types it.
+        assert_eq!(found(&mut listing, "810"), ["Deadlock", "the pentakill"]);
+        assert_eq!(found(&mut listing, "no such thing"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_search_ignores_case_and_the_space_around_it() {
+        let mut listing = searched();
+
+        assert_eq!(found(&mut listing, "  PENTAkill "), ["the pentakill"]);
+        assert_eq!(found(&mut listing, "   ").len(), 5);
+        assert_eq!(found(&mut listing, "").len(), 5);
+    }
+
+    #[test]
+    fn every_word_of_a_search_must_be_found_in_any_of_the_three() {
+        let mut listing = searched();
+
+        // The game and a match id, the game and a title.
+        assert_eq!(found(&mut listing, "deadlock 8104"), ["the pentakill"]);
+        assert_eq!(found(&mut listing, "run hades"), ["first run"]);
+        assert_eq!(found(&mut listing, "hades penta"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_search_narrows_within_the_kinds_and_the_game_shown_and_the_counts_follow() {
+        let mut listing = searched();
+        listing.search("hades");
+
+        assert_eq!(
+            listing.counts(),
+            Counts {
+                all: 2,
+                videos: 1,
+                screenshots: 1
+            }
+        );
+        assert_eq!(listing.count_in_all_folders(), 2);
+        // Every game stays in the menu, with what the search finds in it.
+        assert_eq!(
+            listing.groups(),
+            [("Deadlock".to_string(), 0), ("Hades II".to_string(), 2)]
+        );
+
+        listing.show(Show::Videos);
+
+        assert_eq!(page(&listing, 4), ["# Today", "first run"]);
+
+        listing.show_group(Some("Deadlock".into()));
+
+        assert_eq!(page(&listing, 4), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_search_outlives_a_scan() {
+        let mut listing = searched();
+        listing.search("penta");
+
+        listing.scanned(searched().items().to_vec());
+
+        assert_eq!(listing.filter().search, "penta");
+        assert_eq!(page(&listing, 4), ["# Today", "the pentakill"]);
     }
 }

@@ -1,12 +1,22 @@
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HWND, LPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, E_ABORT, ERROR_CANCELLED, ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, HWND,
+    LPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -19,21 +29,28 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
     RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
 };
+use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::{
     AttachThreadInput, GetCurrentThreadId, GetExitCodeProcess, INFINITE, OpenProcess,
     PROCESS_NAME_WIN32, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
 };
-use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    FOF_WANTNUKEWARNING, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
+    IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellItem,
+    SEE_MASK_NOCLOSEPROCESS, SHCreateItemFromParsingName, SHELLEXECUTEINFOW, ShellExecuteExW,
+    TSF_DELETE_RECYCLE_IF_POSSIBLE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SetForegroundWindow,
     ShowWindow, WS_EX_TOOLWINDOW,
 };
-use windows::core::{BOOL, PCWSTR, PWSTR, w};
+use windows::core::{BOOL, HRESULT, PCWSTR, PWSTR, Ref, implement, w};
 
-use super::{DiskSpace, ElevationError, OpenWindow};
+use super::{BinError, DiskSpace, ElevationError, OpenWindow};
 use crate::recognise::{AppFiles, FrontApp};
 
 #[path = "windows_sound.rs"]
@@ -481,6 +498,229 @@ pub fn disk_space(path: &Path) -> Option<DiskSpace> {
     Some(DiskSpace { free, total })
 }
 
+/// How the shell is told to delete for [`recycle`]. Every flag is here on
+/// purpose:
+///
+/// - `FOF_ALLOWUNDO` and `FOFX_RECYCLEONDELETE` ask for the Recycle Bin.
+/// - `FOF_SILENT` and `FOF_NOERRORUI` keep the shell's progress and error
+///   windows away; `FOFX_EARLYFAILURE` makes an error stop the operation.
+/// - `FOF_NOCONFIRMATION` answers the shell's everyday "move this to the
+///   Recycle Bin?" question, which the app does not ask either.
+/// - `FOF_WANTNUKEWARNING` takes that answer back for the one question
+///   that matters: a file about to be destroyed because the bin will not
+///   take it. [`BinWatch`] refuses such a file before the shell gets that
+///   far; should the shell ever get there all the same, it asks the user
+///   itself and does not destroy the file in silence.
+const RECYCLE_FLAGS: FILEOPERATION_FLAGS = FILEOPERATION_FLAGS(
+    FOF_ALLOWUNDO.0
+        | FOFX_RECYCLEONDELETE.0
+        | FOF_SILENT.0
+        | FOF_NOERRORUI.0
+        | FOFX_EARLYFAILURE.0
+        | FOF_NOCONFIRMATION.0
+        | FOF_WANTNUKEWARNING.0,
+);
+
+/// What the shell said while it deleted one file.
+#[derive(Default)]
+struct BinAnswer {
+    /// The shell was about to delete the file for good, and was stopped.
+    refused: Cell<bool>,
+    /// The shell's own result for the delete, once it has run.
+    result: Cell<Option<HRESULT>>,
+}
+
+/// Watches the shell delete one file, and stops it when the file would not
+/// go to the Recycle Bin.
+#[implement(IFileOperationProgressSink)]
+struct BinWatch(Rc<BinAnswer>);
+
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for BinWatch_Impl {
+    fn PreDeleteItem(&self, dwflags: u32, _item: Ref<IShellItem>) -> windows::core::Result<()> {
+        // The shell says here, before it touches the file, whether the
+        // file is going to the bin. Without the flag it is about to be
+        // destroyed: an error from this call cancels the delete.
+        if dwflags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 == 0 {
+            self.0.refused.set(true);
+            return Err(E_ABORT.into());
+        }
+        Ok(())
+    }
+
+    fn PostDeleteItem(
+        &self,
+        _dwflags: u32,
+        _item: Ref<IShellItem>,
+        hrdelete: HRESULT,
+        in_bin: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        self.0.result.set(Some(hrdelete));
+        if hrdelete.is_ok() && in_bin.is_null() {
+            // The shell names the file's place in the bin here, and names
+            // none for a file it destroyed. Nothing can undo that now; the
+            // flags and the check above exist so this is never reached.
+            log::error!("the shell deleted a file for good that was meant for the Recycle Bin");
+        }
+        Ok(())
+    }
+
+    fn StartOperations(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> windows::core::Result<()> {
+        Ok(())
+    }
+}
+
+pub fn is_in_use(error: &io::Error) -> bool {
+    let code = error.raw_os_error().map(|code| code as u32);
+    code == Some(ERROR_SHARING_VIOLATION.0) || code == Some(ERROR_LOCK_VIOLATION.0)
+}
+
+pub fn recycle(file: &Path) -> Result<(), BinError> {
+    // A file another program holds open cannot be opened with no sharing.
+    // Asked first, so that the shell is never started on such a file.
+    let alone = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(file);
+    match alone {
+        Ok(opened) => drop(opened),
+        Err(e) if is_in_use(&e) => return Err(BinError::InUse),
+        Err(e) => return Err(BinError::Failed(e.to_string())),
+    }
+    // The shell's file operation needs a thread set up for it alone
+    // (a single-threaded apartment), which no thread of the app is.
+    let file = file.to_path_buf();
+    let done = std::thread::spawn(move || {
+        let ready = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        if let Err(e) = ready.ok() {
+            return Err(BinError::Failed(e.message()));
+        }
+        let recycled = recycle_on_this_thread(&file);
+        unsafe { CoUninitialize() };
+        recycled
+    });
+    done.join()
+        .unwrap_or_else(|_| Err(BinError::Failed("the Recycle Bin call crashed".into())))
+}
+
+fn recycle_on_this_thread(file: &Path) -> Result<(), BinError> {
+    let failed = |e: windows::core::Error| BinError::Failed(e.message());
+    let answer = Rc::new(BinAnswer::default());
+    let watch: IFileOperationProgressSink = BinWatch(answer.clone()).into();
+    let path = wide(file);
+    let performed = unsafe {
+        let operation: IFileOperation =
+            CoCreateInstance(&FileOperation, None, CLSCTX_ALL).map_err(failed)?;
+        operation.SetOperationFlags(RECYCLE_FLAGS).map_err(failed)?;
+        let item: IShellItem =
+            SHCreateItemFromParsingName(PCWSTR(path.as_ptr()), None).map_err(failed)?;
+        operation.DeleteItem(&item, &watch).map_err(failed)?;
+        operation.PerformOperations()
+    };
+    if answer.refused.get() {
+        return Err(BinError::Refused);
+    }
+    // The file being gone is the proof, whatever the shell returned.
+    if std::fs::symlink_metadata(file).is_err() {
+        return Ok(());
+    }
+    let result = performed
+        .err()
+        .map(|e| e.code())
+        .or(answer.result.get().filter(|result| result.is_err()));
+    let in_use = [ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION]
+        .iter()
+        .any(|held| result == Some(held.to_hresult()));
+    Err(match result {
+        Some(_) if in_use => BinError::InUse,
+        Some(result) => BinError::Failed(result.message()),
+        None => BinError::Failed("the Recycle Bin did not take the file".into()),
+    })
+}
+
 pub fn keep_awake(awake: bool) {
     let state = match awake {
         true => ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
@@ -634,6 +874,62 @@ fn if_present<T>(result: windows_registry::Result<T>) -> io::Result<Option<T>> {
         Err(e) if e.code().0 == NOT_FOUND => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+pub fn main_screen() -> Option<crate::quality::Screen> {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: `mode` is a DEVMODEW with its size set, as the API requires.
+    // No device name asks for the main screen.
+    let read = unsafe { EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode) };
+    if !read.as_bool() || mode.dmPelsWidth == 0 || mode.dmPelsHeight == 0 {
+        return None;
+    }
+    Some(crate::quality::Screen {
+        width: mode.dmPelsWidth,
+        height: mode.dmPelsHeight,
+        // Windows gives 0 or 1 for "the screen's own rate".
+        refresh: match mode.dmDisplayFrequency {
+            0 | 1 => crate::quality::Screen::ASSUMED.refresh,
+            rate => rate,
+        },
+    })
+}
+
+/// Where Windows keeps one key per display adapter.
+const DISPLAY_ADAPTERS_KEY: &str =
+    r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+
+pub fn graphics_drivers() -> String {
+    use windows_registry::LOCAL_MACHINE;
+
+    let Ok(adapters) = LOCAL_MACHINE.open(DISPLAY_ADAPTERS_KEY) else {
+        return String::new();
+    };
+    let Ok(names) = adapters.keys() else {
+        return String::new();
+    };
+    let mut drivers: Vec<String> = names
+        .filter_map(|name| adapters.open(name).ok())
+        .filter_map(|adapter| {
+            let version = adapter.get_string("DriverVersion").ok()?;
+            let card = adapter.get_string("DriverDesc").unwrap_or_default();
+            Some(format!("{card} {version}"))
+        })
+        .collect();
+    drivers.sort();
+    drivers.join("; ")
+}
+
+pub fn pc_started() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    // SAFETY: takes no arguments and cannot fail.
+    let up_for = unsafe { GetTickCount64() } / 1000;
+    now.saturating_sub(up_for)
 }
 
 pub fn login_command(name: &str) -> io::Result<Option<String>> {

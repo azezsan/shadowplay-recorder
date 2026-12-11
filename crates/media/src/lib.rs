@@ -17,6 +17,7 @@
 mod decoder;
 mod facts;
 mod player;
+pub mod shutter;
 mod sound_out;
 #[cfg(feature = "test-support")]
 pub mod testing;

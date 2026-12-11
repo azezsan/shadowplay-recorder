@@ -29,8 +29,11 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Graphics_Dwm",
   "Win32_Storage_FileSystem",
+  # The Recycle Bin is reached through the shell's COM file operation.
+  "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Power",
   "Win32_System_Registry",
@@ -47,6 +50,9 @@ windows = { version = "0.62", features = [
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
 ] }
+# Named by the code `windows::core::implement` writes, for the watch the
+# Recycle Bin call hands the shell. The version `windows` 0.62 is built on.
+windows-core = "0.62"
 # The safe registry API, for the login entry. The version Tauri's autostart
 # plugin already locks.
 windows-registry = "0.6"

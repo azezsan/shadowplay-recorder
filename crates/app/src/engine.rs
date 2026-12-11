@@ -7,6 +7,10 @@
 //! It also notes each recording the engine saved in the library's index as
 //! one the app made.
 //!
+//! A screenshot that was taken is answered here with the shutter sound.
+//! While one is being taken the engine is stepped many times a second, so
+//! the sound follows the press and not the next whole second.
+//!
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
 
@@ -27,6 +31,7 @@ use recorder_core::recorder::Recorder;
 use recorder_core::recorder_process::ShortRecording;
 use recorder_core::session::GameWindow;
 use recorder_core::session::Phase;
+use recorder_core::session::Saved;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
@@ -39,6 +44,8 @@ use crate::pages::test_recording;
 const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 /// How often other recorders are looked for. A look lists every process.
 const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the engine is stepped while a screenshot is being taken.
+const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
 pub enum EngineRequest {
@@ -61,6 +68,9 @@ pub enum EngineRequest {
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
+    // Where the recorder keeps what it learns about video encoders that
+    // fail; without one that is forgotten at exit.
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
     library: LibraryFiles,
     events: Sender<AppEvent>,
@@ -72,6 +82,7 @@ pub fn spawn(
             run(
                 settings,
                 told_file.as_deref(),
+                encoder_memory,
                 marks_file,
                 &library,
                 &events,
@@ -85,6 +96,7 @@ pub fn spawn(
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
+    encoder_memory: Option<PathBuf>,
     marks_file: Option<PathBuf>,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
@@ -92,7 +104,10 @@ fn run(
 ) {
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
-    let recorder = BuiltInRecorder::beside_current_exe();
+    let mut recorder = BuiltInRecorder::beside_current_exe();
+    if let Some(file) = encoder_memory {
+        recorder = recorder.with_memory(file);
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
@@ -129,6 +144,14 @@ fn run(
             sent = status.clone();
             let _ = events.send_blocking(AppEvent::Status(status));
         }
+        for screenshot in engine.take_screenshots() {
+            library.index(|index| index.made(&screenshot.file, Kind::Screenshot));
+            // Kept out of a recording: the recorder process records no
+            // sound of the app's, and says when it cannot help it.
+            if !screenshot.silent {
+                recorder_media::shutter::play();
+            }
+        }
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
@@ -158,7 +181,11 @@ fn run(
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Wait for the next step, or for a request, whichever is first.
-        match requests.recv_timeout(STEP_INTERVAL) {
+        let wait = match engine.is_taking_screenshot() {
+            true => SCREENSHOT_STEP,
+            false => STEP_INTERVAL,
+        };
+        match requests.recv_timeout(wait) {
             Ok(EngineRequest::ApplySettings(saved)) => {
                 engine.apply_settings(saved.clone());
                 settings = saved;
@@ -209,5 +236,54 @@ fn note_saved<R: Recorder, W: GameWindow, H: Host>(
 ) {
     for saved in engine.take_saved_recordings() {
         library.index(|index| index.made(&saved.file, Kind::Recording));
+        note_match(&saved, library);
+    }
+}
+
+/// Notes a match recording's match id in the library's index (#44). The
+/// file's name carries it too, unless the recording could not be named.
+fn note_match(saved: &Saved, library: &LibraryFiles) {
+    if let Some(match_id) = &saved.match_id {
+        library.index(|index| index.of_match(&saved.file, match_id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn a_saved_match_recording_s_match_id_goes_into_the_library_s_index() {
+        let folder = tempfile::TempDir::new().unwrap();
+        // A recording that could not be named stays as the recorder wrote it.
+        let file = folder.path().join("recording-1796756580.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let saved = Saved {
+            file: file.clone(),
+            marks: Vec::new(),
+            game: Some("Deadlock".into()),
+            started: SystemTime::now(),
+            match_id: Some("81038409".into()),
+        };
+
+        note_match(&saved, &library);
+        note_match(
+            &Saved {
+                file: folder.path().join("by hand.mp4"),
+                match_id: None,
+                ..saved
+            },
+            &library,
+        );
+
+        let noted = |name: &str| library.index(|index| index.match_id(&folder.path().join(name)));
+        assert_eq!(
+            noted("recording-1796756580.mp4").as_deref(),
+            Some("81038409")
+        );
+        assert_eq!(noted("by hand.mp4"), None);
     }
 }

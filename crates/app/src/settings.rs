@@ -13,6 +13,7 @@ use std::sync::mpsc::Sender;
 use gpui_kit::Context;
 use recorder_core::game::GameIdentity;
 use recorder_core::hotkeys::Hotkeys;
+use recorder_core::quality::Screen;
 use recorder_core::settings::{Draft, Refusal, Settings};
 use recorder_core::start_with_windows::StartWithWindows;
 
@@ -30,6 +31,9 @@ pub struct SettingsStore {
     pub disk_total: fn(&Path) -> Option<u64>,
     /// Held by Windows, not by the settings file.
     pub start_with_windows: Rc<dyn StartWithWindows>,
+    /// The main screen, for what the Quality page offers. `None` when it
+    /// cannot be read.
+    pub screen: fn() -> Option<Screen>,
 }
 
 /// Why a draft was not saved.
@@ -131,6 +135,18 @@ impl SettingsStore {
     }
 }
 
+// Screenshots (#83).
+impl SettingsStore {
+    /// Asks the engine to do what a hotkey would, for a button in the
+    /// window. Nothing happens without an engine, as in most tests.
+    pub fn act(&self, action: recorder_core::hotkeys::Action) {
+        if let Some(engine) = &self.engine {
+            // The engine thread is gone only while the app quits.
+            let _ = engine.send(EngineRequest::Act(action));
+        }
+    }
+}
+
 #[cfg(test)]
 pub mod testing {
     use std::cell::RefCell;
@@ -168,6 +184,7 @@ pub mod testing {
                 engine: None,
                 disk_total: |_| None,
                 start_with_windows: Rc::new(FakeStartWithWindows::default()),
+                screen: || None,
             }
         }
     }

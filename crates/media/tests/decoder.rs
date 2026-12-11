@@ -47,7 +47,8 @@ fn the_first_picture_of_each_codec_is_the_videos_first() {
             };
             let (mut decoder, _file) = decoder(&TestVideo::new(codec), options);
 
-            let picture = next_picture(&mut decoder).unwrap();
+            let picture = next_picture(&mut decoder)
+                .unwrap_or_else(|| panic!("{codec:?} hardware {hardware} gave no picture"));
 
             assert_eq!(picture.at, Duration::ZERO, "{codec:?}");
             assert_eq!((picture.width, picture.height), (320, 240));
@@ -155,7 +156,7 @@ fn seeking_continues_from_the_picture_shown_at_that_time() {
             ..DecodeOptions::default()
         };
         let (mut decoder, _file) = decoder(&TestVideo::new(codec), options);
-        next_picture(&mut decoder).unwrap();
+        next_picture(&mut decoder).unwrap_or_else(|| panic!("{codec:?} gave no picture"));
 
         decoder.seek(Duration::from_millis(1500)).unwrap();
 
