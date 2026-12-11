@@ -9,6 +9,8 @@
 //! against it in a real browser, as `x` does.
 
 pub mod x;
+// #55
+pub mod instagram;
 
 use std::path::Path;
 use std::time::Duration;
@@ -75,7 +77,11 @@ impl Listed {
 
 /// Every site, in the order the share panel and the accounts page show
 /// them. A new site is a line at the end.
-pub const ALL: &[&Listed] = &[&x::X];
+pub const ALL: &[&Listed] = &[
+    &x::X,
+    // #55
+    &instagram::INSTAGRAM,
+];
 
 /// The site with this name.
 pub fn named(name: &str) -> Option<&'static Listed> {
