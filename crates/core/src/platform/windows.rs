@@ -1521,6 +1521,55 @@ pub fn memory() -> Option<crate::instant_replay::Memory> {
     })
 }
 
+// Look back (#89).
+
+/// Windows's own answer to "is a Direct3D app in exclusive full screen":
+/// the state in which it holds back notifications.
+pub fn exclusive_full_screen() -> bool {
+    use windows::Win32::UI::Shell::{QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState};
+
+    // SAFETY: the call takes nothing and writes one value it returns.
+    unsafe { SHQueryUserNotificationState() }
+        .is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN)
+}
+
+fn hwnd(window: super::ScreenWindow) -> HWND {
+    HWND(window.0 as *mut c_void)
+}
+
+pub fn window_in_front() -> Option<super::ScreenWindow> {
+    // SAFETY: a plain query; no window in front yields a null handle.
+    let front = unsafe { GetForegroundWindow() };
+    (!front.is_invalid()).then_some(super::ScreenWindow(front.0 as isize))
+}
+
+pub fn bring_to_front(window: super::ScreenWindow) -> bool {
+    let window = hwnd(window);
+    // The same steps as `focus_process`: Windows grants the foreground to
+    // the thread that has it, so this thread joins that thread's input
+    // for the request.
+    // SAFETY: all handles come from the system, a window that has gone
+    // makes each call fail, and the input queues are detached again
+    // before returning.
+    unsafe {
+        if IsIconic(window).as_bool() {
+            let _ = ShowWindow(window, SW_RESTORE);
+        }
+        let foreground = GetForegroundWindow();
+        let this_thread = GetCurrentThreadId();
+        let foreground_thread = GetWindowThreadProcessId(foreground, None);
+        let attached = foreground_thread != 0
+            && foreground_thread != this_thread
+            && AttachThreadInput(this_thread, foreground_thread, true).as_bool();
+        let _ = BringWindowToTop(window);
+        let _ = SetForegroundWindow(window);
+        if attached {
+            let _ = AttachThreadInput(this_thread, foreground_thread, false);
+        }
+        GetForegroundWindow() == window
+    }
+}
+
 // Send to phone (#51).
 
 /// The PC's network adapters with their IPv4 addresses, as

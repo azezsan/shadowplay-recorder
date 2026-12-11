@@ -93,6 +93,9 @@ pub enum Action {
     Click(Target),
     /// Wait for a sign that the post went through.
     WaitForSuccess(Vec<Sign>),
+    /// Leave the field that has the keyboard, as a user does who clicks
+    /// somewhere else. Instagram keeps a caption only then (#55).
+    LeaveField,
 }
 
 /// One step of a site's flow.
@@ -158,6 +161,10 @@ impl Step {
 
     pub fn wait_for_success(name: &'static str, signs: Vec<Sign>) -> Self {
         Self::new(name, Action::WaitForSuccess(signs), Wait::Small)
+    }
+
+    pub fn leave_field(name: &'static str) -> Self {
+        Self::new(name, Action::LeaveField, Wait::Small)
     }
 
     /// Gives the step a different time limit from its action's usual one.

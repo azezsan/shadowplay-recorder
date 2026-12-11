@@ -136,7 +136,13 @@ impl Hold for Fake {
     }
 
     fn has_cookie(&self, address: &str, name: &str) -> Result<bool, String> {
-        assert_eq!((address, name), ("https://x.com/", "auth_token"));
+        // Only a listed site's own cookie, at its own address, is asked for.
+        assert!(
+            recorder_core::site_browser::sites::ALL
+                .iter()
+                .any(|site| (site.address().as_str(), site.session_cookie) == (address, name)),
+            "{address} {name}"
+        );
         Ok(self.world().signed_in)
     }
 
@@ -217,6 +223,10 @@ impl Page for Fake {
 
     fn type_text(&mut self, _: &str) -> Result<(), PageError> {
         panic!("the app typed in X's page");
+    }
+
+    fn leave_field(&mut self) -> Result<(), PageError> {
+        panic!("the app left a field in X's page");
     }
 }
 
@@ -1046,3 +1056,79 @@ fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) 
 
 // TikTok (#54).
 mod tiktok;
+
+// #55: Instagram. Its tile and its row come from its entry in the core's
+// list of sites; the posting itself is the same code as X's.
+
+#[gpui_kit::test]
+fn instagram_has_a_tile_that_holds_the_cut_and_names_the_main_button(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 4);
+    sites_take(Duration::from_secs(2), cx);
+    f.start(cx);
+    cx.update(|cx| share::open(video, cx));
+    cx.run_until_parked();
+    assert_eq!(text(site_id("instagram"), cx), "Instagram");
+
+    click(site_id("instagram"), cx);
+
+    assert_eq!(text(share::CUT, cx), "0:02.0 to 0:04.0 (2.0 s)");
+    assert_eq!(text(POST, cx), "Post to Instagram");
+    assert_eq!(
+        text(crate::share::site::NOTE, cx),
+        "The video is posted from Instagram's own page. There is nothing for you to press."
+    );
+}
+
+#[gpui_kit::test]
+fn the_accounts_page_signs_in_to_instagram_under_x(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    f.start(cx);
+    open_page(accounts::PAGE, cx);
+    assert_eq!(text(accounts::state_id("instagram"), cx), "Not connected");
+    assert_eq!(text(accounts::button_id("instagram"), cx), "Sign in");
+    let instagram = recorder_core::site_browser::sites::named("instagram").unwrap();
+    assert_eq!(
+        (instagram.address().as_str(), instagram.session_cookie),
+        ("https://instagram.com/", "sessionid")
+    );
+    let top = |name: &str, cx: &mut TestAppContext| {
+        let id = accounts::state_id(name);
+        in_window(cx, |window, _| window.find(id).bounds().origin.y)
+    };
+    assert!(top("x", cx) < top("instagram", cx));
+
+    click(accounts::button_id("instagram"), cx);
+
+    assert_eq!(
+        f.world().opened,
+        [(
+            Some("https://www.instagram.com/accounts/login/".to_string()),
+            Placement::OnScreen
+        )]
+    );
+    assert_eq!(text(accounts::state_id("instagram"), cx), "Checking…");
+
+    // The user signs in on Instagram's page: its session cookie appears.
+    f.world().signed_in = true;
+    until("connected", cx, |cx| {
+        text(accounts::state_id("instagram"), cx) == "Connected"
+    });
+
+    assert!(f.world().closed, "the sign-in window closed itself");
+    assert_eq!(text(accounts::button_id("instagram"), cx), "Sign out");
+    assert_eq!(text(accounts::state_id("x"), cx), "Not connected");
+    assert_eq!(
+        f.remembered().accounts.get("instagram"),
+        Some(&Kept::Connected)
+    );
+}
+
+// #56: YouTube, with a page of its own.
+mod youtube;
+
+/// The file last shown in its folder: GPUI's test platform cannot show
+/// one and keeps no record of the call (#56).
+pub(super) struct Revealed(pub PathBuf);
+
+impl gpui_kit::Global for Revealed {}

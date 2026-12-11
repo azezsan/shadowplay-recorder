@@ -259,6 +259,19 @@ pub fn memory() -> Option<crate::instant_replay::Memory> {
     None
 }
 
+// Look back (#89).
+pub fn exclusive_full_screen() -> bool {
+    false
+}
+
+pub fn window_in_front() -> Option<super::ScreenWindow> {
+    None
+}
+
+pub fn bring_to_front(_window: super::ScreenWindow) -> bool {
+    false
+}
+
 // Send to phone (#51).
 
 pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {

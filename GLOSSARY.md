@@ -160,6 +160,22 @@ _Avoid_: Short clip, mini clip
 The line the window shows for a few seconds after a save of instant replay: the clip's name, or why no clip was saved.
 _Avoid_: Toast, popup
 
+**Look back**:
+Seeing what was just recorded while the recording goes on, in a window over the game: the recording in progress a second or two behind live, or what instant replay holds when no recording runs. An action with a hotkey of its own.
+_Avoid_: Rewind, instant review, time shift
+
+**Look-back window**:
+The app's own window that look back opens over the game. It is always on top, kept out of every capture, and has the keyboard and mouse until the hotkey or Esc closes it. It cannot show over a game in exclusive full screen.
+_Avoid_: Overlay, in-game overlay, popup
+
+**Live**:
+The end of what can be read of a recording in progress. The look-back window opens two seconds behind it.
+_Avoid_: Real time, now
+
+**Piece**:
+One part of a recording in progress, about a second long, that the recorder writes whole before it starts the next. Everything up to the last whole piece can be played while the recording goes on.
+_Avoid_: Fragment, chunk, segment
+
 **Ring file**:
 The file instant replay is kept in when it is kept on disk: one file of a fixed size, written round and round in blocks so that it always holds the last minutes, and encrypted. Often just "the ring".
 _Avoid_: Buffer file, cache, temp file
@@ -386,7 +402,7 @@ The folder holding one site's sign-in and cache, apart from every other site's. 
 _Avoid_: Session, cookie jar
 
 **Step**:
-One thing the app does on a site's page, or waits for there: go to an address, wait for an element, attach the file, type, click, wait for a sign of success.
+One thing the app does on a site's page, or waits for there: go to an address, wait for an element, attach the file, type, click, leave a field, wait for a sign of success.
 _Avoid_: Action, command
 
 **Step list**:
