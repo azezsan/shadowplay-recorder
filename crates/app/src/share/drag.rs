@@ -168,7 +168,7 @@ pub fn follow_mouse<V: 'static>(
             });
             window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    view.update(cx, |view, cx| up(view, cx));
+                    view.update(cx, up);
                 }
             });
         },

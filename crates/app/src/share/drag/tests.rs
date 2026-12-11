@@ -350,6 +350,7 @@ fn an_hdr_video_s_copy_is_h264_at_normal_brightness(cx: &mut TestAppContext) {
             frames_per_second: 30.,
             video_bits: 1_000_000,
             sound: CopySound::Silent,
+            on_the_processor: true,
         },
         &washed_out,
         &mut |_| {},
