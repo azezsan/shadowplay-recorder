@@ -212,9 +212,11 @@ impl EditorView {
             .map(|(track, level)| (Slid::Level(track), level))
             .chain([(Slid::FadeIn, &fade_in), (Slid::FadeOut, &fade_out)]);
         for (slid, state) in sliders {
-            subscriptions.push(cx.subscribe(state, move |this, _, event: &SliderEvent, cx| {
-                this.sound_slid(slid, event, cx);
-            }));
+            subscriptions.push(
+                cx.subscribe(state, move |this, _, event: &SliderEvent, cx| {
+                    this.sound_slid(slid, event, cx);
+                }),
+            );
         }
         open.sound.sheet = Some(Sheet {
             names,
@@ -472,66 +474,66 @@ impl EditorView {
             chosen => format!("For the {chosen} chosen parts"),
         };
         let levels = open.levels_shown();
-        let own = open
-            .chosen
-            .iter()
-            .any(|place| edit.parts.get(*place).is_some_and(|part| part.levels.is_some()));
-        let rows = sheet.names.iter().enumerate().map(|(track, name)| {
-            let level = levels[track];
-            let shown = match sheet.dragged {
-                Some(Slid::Level(dragged)) if dragged == track => {
-                    sheet.levels[track].read(cx).value().end().round() as u16
-                }
-                _ => level.percent,
-            };
-            v_flex()
-                .gap_1()
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            Label::new(name.clone())
-                                .id((TRACK, track))
-                                .text_sm()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate(),
-                        )
-                        .child(
-                            Switch::new((MUTE, track))
-                                .label("Mute")
-                                .checked(level.muted)
-                                .on_change(cx.listener(move |this, muted: &bool, _, cx| {
-                                    let level = Level {
-                                        muted: *muted,
-                                        ..level
-                                    };
-                                    this.ask(Request::SetLevel(track, level), cx);
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(
-                            div()
-                                .id((LEVEL_SLIDER, track))
-                                .test_support()
-                                .flex_1()
-                                .child(
-                                    Slider::new(&sheet.levels[track])
-                                        .accessibility_label(format!("{name} level")),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .w(px(44.))
-                                .child(Label::new(format!("{shown}%")).id((LEVEL, track)).text_sm()),
-                        ),
-                )
+        let own = open.chosen.iter().any(|place| {
+            edit.parts
+                .get(*place)
+                .is_some_and(|part| part.levels.is_some())
         });
+        let rows =
+            sheet.names.iter().enumerate().map(|(track, name)| {
+                let level = levels[track];
+                let shown = match sheet.dragged {
+                    Some(Slid::Level(dragged)) if dragged == track => {
+                        sheet.levels[track].read(cx).value().end().round() as u16
+                    }
+                    _ => level.percent,
+                };
+                v_flex()
+                    .gap_1()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Label::new(name.clone())
+                                    .id((TRACK, track))
+                                    .text_sm()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate(),
+                            )
+                            .child(
+                                Switch::new((MUTE, track))
+                                    .label("Mute")
+                                    .checked(level.muted)
+                                    .on_change(cx.listener(move |this, muted: &bool, _, cx| {
+                                        let level = Level {
+                                            muted: *muted,
+                                            ..level
+                                        };
+                                        this.ask(Request::SetLevel(track, level), cx);
+                                    })),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id((LEVEL_SLIDER, track))
+                                    .test_support()
+                                    .flex_1()
+                                    .child(
+                                        Slider::new(&sheet.levels[track])
+                                            .accessibility_label(format!("{name} level")),
+                                    ),
+                            )
+                            .child(div().w(px(44.)).child(
+                                Label::new(format!("{shown}%")).id((LEVEL, track)).text_sm(),
+                            )),
+                    )
+            });
         let fade = |label: &'static str,
                     text_id: &'static str,
                     slider_id: &'static str,
@@ -630,7 +632,11 @@ impl EditorView {
 
     /// The chips of the added sounds, in one row under the parts, each
     /// where it is heard.
-    pub(super) fn sound_chips(&self, open: &Open, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
+    pub(super) fn sound_chips(
+        &self,
+        open: &Open,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
         let edit = open.history.edit();
         if edit.sounds.is_empty() {
             return None;

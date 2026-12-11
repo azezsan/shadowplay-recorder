@@ -28,8 +28,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
-use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
 use recorder_core::edit::Edit;
+use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
 use recorder_render::{EditCanvas, Renderer, ShownEdit, Size};
 
 use super::sound;

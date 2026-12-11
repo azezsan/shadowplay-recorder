@@ -231,7 +231,10 @@ impl EditSound {
         // The stretch's own tracks.
         let stretch = &self.plan.stretches[place];
         let follows = |before: usize| {
-            let (before, after) = (&self.plan.stretches[before], &self.plan.stretches[before + 1]);
+            let (before, after) = (
+                &self.plan.stretches[before],
+                &self.plan.stretches[before + 1],
+            );
             before.file == after.file && before.range.end == after.range.start
         };
         let follows_the_last = place > 0 && follows(place - 1);

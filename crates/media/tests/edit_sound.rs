@@ -474,7 +474,13 @@ fn the_parts_of_two_videos_are_decoded_as_one() {
         }
     }
     assert_eq!(colours.len(), 120);
-    let at = |millis: u128| colours.iter().rfind(|(starts, _)| *starts <= millis).unwrap().1;
+    let at = |millis: u128| {
+        colours
+            .iter()
+            .rfind(|(starts, _)| *starts <= millis)
+            .unwrap()
+            .1
+    };
     assert_eq!(at(500), COLOURS[0]);
     assert_eq!(at(1500), COLOURS[1]);
     // The other video from its second second on: green, then blue.

@@ -36,8 +36,8 @@ use std::time::Duration;
 use recorder_core::edit::export::{self as rules, Plan};
 use recorder_core::edit::export_options::{self as options, Format, Options, Recipe, Work};
 use recorder_core::edit::{self, Edit, sound};
-use recorder_media::{AddedSound, SoundPlan, SoundStretch};
 use recorder_core::platform::BelowNormal;
+use recorder_media::{AddedSound, SoundPlan, SoundStretch};
 use recorder_media::{
     EditSound, EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media,
     PictureCodec, SoundFormat, copy_parts, encoders,
@@ -388,7 +388,9 @@ impl Encoding {
         let source_tracks = &media.facts().sound_tracks;
         let format = source_tracks
             .first()
-            .map_or(SOUND_WITHOUT_A_SOURCE, |track| EncodedSound::of(track).format);
+            .map_or(SOUND_WITHOUT_A_SOURCE, |track| {
+                EncodedSound::of(track).format
+            });
         let mut sound: Vec<EncodedSound> = source_tracks
             .iter()
             .map(|track| EncodedSound {

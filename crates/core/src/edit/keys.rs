@@ -10,8 +10,8 @@ use super::Area;
 use super::blur::Edge as BlurEdge;
 use super::colours::Colours;
 // Transitions (#71).
-use super::transition::Kind;
 use super::sound::Level as SoundLevel;
+use super::transition::Kind;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);

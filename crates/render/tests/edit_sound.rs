@@ -111,13 +111,7 @@ fn near(loudness: f32, expected: f32) -> bool {
 
 /// The export and the preview, each heard at `hertz` over each of
 /// `during`: they must agree with each other and with `expected`.
-fn both_hear(
-    export: &[f32],
-    preview: &[f32],
-    hertz: f64,
-    during: Range<Duration>,
-    expected: f32,
-) {
+fn both_hear(export: &[f32], preview: &[f32], hertz: f64, during: Range<Duration>, expected: f32) {
     let (exported, previewed) = (
         loudness(export, hertz, during.clone()),
         loudness(preview, hertz, during.clone()),
