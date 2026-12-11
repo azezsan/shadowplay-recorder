@@ -304,7 +304,7 @@ fn the_sound_of_an_edit_is_in_its_draft(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_sound_sheet_takes_the_place_of_another_sheet_and_gives_it_up(cx: &mut TestAppContext) {
-    use crate::editor::{pace, transitions, zoom};
+    use crate::editor::{pace, transitions, vertical, zoom};
     let mut f = Fixture::new();
     the_sheet(&mut f, cx);
     assert!(is_shown(SHEET, cx));
@@ -314,6 +314,7 @@ fn the_sound_sheet_takes_the_place_of_another_sheet_and_gives_it_up(cx: &mut Tes
         (pace::SPEED, pace::SHEET),
         (zoom::TILE, zoom::SHEET),
         (transitions::TILE, transitions::SHEET),
+        (vertical::TILE, vertical::SHEET),
     ] {
         click(tile, cx);
         assert!(is_shown(sheet, cx), "{sheet} opens");

@@ -522,3 +522,5 @@ mod transitions;
 mod sound;
 // Text (#65).
 mod text;
+// Vertical 9:16 (#67).
+mod vertical;

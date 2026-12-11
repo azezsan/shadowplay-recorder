@@ -208,6 +208,7 @@ impl EditorView {
         };
         open.close_speed_sheet();
         open.transitions = None;
+        open.vertical = None;
         let names = track_names(&open.video);
         let slider = |most: f32, step: f32, cx: &mut Context<Self>| {
             cx.new(|_| SliderState::new().min(0.).max(most).step(step))
@@ -706,6 +707,7 @@ impl EditorView {
                 | Request::SpeedSheet
                 | Request::Hold
                 | Request::Text
+                | Request::VerticalSheet
         );
         if opens_another && let Some(open) = &mut self.open {
             open.sound.sheet = None;

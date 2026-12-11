@@ -17,19 +17,32 @@ use crate::{Renderer, Size};
 
 /// How many bytes the shader's `Shown` takes: the area, how the frame is
 /// blurred, and the boxes.
-pub(crate) const SHOWN_BYTES: u64 = 16 + 16 + 16 * MOST_BLURS as u64;
+pub(crate) const SHOWN_BYTES: u64 = 16 + 16 + 16 * MOST_BLURS as u64
+    // Vertical 9:16 (#67): how the whole frame is drawn.
+    + 16;
 
 /// What the shader reads about a frame: the `area` of the picture it
 /// shows and the boxes that are blurred, of which no more than
 /// [`MOST_BLURS`] are taken.
 pub(crate) fn shown_bytes(area: Area, blurs: &[Area]) -> Vec<u8> {
+    behind_bytes(area, blurs, None)
+}
+
+/// As [`shown_bytes`], and with `behind` (#67) the background of a
+/// vertical frame: mirrored left to right, and all of it blurred over
+/// squares of this share of the picture's shorter side.
+pub(crate) fn behind_bytes(area: Area, blurs: &[Area], behind: Option<f64>) -> Vec<u8> {
     let blurs = &blurs[..blurs.len().min(MOST_BLURS)];
     let mut shares = vec![area.left, area.top, area.width, area.height];
     shares.extend([blurs.len() as f64, SQUARE, 0.0, 0.0]);
     for blur in blurs {
         shares.extend([blur.left, blur.top, blur.width, blur.height]);
     }
-    shares.resize((SHOWN_BYTES / 4) as usize, 0.0);
+    shares.resize((SHOWN_BYTES / 4) as usize - 4, 0.0);
+    match behind {
+        Some(square) => shares.extend([1.0, square, 0.0, 0.0]),
+        None => shares.extend([0.0; 4]),
+    }
     shares
         .iter()
         .flat_map(|share| (*share as f32).to_ne_bytes())

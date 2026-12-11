@@ -59,7 +59,11 @@ impl EditFrames {
         Ok(Self {
             canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,
-            size: Size::new(picture.width, picture.height),
+            // Vertical 9:16 (#67): the frame's size, not the picture's.
+            size: {
+                let (width, height) = edit.frame_size(picture.width, picture.height);
+                Size::new(width, height)
+            },
             length: edit::time(edit.length()),
             frame_rate: picture.frame_rate,
             frame_time: picture.frame_rate.frame_time(),
@@ -68,8 +72,8 @@ impl EditFrames {
         })
     }
 
-    /// The size of the edit's own picture: the size an export has unless
-    /// another is asked for.
+    /// The size of the edit's own frame: its picture's, or a vertical
+    /// frame's (#67). The size an export has unless another is asked for.
     pub fn size(&self) -> Size {
         self.size
     }

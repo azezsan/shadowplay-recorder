@@ -12,6 +12,7 @@ use super::colours::Colours;
 // Transitions (#71).
 use super::sound::Level as SoundLevel;
 use super::transition::Kind;
+use super::vertical::Vertical as VerticalForm;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
@@ -119,6 +120,11 @@ pub enum Request {
     // ---- Text (#65) ----
     /// Add a text at the playhead.
     Text,
+    // ---- Vertical 9:16 (#67) ----
+    /// Open the 9:16 sheet, or close it when it is open.
+    VerticalSheet,
+    /// Make the edit vertical this way, or with `None` not vertical.
+    Vertical(Option<VerticalForm>),
 }
 
 /// What a key asks for. `key` is the key's name as GPUI gives it (`space`,

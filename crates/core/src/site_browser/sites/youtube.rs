@@ -117,6 +117,61 @@ fn confirm() -> Vec<Step> {
     vec![published()]
 }
 
+// ---- Vertical 9:16 (#67) ----
+
+/// The longest 9:16 video YouTube takes as a Short.
+pub const SHORTS_LONGEST: Duration = Duration::from_secs(3 * 60);
+/// What marks a video as a Short in its title.
+pub const SHORTS: &str = "#Shorts";
+
+/// The caption of a 9:16 post to YouTube: one whose [`title`] ends with
+/// [`SHORTS`], shortened to leave it room. A caption whose title already
+/// says it is left as it is.
+pub fn shorts_caption(caption: &str) -> String {
+    let title = title(caption);
+    if title.to_lowercase().contains(&SHORTS.to_lowercase()) {
+        return caption.to_string();
+    }
+    let room = TITLE_LENGTH - SHORTS.len() - 1;
+    let mut kept = String::new();
+    let mut length = 0;
+    for c in title.chars() {
+        length += c.len_utf16();
+        if length > room {
+            break;
+        }
+        kept.push(c);
+    }
+    match kept.trim_end() {
+        "" => SHORTS.to_string(),
+        kept => format!("{kept} {SHORTS}"),
+    }
+}
+
+#[cfg(test)]
+mod shorts_tests {
+    use super::*;
+
+    #[test]
+    fn a_vertical_posts_title_ends_with_shorts() {
+        assert_eq!(
+            title(&shorts_caption("Ace #deadlock")),
+            "Ace #deadlock #Shorts"
+        );
+        assert_eq!(title(&shorts_caption("")), "#Shorts");
+        // A title that says it already is left alone.
+        assert_eq!(shorts_caption("Ace #shorts"), "Ace #shorts");
+    }
+
+    #[test]
+    fn a_long_caption_is_shortened_to_leave_room_for_shorts() {
+        let long = "word ".repeat(40);
+        let shorts = title(&shorts_caption(&long));
+        assert!(shorts.ends_with(" #Shorts"), "{shorts}");
+        assert!(shorts.encode_utf16().count() <= TITLE_LENGTH);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
