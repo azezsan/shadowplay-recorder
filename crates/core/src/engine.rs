@@ -14,6 +14,10 @@
 //! Between steps the shell hands over what a hotkey or the tray asked for
 //! (`Engine::act`): starting or stopping a recording by hand, pausing it,
 //! marking the moment. The rules for those are the session's.
+//!
+//! A screenshot is asked for the same way and is the engine's own: one at a
+//! time, into the recordings folder, given up when the recorder takes too
+//! long. It needs no recording and starts none.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -25,12 +29,12 @@ use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
-use crate::recorder::{Recorder, RecorderCheck};
+use crate::recorder::{self, Recorder, RecorderCheck, Shot};
 use crate::retention::{GIB, ReserveOutcome, Scope};
-use crate::session::{GameWindow, Phase, Saved, Session, SessionConfig};
+use crate::session::{GameWindow, NO_GAME, Phase, Saved, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
-use crate::{marks, platform, retention, setup};
+use crate::{marks, platform, recording_name, retention, setup};
 
 /// How often `step` should be called.
 pub const STEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -42,6 +46,18 @@ const CLEANUP_DELAY: Duration = Duration::from_secs(30);
 const SWITCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// How often fill the disk checks the free-space reserve.
 const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How long a screenshot may take. One that takes longer is given up, and
+/// the key works again.
+pub const SCREENSHOT_WITHIN: Duration = Duration::from_secs(2);
+
+/// A screenshot that was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub file: PathBuf,
+    /// No shutter sound should play for it: it would be in a recording.
+    pub silent: bool,
+}
 
 /// What the engine needs to ask the operating system.
 pub trait Host {
@@ -236,6 +252,10 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     marks_file: Option<PathBuf>,
     /// The recordings saved since `take_saved_recordings` was last called.
     saved: Vec<Saved>,
+    /// The screenshot being taken: its file and when it was asked for.
+    screenshot: Option<(PathBuf, Duration)>,
+    /// The screenshots taken, until the app takes them.
+    screenshots: Vec<Screenshot>,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -270,6 +290,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             warned_disk_unreadable: false,
             marks_file: None,
             saved: Vec::new(),
+            screenshot: None,
+            screenshots: Vec::new(),
         };
         engine.apply_settings(Settings::default());
         engine
@@ -389,14 +411,98 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             }
             Action::PauseRecording => self.session.toggle_pause(now),
             Action::Mark => self.session.mark(now),
-            Action::SaveClip
-            | Action::PauseInstantReplay
-            | Action::Screenshot
-            | Action::QuickClip => {
+            Action::Screenshot => self.take_screenshot(now, wall),
+            Action::SaveClip | Action::PauseInstantReplay | Action::QuickClip => {
                 log::info!("\"{}\" is not part of the app yet", action.name());
             }
         }
         self.keep_marks();
+    }
+
+    /// Asks the recorder for a screenshot, unless one is being taken.
+    fn take_screenshot(&mut self, now: Duration, wall: SystemTime) {
+        if self.screenshot.is_some() {
+            log::info!("a screenshot is being taken already; this press is ignored");
+            return;
+        }
+        if !self.session.recorder().capabilities().screenshots {
+            log::info!("this recorder takes no screenshots");
+            return;
+        }
+        self.take_up_folder();
+        let Some(folder) = &self.folder else {
+            log::warn!("no recordings folder is set; no screenshot is taken");
+            return;
+        };
+        // Named and placed as a recording started by hand now would be.
+        let game = self.session.is_running().then(|| self.game_name());
+        let folder = Path::new(folder);
+        let file = if self.session.recorder().capabilities().game_folders {
+            recording_name::screenshot(
+                folder,
+                game.unwrap_or(NO_GAME),
+                wall,
+                &self.session.config.zone,
+                recorder::SCREENSHOT_EXTENSION,
+            )
+        } else {
+            recorder::screenshot_file(folder, game, (self.session.clock)())
+        };
+        let Some(file) = file else {
+            log::warn!("no name is free for a screenshot taken now; none is taken");
+            return;
+        };
+        match self.session.recorder_mut().take_screenshot(&file) {
+            Ok(()) => self.screenshot = Some((file, now)),
+            Err(reason) => log::warn!("no screenshot was taken: {reason}"),
+        }
+    }
+
+    /// Hears what came of the screenshot being taken, and gives it up when
+    /// it has taken too long.
+    fn follow_screenshot(&mut self, now: Duration) {
+        for shot in self.session.recorder_mut().shots() {
+            let (file, taken) = match shot {
+                Shot::Taken { file, silent } => (file, Ok(silent)),
+                Shot::Failed { file, reason } => (file, Err(reason)),
+            };
+            let awaited = self
+                .screenshot
+                .take_if(|(awaited, _)| *awaited == file)
+                .is_some();
+            let name = file.file_name().unwrap_or_default().to_owned();
+            match (taken, awaited) {
+                (Ok(silent), true) => {
+                    log::info!("screenshot saved as {name:?}");
+                    self.screenshots.push(Screenshot { file, silent });
+                }
+                // Given up before it came. The picture is whole, so it stays.
+                (Ok(_), false) => log::info!("the screenshot {name:?} came late"),
+                (Err(reason), _) => log::warn!("no screenshot was taken: {reason}"),
+            }
+        }
+        if self
+            .screenshot
+            .take_if(|(_, asked)| now.saturating_sub(*asked) > SCREENSHOT_WITHIN)
+            .is_some()
+        {
+            log::warn!(
+                "the screenshot took over {} s and was given up",
+                SCREENSHOT_WITHIN.as_secs()
+            );
+        }
+    }
+
+    /// Whether a screenshot was asked for and has neither come nor been
+    /// given up. The app steps the engine more often meanwhile, so the
+    /// answer is heard at once.
+    pub fn is_taking_screenshot(&self) -> bool {
+        self.screenshot.is_some()
+    }
+
+    /// The screenshots taken since the last call.
+    pub fn take_screenshots(&mut self) -> Vec<Screenshot> {
+        std::mem::take(&mut self.screenshots)
     }
 
     /// Writes down the marks of the recordings saved since the last call.
@@ -655,6 +761,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
     pub fn step(&mut self, now: Duration, wall: SystemTime) -> Status {
         self.session.recorder_mut().tick(now);
+        self.follow_screenshot(now);
         self.take_up_folder();
         self.check_switch(now);
         if now >= self.next_process_poll {
@@ -2165,11 +2272,225 @@ mod tests {
         let mut f = Fixture::new(true);
         f.run(2);
 
-        for action in [Action::SaveClip, Action::Screenshot, Action::Mark] {
+        for action in [Action::SaveClip, Action::Mark] {
             f.engine.act(action, f.now, SystemTime::now());
         }
 
         assert_eq!(f.calls(), []);
         assert_eq!(f.run(1).phase, Phase::Idle);
+    }
+
+    // Screenshots (#83).
+
+    /// An engine whose recorder takes screenshots and whose clock shows
+    /// 14:03:22 on 10 December 2026.
+    fn with_screenshots() -> Fixture {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.screenshots = true;
+        f.engine.session_mut().clock = || platform::LocalTime {
+            year: 2026,
+            month: 12,
+            day: 10,
+            hour: 14,
+            minute: 3,
+            second: 22,
+        };
+        f
+    }
+
+    fn shoot(f: &mut Fixture) {
+        f.engine.act(Action::Screenshot, f.now, SystemTime::now());
+    }
+
+    fn names(f: &Fixture) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(&f.recordings)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_screenshot_is_a_png_in_the_recordings_folder_named_for_when_it_was_taken() {
+        let mut f = with_screenshots();
+        f.run(2);
+
+        shoot(&mut f);
+        f.run(1);
+
+        let file = f.recordings.join("Screenshot 2026-12-10 14.03.22.png");
+        assert_eq!(
+            f.engine.take_screenshots(),
+            [Screenshot {
+                file,
+                silent: false
+            }]
+        );
+        assert_eq!(names(&f), ["Screenshot 2026-12-10 14.03.22.png"]);
+        assert_eq!(f.engine.take_screenshots(), [], "handed over once");
+        // Nothing was recording, and nothing was started for it.
+        assert_eq!(f.calls(), []);
+        assert_eq!(f.run(1).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_screenshot_is_named_after_the_game_that_runs_as_a_recording_by_hand_is() {
+        let mut f = with_screenshots();
+        f.running.set(true);
+        f.run(4);
+
+        shoot(&mut f);
+        f.run(1);
+        // The same second again: the first one keeps its name.
+        shoot(&mut f);
+        f.run(1);
+
+        assert_eq!(
+            names(&f),
+            [
+                "Deadlock 2026-12-10 14.03.22 (2).png",
+                "Deadlock 2026-12-10 14.03.22.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_during_another_screenshot_is_ignored() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().answers_screenshots = false;
+        f.run(2);
+
+        shoot(&mut f);
+        assert!(f.engine.is_taking_screenshot());
+        shoot(&mut f);
+        f.now += Duration::from_millis(500);
+        f.engine.step(f.now, SystemTime::now());
+        shoot(&mut f);
+
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 1);
+
+        // Once it is there the next press takes another.
+        f.engine.recorder_mut().answer_screenshot();
+        f.run(1);
+        assert!(!f.engine.is_taking_screenshot());
+        shoot(&mut f);
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 2);
+    }
+
+    #[test]
+    fn a_screenshot_that_takes_over_two_seconds_is_given_up() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().answers_screenshots = false;
+        f.run(2);
+
+        shoot(&mut f);
+        f.run(1);
+        assert!(
+            f.engine.is_taking_screenshot(),
+            "one second is not too long"
+        );
+        f.run(1);
+        assert!(f.engine.is_taking_screenshot(), "nor are two");
+        f.now += Duration::from_millis(100);
+        f.engine.step(f.now, SystemTime::now());
+
+        assert!(!f.engine.is_taking_screenshot());
+        // Its answer, when it does come, is no screenshot taken: nothing
+        // plays a sound for it.
+        f.engine.recorder_mut().answer_screenshot();
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots(), []);
+        // And the key works again.
+        f.engine.recorder_mut().answers_screenshots = true;
+        shoot(&mut f);
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots().len(), 1);
+    }
+
+    #[test]
+    fn a_screenshot_that_fails_is_none_and_the_next_press_tries_again() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().screenshot_failure = Some("there is no picture".into());
+        f.run(2);
+
+        shoot(&mut f);
+        f.run(1);
+
+        assert_eq!(f.engine.take_screenshots(), []);
+        assert!(!f.engine.is_taking_screenshot());
+        assert_eq!(names(&f), [] as [&str; 0]);
+        f.engine.recorder_mut().screenshot_failure = None;
+        shoot(&mut f);
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots().len(), 1);
+    }
+
+    #[test]
+    fn a_screenshot_during_a_recording_leaves_it_running_and_says_when_to_stay_silent() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().silent_screenshots = true;
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        f.run(3);
+
+        shoot(&mut f);
+        let status = f.run(1);
+
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(f.calls(), [Call::Start]);
+        assert!(f.engine.take_screenshots()[0].silent);
+    }
+
+    #[test]
+    fn no_screenshot_is_asked_for_without_a_recordings_folder_or_a_recorder_that_takes_them() {
+        let mut f = with_screenshots();
+        f.change_settings(|s| s.recordings_folder = None);
+        f.run(2);
+        shoot(&mut f);
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 0);
+
+        let mut f = Fixture::new(true);
+        f.run(2);
+        shoot(&mut f);
+        assert!(!f.engine.is_taking_screenshot());
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 0);
+    }
+
+    #[test]
+    fn with_a_folder_for_each_game_a_screenshot_goes_beside_the_game_s_recordings() {
+        use crate::recording_name::testing::eighth_of_december;
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().capabilities.game_folders = true;
+        f.engine.session_mut().config.zone = jiff::tz::TimeZone::UTC;
+        f.running.set(true);
+        f.run(4);
+        let at = eighth_of_december();
+
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+        // The same second again: the first one keeps its name.
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+        // And one with no game running.
+        f.running.set(false);
+        f.run(10);
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+
+        let taken: Vec<_> = f
+            .engine
+            .take_screenshots()
+            .into_iter()
+            .map(|shot| shot.file.strip_prefix(&f.recordings).unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                Path::new("Deadlock").join("Deadlock 2026-12-08 19-03-00.png"),
+                Path::new("Deadlock").join("Deadlock 2026-12-08 19-03-00 (2).png"),
+                Path::new("Desktop").join("Desktop 2026-12-08 19-03-00.png"),
+            ]
+        );
+        assert!(f.recordings.join(&taken[2]).exists());
     }
 }

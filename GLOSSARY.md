@@ -148,6 +148,10 @@ _Avoid_: Highlight, replay
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot
 
+**Shutter sound**:
+The short click the app plays when a screenshot was taken. It is never in a recording.
+_Avoid_: Camera sound, beep
+
 **Look-back**:
 Watching the recording in progress in a small window over the game, without stopping the recording.
 _Avoid_: Rewind, review

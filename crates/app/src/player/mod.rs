@@ -58,6 +58,8 @@ pub const BACK: &str = "player-back";
 pub const TITLE: &str = "player-title";
 /// When the video was made, its size, and its picture height and rate.
 pub const DETAILS: &str = "player-details";
+/// The match a match recording is of (#44), in the top bar.
+pub const MATCH: &str = "player-match";
 pub const SHARE: &str = "player-share";
 pub const EDIT: &str = "player-edit";
 pub const SHOW_IN_FOLDER: &str = "player-show-in-folder";
@@ -97,6 +99,8 @@ pub struct Video {
     pub made: SystemTime,
     /// The file's size in bytes.
     pub size: u64,
+    /// The match a match recording is of (#44).
+    pub match_id: Option<String>,
 }
 
 impl Video {
@@ -115,6 +119,7 @@ impl Video {
                 .and_then(|file| file.modified().ok())
                 .unwrap_or(SystemTime::UNIX_EPOCH),
             size: file.map_or(0, |file| file.len()),
+            match_id: recorder_core::library::match_id_in_name(&path),
             path,
         }
     }
@@ -621,6 +626,13 @@ impl Render for PlayerView {
                             .text_color(muted),
                     ),
             )
+            // #44: which match this is a recording of.
+            .children(open.video.match_id.as_deref().map(|id| {
+                Label::new(recorder_core::library::match_text(id))
+                    .id(MATCH)
+                    .text_sm()
+                    .text_color(muted)
+            }))
             // Sharing and editing do not exist yet.
             .child(
                 Button::new(SHARE)

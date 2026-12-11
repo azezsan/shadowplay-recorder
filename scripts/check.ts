@@ -15,7 +15,7 @@ const steps: [name: string, command: string][] = [
   ["build the UI", "pnpm ui:build"],
   ["generate the bindings", "cargo run -p shadowplay-recorder -- --export-bindings"],
   ["bindings are up to date", "git diff --exit-code -- src/lib/bindings.ts"],
-  ["Rust tests", "cargo test --workspace"],
+  ["Rust tests", "cargo test --workspace --no-fail-fast"],
   ["script tests", 'node --test "scripts/*.test.ts"'],
   ["Prettier", "pnpm exec prettier --check ."],
   ["ESLint", "pnpm exec eslint ."],
