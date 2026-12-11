@@ -391,6 +391,10 @@ pub fn serve<E: Engine>(
                     say(Event::ReplaySaveFailed { reason });
                 }
             }
+            // Look back (#89).
+            Command::AppSound => say(Event::AppSound {
+                recorded: engine.hears_the_app(),
+            }),
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -1694,5 +1698,21 @@ mod tests {
                 save_failed("instant replay is not running"),
             ]
         );
+    }
+
+    // Look back (#89).
+    #[test]
+    fn whether_the_app_s_own_sounds_are_recorded_is_answered_when_asked() {
+        let quiet = served(FakeEngine::default(), &[Command::AppSound]);
+        let heard = served(
+            FakeEngine {
+                hears_the_app: true,
+                ..FakeEngine::default()
+            },
+            &[start("a.mp4"), Command::AppSound],
+        );
+
+        assert_eq!(quiet[1..], [Event::AppSound { recorded: false }]);
+        assert_eq!(heard.last(), Some(&Event::AppSound { recorded: true }));
     }
 }

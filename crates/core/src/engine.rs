@@ -23,6 +23,8 @@
 //! whether a game is in front), and a save asked for through `Engine::act`
 //! is judged, named and confirmed here by the rules of `instant_replay`.
 //! What came of each save is handed over with `Engine::take_clip_news`.
+//! The look-back window is the engine's to open and close, and to say
+//! what it shows (`engine/look_back.rs`).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -43,6 +45,9 @@ use crate::session::{GameWindow, NO_GAME, Phase, Saved, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
 use crate::{marks, platform, recording_name, retention, setup};
+
+// Look back (#89).
+mod look_back;
 
 /// How often `step` should be called.
 pub const STEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -361,6 +366,9 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     replay_starts_afresh: bool,
     clip: Option<ClipInFlight>,
     clip_news: Vec<ClipNews>,
+
+    // Look back (#89).
+    look_back: look_back::LookBack,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -410,6 +418,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             replay_starts_afresh: false,
             clip: None,
             clip_news: Vec::new(),
+            look_back: look_back::LookBack::default(),
         };
         engine.apply_settings(Settings::default());
         engine
@@ -569,6 +578,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             Action::SaveClip => self.save_clip(false, now),
             Action::QuickClip => self.save_clip(true, now),
             Action::PauseInstantReplay => self.toggle_replay_pause(now),
+            // Look back (#89).
+            Action::LookBack => self.toggle_look_back(now),
         }
         self.keep_marks();
     }
@@ -700,8 +711,9 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         self.in_a_game = self.replay_gate.is_open(self.in_front, now) || !replay.only_in_a_game;
         self.finish_clip();
-        // A clip being written is not disturbed.
-        if self.clip.is_some() {
+        // A clip being written is not disturbed, and neither is what the
+        // look-back window waits for (#89).
+        if self.clip.is_some() || self.look_back.is_fetching() {
             return;
         }
         let afresh = std::mem::take(&mut self.replay_starts_afresh);
@@ -879,6 +891,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         self.session.end_now();
         self.keep_marks();
+        // Look back (#89).
+        self.end_look_back();
         // A clip being written is waited for, then instant replay ends.
         let waited = std::time::Instant::now();
         while self.clip.is_some() && waited.elapsed() < CLIP_WAIT_ON_QUIT {
@@ -1093,6 +1107,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.watch_disk(now);
         self.session.tick(now);
         self.keep_marks();
+        // Look back (#89): before instant replay is told anything.
+        self.follow_look_back();
         self.keep_replay(now);
         // A match may have just ended.
         self.take_up_folder();
@@ -3557,5 +3573,278 @@ mod tests {
 
         assert_eq!(f.calls(), []);
         assert_eq!(not_saved(&mut f), "Instant replay is off.");
+    }
+
+    // Look back (#89).
+
+    use crate::look_back::{self as rules, News, Shown};
+
+    /// A fixture whose recorder writes a file that can be read as it
+    /// grows, recording a game by hand since four seconds.
+    fn recording_by_hand() -> Fixture {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.change_settings(|s| s.instant_replay.on = false);
+        f.run(1);
+        act(&mut f, Action::Record);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+        f
+    }
+
+    /// What the window was last told to show.
+    fn shown(f: &mut Fixture) -> Shown {
+        match f.engine.take_look_back_news().pop() {
+            Some(News::Show(shown)) => shown,
+            other => panic!("expected something to show, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_look_back_key_shows_the_recording_in_progress() {
+        let mut f = recording_by_hand();
+
+        act(&mut f, Action::LookBack);
+
+        let file = f.recordings.join(FakeRecorder::IN_PROGRESS);
+        assert_eq!(
+            f.engine.take_look_back_news(),
+            [News::Show(Shown::Recording { file, heard: true })]
+        );
+        assert!(f.engine.is_looking_back());
+    }
+
+    #[test]
+    fn the_recording_goes_on_untouched_while_it_is_looked_at() {
+        let mut f = recording_by_hand();
+        let before = f.calls();
+
+        act(&mut f, Action::LookBack);
+        let status = f.run(30);
+        act(&mut f, Action::LookBack);
+        let after = f.run(5);
+
+        // Nothing was asked of the recorder: no stop, no pause, no save.
+        assert_eq!(f.calls(), before);
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(after.phase, Phase::Recording);
+        assert!(!f.engine.recorder().paused);
+    }
+
+    #[test]
+    fn a_second_press_closes_the_window() {
+        let mut f = recording_by_hand();
+        act(&mut f, Action::LookBack);
+        f.engine.take_look_back_news();
+
+        act(&mut f, Action::LookBack);
+
+        assert_eq!(f.engine.take_look_back_news(), [News::Close]);
+        assert!(!f.engine.is_looking_back());
+    }
+
+    #[test]
+    fn a_window_the_player_closed_is_opened_again_by_the_next_press() {
+        let mut f = recording_by_hand();
+        act(&mut f, Action::LookBack);
+        f.engine.take_look_back_news();
+
+        f.engine.look_back_closed();
+        assert_eq!(f.engine.take_look_back_news(), []);
+        act(&mut f, Action::LookBack);
+
+        assert!(matches!(shown(&mut f), Shown::Recording { .. }));
+    }
+
+    #[test]
+    fn look_back_is_silent_while_the_app_s_own_sounds_are_recorded() {
+        let mut f = recording_by_hand();
+        f.engine.recorder_mut().hears_the_app = true;
+
+        act(&mut f, Action::LookBack);
+
+        assert!(matches!(shown(&mut f), Shown::Recording { heard: false, .. }));
+    }
+
+    #[test]
+    fn with_no_recording_the_window_shows_what_instant_replay_holds() {
+        let mut f = replaying();
+        let fetched = f.recordings.parent().unwrap().join("look-back");
+        f.engine.look_back_in(fetched.clone());
+        f.engine.recorder_mut().slow_save = true;
+
+        act(&mut f, Action::LookBack);
+        assert_eq!(shown(&mut f), Shown::Fetching);
+        assert!(f.engine.is_fetching_look_back());
+        f.run(1);
+        assert_eq!(f.engine.take_look_back_news(), [], "still being written");
+
+        f.engine.recorder_mut().finish_save();
+        f.run(1);
+
+        let Shown::InstantReplay { file, heard } = shown(&mut f) else {
+            panic!("expected what instant replay holds");
+        };
+        assert!(heard);
+        assert_eq!(file.parent(), Some(fetched.as_path()));
+        assert_eq!(fs::read(&file).unwrap(), f.engine.recorder().clip);
+        // All of it, not the quick clip, and no clip was made of it.
+        assert!(f.calls().contains(&Call::Save(false)));
+        assert_eq!(f.engine.take_clip_news(), []);
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [String; 0]);
+        // Instant replay goes on.
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+    }
+
+    #[test]
+    fn what_was_fetched_from_instant_replay_is_deleted_after_the_window_closes() {
+        let mut f = replaying();
+        let fetched = f.recordings.parent().unwrap().join("look-back");
+        f.engine.look_back_in(fetched.clone());
+        act(&mut f, Action::LookBack);
+        f.run(1);
+        assert_eq!(fs::read_dir(&fetched).unwrap().count(), 1);
+
+        act(&mut f, Action::LookBack);
+        f.run(1);
+
+        assert_eq!(fs::read_dir(&fetched).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_window_closed_before_instant_replay_was_fetched_leaves_no_file() {
+        let mut f = replaying();
+        let fetched = f.recordings.parent().unwrap().join("look-back");
+        f.engine.look_back_in(fetched.clone());
+        f.engine.recorder_mut().slow_save = true;
+        act(&mut f, Action::LookBack);
+
+        f.engine.look_back_closed();
+        f.engine.recorder_mut().finish_save();
+        f.run(2);
+
+        assert_eq!(f.engine.take_look_back_news(), [News::Show(Shown::Fetching)]);
+        assert_eq!(fs::read_dir(&fetched).unwrap().count(), 0);
+        // The save key works again.
+        f.engine.recorder_mut().slow_save = false;
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+        assert!(matches!(
+            f.engine.take_clip_news()[..],
+            [ClipNews::Saved { .. }]
+        ));
+    }
+
+    #[test]
+    fn with_neither_a_recording_nor_instant_replay_the_window_says_nothing_is_kept() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.change_settings(|s| s.instant_replay.on = false);
+        f.run(2);
+
+        act(&mut f, Action::LookBack);
+
+        assert_eq!(
+            shown(&mut f),
+            Shown::Nothing {
+                why: rules::NOTHING_KEPT.into()
+            }
+        );
+        assert_eq!(f.calls(), [], "the recorder was asked nothing");
+    }
+
+    #[test]
+    fn instant_replay_that_cannot_be_fetched_says_why() {
+        let mut f = replaying();
+
+        f.engine.recorder_mut().replay = ReplayState::Starting;
+        act(&mut f, Action::LookBack);
+        let starting = shown(&mut f);
+        act(&mut f, Action::LookBack);
+        f.engine.take_look_back_news();
+
+        f.engine.recorder_mut().replay = ReplayState::Keeping {
+            since: Duration::ZERO,
+            kbps: 16_000,
+        };
+        act(&mut f, Action::PauseInstantReplay);
+        act(&mut f, Action::LookBack);
+        let paused = shown(&mut f);
+
+        let why = |why: &str| Shown::Nothing { why: why.into() };
+        assert_eq!(starting, why("Instant replay is still starting."));
+        assert_eq!(paused, why("Instant replay is paused."));
+        assert!(!f.calls().contains(&Call::Save(false)));
+    }
+
+    #[test]
+    fn a_recording_that_cannot_be_read_while_it_is_written_is_not_shown() {
+        // ShadowPlay's file cannot be read while it is written, and it
+        // keeps no instant replay for the app.
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().readable_while_recording = false;
+        f.run(1);
+        act(&mut f, Action::Record);
+        assert_eq!(f.run(3).phase, Phase::Recording);
+
+        act(&mut f, Action::LookBack);
+
+        assert_eq!(
+            shown(&mut f),
+            Shown::Nothing {
+                why: rules::NOTHING_KEPT.into()
+            }
+        );
+    }
+
+    #[test]
+    fn over_a_game_in_exclusive_full_screen_the_player_is_told_to_use_borderless() {
+        let mut f = recording_by_hand();
+        let exclusive = Rc::new(Cell::new(true));
+        f.engine.look_back_over({
+            let exclusive = exclusive.clone();
+            move || exclusive.get()
+        });
+
+        act(&mut f, Action::LookBack);
+
+        let [News::CannotShow { why }] = &f.engine.take_look_back_news()[..] else {
+            panic!("expected to be told why");
+        };
+        assert!(why.contains("borderless"), "{why}");
+        assert!(!f.engine.is_looking_back());
+
+        // Borderless now: the same key opens the window.
+        exclusive.set(false);
+        act(&mut f, Action::LookBack);
+        assert!(matches!(shown(&mut f), Shown::Recording { .. }));
+    }
+
+    #[test]
+    fn the_window_is_told_when_the_recording_it_shows_has_ended() {
+        let mut f = recording_by_hand();
+        act(&mut f, Action::LookBack);
+        f.engine.take_look_back_news();
+
+        act(&mut f, Action::Record);
+        f.run(1);
+
+        assert_eq!(
+            shown(&mut f),
+            Shown::Nothing {
+                why: rules::RECORDING_ENDED.into()
+            }
+        );
+        assert!(f.engine.is_looking_back(), "the window stays until closed");
+    }
+
+    #[test]
+    fn quitting_closes_the_look_back_window() {
+        let mut f = recording_by_hand();
+        act(&mut f, Action::LookBack);
+        f.engine.take_look_back_news();
+
+        f.engine.quit();
+
+        assert_eq!(f.engine.take_look_back_news(), [News::Close]);
     }
 }
