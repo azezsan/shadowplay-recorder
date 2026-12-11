@@ -171,11 +171,22 @@ impl Open {
         self.texting.gesture = None;
     }
 
+    /// No text is chosen any more: a blur's chip was (#69).
+    pub(super) fn text_let_go(&mut self) {
+        self.texting.chosen = None;
+        self.texting.gesture = None;
+        self.texting.drag = None;
+    }
+
     /// Chooses the text at `place`. One sheet is open beside the picture
     /// at a time, so the zoom sheet closes.
     fn choose_text(&mut self, place: Option<usize>) {
         self.texting.chosen = place;
         self.texting.gesture = None;
+        if place.is_some() {
+            // One chip is chosen at a time: a blur's (#69) is let go.
+            self.blur.chosen = None;
+        }
         if place.is_some() && self.zoom.take().is_some() {
             self.show();
         }
@@ -390,6 +401,10 @@ impl EditorView {
         let Some((words, _)) = &self.texts.words else {
             return false;
         };
+        // The words of a text that was let go are nobody's to type in.
+        if !self.open.as_ref().is_some_and(Open::text_is_chosen) {
+            return false;
+        }
         words.read(cx).focus_handle(cx).is_focused(window)
     }
 

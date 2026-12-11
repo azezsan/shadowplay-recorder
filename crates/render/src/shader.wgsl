@@ -14,6 +14,13 @@
 // top, width and height in shares of the picture.
 struct Shown {
     area: vec4<f32>,
+    // Blur (#69): how many boxes are blurred, and the side of the squares
+    // a box is averaged over as a share of the box's shorter side. The
+    // last two are not used.
+    blur: vec4<f32>,
+    // The boxes, each as left, top, width and height in shares of the
+    // picture.
+    blurs: array<vec4<f32>, 16>,
 }
 @group(0) @binding(2) var<uniform> shown: Shown;
 
@@ -32,10 +39,73 @@ fn corner(@builtin(vertex_index) index: u32) -> Corner {
     return out;
 }
 
+// ---- Blur (#69) ----
+//
+// The picture's texture has smaller copies of the picture as its further
+// levels: in each, a pixel is the average of a square of four of the
+// level before. What is under a box is read from the copy whose pixels
+// are squares of the size the box asks for, as a blend of the nine
+// around the place, so that no square shows as one. A box is a place in
+// the picture, so a zoom carries it along with what it hides.
+
+const MOST_BLURS: u32 = 16u;
+
+// The level a place in the picture is read from: 0, the picture itself,
+// outside every box.
+fn blur_level(at: vec2<f32>) -> f32 {
+    let size = vec2<f32>(textureDimensions(picture, 0));
+    var level = 0.0;
+    for (var i = 0u; i < MOST_BLURS; i++) {
+        if f32(i) >= shown.blur.x {
+            break;
+        }
+        let box = shown.blurs[i];
+        if all(at >= box.xy) && all(at <= box.xy + box.zw) {
+            let side = min(box.z * size.x, box.w * size.y);
+            level = max(level, log2(max(side * shown.blur.y, 1.0)));
+        }
+    }
+    return level;
+}
+
+// The picture at a place, blurred where a box hides it.
+fn read(at: vec2<f32>) -> vec4<f32> {
+    let level = blur_level(at);
+    if level <= 0.0 {
+        return textureSampleLevel(picture, smooth_sampler, at, 0.0);
+    }
+    let apart = exp2(level) / vec2<f32>(textureDimensions(picture, 0));
+    var sum = vec4<f32>(0.0);
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let weight = f32((2 - abs(x)) * (2 - abs(y)));
+            let place = at + vec2<f32>(f32(x), f32(y)) * apart;
+            sum += weight * textureSampleLevel(picture, smooth_sampler, place, level);
+        }
+    }
+    return sum / 16.0;
+}
+
+// The whole picture over the whole viewport, and the picture as it is:
+// how a smaller copy is drawn from the copy before it.
+@vertex
+fn whole(@builtin(vertex_index) index: u32) -> Corner {
+    let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    var out: Corner;
+    out.position = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+    out.at = at;
+    return out;
+}
+
+@fragment
+fn shrink(in: Corner) -> @location(0) vec4<f32> {
+    return textureSampleLevel(picture, smooth_sampler, in.at, 0.0);
+}
+
 // A picture already at normal brightness goes through as it is.
 @fragment
 fn normal(in: Corner) -> @location(0) vec4<f32> {
-    let colour = textureSampleLevel(picture, smooth_sampler, in.at, 0.0);
+    let colour = read(in.at);
     return vec4<f32>(colour.rgb, 1.0);
 }
 
@@ -118,13 +188,13 @@ fn nits_to_screen(nits: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn pq(in: Corner) -> @location(0) vec4<f32> {
-    let signal = textureSampleLevel(picture, smooth_sampler, in.at, 0.0).rgb;
+    let signal = read(in.at).rgb;
     return nits_to_screen(pq_to_nits(signal));
 }
 
 @fragment
 fn hlg(in: Corner) -> @location(0) vec4<f32> {
-    let signal = textureSampleLevel(picture, smooth_sampler, in.at, 0.0).rgb;
+    let signal = read(in.at).rgb;
     return nits_to_screen(hlg_to_nits(signal));
 }
 
@@ -147,15 +217,6 @@ struct Laid {
 
 // A text covers the viewport whatever area of the picture is shown under
 // it: it is not zoomed with the picture.
-@vertex
-fn whole(@builtin(vertex_index) index: u32) -> Corner {
-    let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    var out: Corner;
-    out.position = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
-    out.at = at;
-    return out;
-}
-
 @fragment
 fn text(in: Corner) -> @location(0) vec4<f32> {
     let middle = laid.place.xy + laid.place.zw / 2.0;

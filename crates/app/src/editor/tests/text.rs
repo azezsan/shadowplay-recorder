@@ -288,3 +288,45 @@ fn the_text_panel_and_the_zoom_sheet_take_each_other_s_place(cx: &mut TestAppCon
     assert!(is_shown(PANEL, cx));
     assert!(!is_shown(zoom::SHEET, cx));
 }
+
+#[gpui_kit::test]
+fn one_chip_is_chosen_at_a_time_a_text_s_or_a_blur_s(cx: &mut TestAppContext) {
+    use crate::editor::blur;
+
+    let mut f = Fixture::new();
+    with_a_text(&mut f, cx);
+    type_words("GG", cx);
+    assert!(is_picked(chip_id(0), cx));
+
+    // A box dragged over the middle of the preview makes a blur, whose
+    // chip is the chosen one.
+    click(blur::TILE, cx);
+    let area = in_window(cx, |window, _| window.find(PREVIEW).bounds());
+    let middle = area.center();
+    let to = point(
+        middle.x + area.size.width / 8.,
+        middle.y + area.size.height / 8.,
+    );
+    in_window(cx, |window, cx| window.drag(middle, to, cx));
+
+    let blur_is_picked = |cx: &mut TestAppContext| {
+        in_window(cx, |window, _| {
+            window.find(blur::chip_id(0)).selected() == Some(true)
+        })
+    };
+    assert!(blur_is_picked(cx));
+    assert!(!is_picked(chip_id(0), cx));
+    assert!(!is_shown(PANEL, cx));
+
+    // Delete takes the blur, not the text and not a letter of it.
+    press("delete", cx);
+    assert!(!is_shown(blur::chip_id(0), cx));
+    assert_eq!(label(chip_id(0), cx), "Text GG, 0:02.0 to 0:07.0");
+
+    click(blur::TILE, cx);
+    in_window(cx, |window, cx| window.drag(middle, to, cx));
+    assert!(blur_is_picked(cx));
+    click(chip_id(0), cx);
+    assert!(is_picked(chip_id(0), cx));
+    assert!(!blur_is_picked(cx));
+}

@@ -24,14 +24,23 @@ pub(crate) struct Card {
     pub normal: wgpu::RenderPipeline,
     pub pq: wgpu::RenderPipeline,
     pub hlg: wgpu::RenderPipeline,
-    /// A text laid over the frame (#65): its own picture, and where and
-    /// how it is laid.
-    pub text_layout: wgpu::BindGroupLayout,
-    pub text: wgpu::RenderPipeline,
     pub name: String,
     pub software: bool,
     /// The longest side a picture or a frame may have.
     pub longest_side: u32,
+
+    // ---- Blur (#69) ----
+    /// A picture drawn into its own next smaller copy: the picture's two
+    /// bindings, and one way of drawing for each kind of picture.
+    pub shrink_layout: wgpu::BindGroupLayout,
+    pub shrink_normal: wgpu::RenderPipeline,
+    pub shrink_hdr: wgpu::RenderPipeline,
+
+    // ---- Text (#65) ----
+    /// A text laid over the frame: its own picture, and where and how it
+    /// is laid.
+    pub text_layout: wgpu::BindGroupLayout,
+    pub text: wgpu::RenderPipeline,
 }
 
 impl Renderer {
@@ -103,7 +112,8 @@ impl Renderer {
                 // Zoom (#66): the area of the picture that is shown.
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX,
+                    // Blur (#69): the fragment stage reads the boxes.
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -147,8 +157,63 @@ impl Renderer {
             label: Some("picture"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Blur (#69): and between a picture's smaller copies as a
+            // blend of the two nearest.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        // Blur (#69): a picture drawn into its next smaller copy, as it
+        // is, in the picture's own format.
+        let shrink_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shrink"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let shrink_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("shrink"),
+                bind_group_layouts: &[Some(&shrink_layout)],
+                immediate_size: 0,
+            });
+        let shrink = |format: wgpu::TextureFormat| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shrink"),
+                layout: Some(&shrink_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("whole"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("shrink"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(format.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         // A text over the frame (#65): the picture's two bindings and a
         // third that says where it goes, blended over what is there.
         let text_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -218,6 +283,9 @@ impl Renderer {
         Ok(Self(Arc::new(Card {
             text_layout,
             text,
+            shrink_normal: shrink(wgpu::TextureFormat::Bgra8Unorm),
+            shrink_hdr: shrink(wgpu::TextureFormat::Rgb10a2Unorm),
+            shrink_layout,
             normal: pipeline("normal"),
             pq: pipeline("pq"),
             hlg: pipeline("hlg"),
