@@ -422,8 +422,16 @@ The text a post goes out with. Its box starts with a hashtag made from the game'
 _Avoid_: Description, message
 
 **Status line**:
-The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line.
+The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line. A post everywhere has a row for each site under it.
 _Avoid_: Progress bar, toast, banner
+
+**Everywhere**:
+One post of a video to X, TikTok and Instagram together, with one caption and one cut that the strictest of them takes. YouTube is not part of it.
+_Avoid_: Cross-post, multi-post, all sites
+
+**Row**:
+One site's line of a post everywhere: how far the site is, and the one action that fits: Open, Show, Finish or Try again.
+_Avoid_: Entry, item
 
 ### Editing
 

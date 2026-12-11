@@ -22,6 +22,13 @@
 //! listed in `recorder_core::site_browser::sites`, and the page comes
 //! from `browser`, which is the seam a test replaces.
 //!
+//! A post everywhere (#57) is one post for each of its sites, side by
+//! side: they share the caption, the cut and the files, and each has its
+//! own window, its own driver and its own row on the status line. The
+//! files are made in turn, one for each picture size, and a site starts
+//! as soon as its file is there. One site ending, however it ends, leaves
+//! the others alone; Cancel stops them all.
+//!
 //! Nothing here holds a password or a session. A sign-in lives in the
 //! site's profile folder; what is remembered beside it is one word per
 //! site and the user's hashtags (`recorder_core::posting::Remembered`).
@@ -41,8 +48,8 @@ use std::time::{Duration, Instant, SystemTime};
 use gpui_kit::{App, AppContext, ClipboardItem, Context, Entity, Global};
 use recorder_core::posting::accounts::{self, Account, Kept};
 use recorder_core::posting::stage::{NotPosted, Stage};
-use recorder_core::posting::{Remembered, caption, copy};
-use recorder_core::share::{Plan, Source};
+use recorder_core::posting::{Remembered, caption, copy, everywhere};
+use recorder_core::share::{Cut, Plan, Source};
 use recorder_core::site_browser::driver::{Host, Shown, run};
 use recorder_core::site_browser::signs;
 use recorder_core::site_browser::sites::{self, Limits, Listed};
@@ -128,14 +135,44 @@ pub struct Order {
     pub game: Option<String>,
 }
 
+/// #57: what the share panel asks for with Everywhere chosen: one video,
+/// one cut and one caption to every site of
+/// `recorder_core::posting::everywhere`.
+pub struct ToEverywhere {
+    pub video: PathBuf,
+    pub source: Source,
+    /// As `recorder_core::posting::copy::plan` takes it.
+    pub plays_everywhere: bool,
+    pub cut: Cut,
+    pub caption: String,
+    pub game: Option<String>,
+}
+
+/// #57: the longest part a post everywhere takes: what the strictest of
+/// its sites does.
+pub fn everywhere_longest(cx: &mut App) -> Duration {
+    let limits: Vec<Limits> = everywhere::sites()
+        .into_iter()
+        .map(|listed| limits(listed, cx))
+        .collect();
+    everywhere::longest(&limits)
+}
+
 pub struct Posting {
     /// `None` remembers for this run only.
     file: Option<PathBuf>,
     /// The folder the copies for sites are kept in.
     copies: PathBuf,
     remembered: Remembered,
-    /// The one post there is: running, or over and not yet dismissed.
-    post: Option<Post>,
+    /// The posts of the one share there is, running or over and not yet
+    /// dismissed: one for a site's own tile, one for each site of a post
+    /// everywhere (#57).
+    posts: Vec<Post>,
+    /// The files the posts wait for, made in turn.
+    files: Vec<Making>,
+    /// The posts are one post everywhere: the status line has a row for
+    /// each.
+    everywhere: bool,
     signing_in: Vec<SignIn>,
     signing_out: Vec<SignOut>,
     /// Why the last sign-out or sign-in did not work.
@@ -150,8 +187,11 @@ struct Post {
     game: Option<String>,
     /// The file that is posted: the copy, or the video itself.
     file: PathBuf,
-    /// The copy while it is being made.
-    copy: Option<Job>,
+    /// The one of `Posting::files` that is posted, when it is not the
+    /// video itself.
+    making: Option<usize>,
+    /// That file is still waited for.
+    waiting: bool,
     drive: Option<Drive>,
     /// Where the site's window was last put.
     on_screen: bool,
@@ -160,6 +200,23 @@ struct Post {
     asked_to_sign_in: bool,
     /// The last line logged, so that a stage is logged once.
     logged: Option<String>,
+}
+
+/// A file for one or more posts: its copy, to make, being made or made.
+struct Making {
+    order: CopyOrder,
+    /// Not started yet: another file is first.
+    queued: bool,
+    job: Option<Job>,
+    made: Option<Result<PathBuf, NotMade>>,
+}
+
+/// Why a file was not made.
+#[derive(Clone)]
+enum NotMade {
+    TooLong,
+    Cancelled,
+    Failed(String),
 }
 
 /// The driver's thread, as the main thread holds it.
@@ -229,13 +286,37 @@ pub struct Line {
     pub held_back: bool,
 }
 
+/// #57: a post everywhere as the status line shows it: one line over a
+/// row for each site.
+pub struct Rows {
+    pub text: String,
+    /// Every site's post has ended.
+    pub over: bool,
+    pub rows: Vec<Row>,
+}
+
+/// One site's row.
+pub struct Row {
+    /// The site's short name.
+    pub name: &'static str,
+    pub label: &'static str,
+    pub stage: Stage,
+    /// How far the site is, in a word or two.
+    pub state: String,
+    /// What the user is needed for, or why the video was not posted.
+    pub detail: Option<String>,
+    pub action: Option<everywhere::Action>,
+}
+
 impl Posting {
     fn new(file: Option<PathBuf>, copies: PathBuf) -> Self {
         Self {
             remembered: file.as_deref().map(Remembered::load).unwrap_or_default(),
             file,
             copies,
-            post: None,
+            posts: Vec::new(),
+            files: Vec::new(),
+            everywhere: false,
             signing_in: Vec::new(),
             signing_out: Vec::new(),
             error: None,
@@ -248,30 +329,64 @@ impl Posting {
         &self.remembered.hashtags
     }
 
-    /// The post there is, in the status line's words.
+    /// The post to one site there is, in the status line's words. A post
+    /// everywhere has [`rows`](Self::rows) instead.
     pub fn line(&self, cx: &App) -> Option<Line> {
-        let post = self.post.as_ref()?;
-        let held_back = post.stage.needs_you() && !post.on_screen && crate::app::game_running(cx);
+        if self.everywhere {
+            return None;
+        }
+        let post = self.posts.first()?;
+        let held_back = post.held_back(cx);
         Some(Line {
-            text: post
-                .stage
-                .text_with(post.listed.label, sites::last_step(post.listed), held_back),
+            text: post.text(held_back),
             stage: post.stage.clone(),
             held_back,
         })
     }
 
-    /// Whether a post is running. One runs at a time.
+    /// #57: the post everywhere there is, a row for each site.
+    pub fn rows(&self, cx: &App) -> Option<Rows> {
+        if !self.everywhere || self.posts.is_empty() {
+            return None;
+        }
+        let stages: Vec<Stage> = self.posts.iter().map(|post| post.stage.clone()).collect();
+        let rows = self
+            .posts
+            .iter()
+            .map(|post| {
+                let stage = &post.stage;
+                let says_more = stage.needs_you() || matches!(stage, Stage::NotPosted(_));
+                Row {
+                    name: post.listed.name,
+                    label: post.listed.label,
+                    state: everywhere::state(stage),
+                    detail: says_more.then(|| post.text(post.held_back(cx))),
+                    action: everywhere::action(stage),
+                    stage: stage.clone(),
+                }
+            })
+            .collect();
+        Some(Rows {
+            text: everywhere::summary(&stages),
+            over: !self.busy(),
+            rows,
+        })
+    }
+
+    /// Whether there is anything for the status line to show.
+    pub fn has_line(&self) -> bool {
+        !self.posts.is_empty()
+    }
+
+    /// Whether a post is running. One share runs at a time.
     pub fn busy(&self) -> bool {
-        self.post.as_ref().is_some_and(|post| !post.stage.over())
+        self.posts.iter().any(|post| !post.stage.over())
     }
 
     fn posting_to(&self, listed: &Listed) -> bool {
-        self.busy()
-            && self
-                .post
-                .as_ref()
-                .is_some_and(|post| post.listed.name == listed.name)
+        self.posts
+            .iter()
+            .any(|post| post.listed.name == listed.name && !post.stage.over())
     }
 
     /// Starts a post. Does nothing while another is running.
@@ -287,78 +402,262 @@ impl Posting {
             caption,
             game,
         } = order;
-        let to = copy::copy_file(&self.copies, &video, &plan, listed.name);
-        let mut post = Post {
-            listed,
-            stage: Stage::Preparing { percent: 0 },
+        let file = everywhere::File {
+            plan,
+            largest: limits(listed, cx).largest,
+            sites: vec![0],
+        };
+        let files = vec![(file, listed.name.to_string())];
+        self.everywhere = false;
+        self.begin(&[listed], files, &video, source, &caption, game.as_deref(), cx);
+    }
+
+    /// #57: starts a post to every site of "everywhere". Does nothing
+    /// while another post is running.
+    pub fn start_everywhere(&mut self, order: ToEverywhere, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let ToEverywhere {
+            video,
+            source,
+            plays_everywhere,
+            cut,
             caption,
             game,
-            file: to.clone().unwrap_or_else(|| video.clone()),
-            copy: None,
-            drive: None,
-            on_screen: false,
-            shown_by_hand: false,
-            asked_to_sign_in: false,
-            logged: None,
-        };
-        match to {
-            Some(to) => {
-                let limit = Some(limits(listed, cx).largest);
-                post.copy = Some(Job::start(CopyOrder {
-                    video,
-                    source,
-                    plan,
-                    limit,
-                    to,
-                }));
+        } = order;
+        let sites = everywhere::sites();
+        let limits: Vec<Limits> = sites.iter().map(|listed| limits(listed, cx)).collect();
+        let files = everywhere::files(&source, plays_everywhere, cut, &limits)
+            .into_iter()
+            .map(|file| {
+                let name = file.name(&source);
+                (file, name)
+            })
+            .collect();
+        self.everywhere = true;
+        self.begin(&sites, files, &video, source, &caption, game.as_deref(), cx);
+    }
+
+    /// Starts a post to each of `sites`. `files` are the files to post,
+    /// each with the sites it goes to and what its copy is named after.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        &mut self,
+        sites: &[&'static Listed],
+        files: Vec<(everywhere::File, String)>,
+        video: &Path,
+        source: Source,
+        caption: &str,
+        game: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        self.posts.clear();
+        self.files.clear();
+        // By site: the file it waits for, if that is not the video.
+        let mut making = vec![None; sites.len()];
+        for (file, name) in files {
+            let Some(to) = copy::copy_file(&self.copies, video, &file.plan, &name) else {
+                continue;
+            };
+            for site in &file.sites {
+                making[*site] = Some(self.files.len());
             }
-            // The video's own file is what is posted.
-            None => drive(&mut post, cx),
+            self.files.push(Making {
+                order: CopyOrder {
+                    video: video.to_path_buf(),
+                    source,
+                    plan: file.plan,
+                    limit: Some(file.largest),
+                    to,
+                },
+                queued: true,
+                job: None,
+                made: None,
+            });
         }
-        log::info!("{}: a post was started", listed.name);
-        self.post = Some(post);
+        for (listed, making) in sites.iter().copied().zip(making) {
+            let mut post = Post {
+                listed,
+                stage: Stage::Preparing { percent: 0 },
+                caption: caption.to_string(),
+                game: game.map(str::to_string),
+                file: video.to_path_buf(),
+                making,
+                waiting: making.is_some(),
+                drive: None,
+                on_screen: false,
+                shown_by_hand: false,
+                asked_to_sign_in: false,
+                logged: None,
+            };
+            if making.is_some() {
+                post.stage = Stage::Waiting;
+            } else {
+                // The video's own file is what is posted.
+                drive(&mut post, cx);
+            }
+            log::info!("{}: a post was started", listed.name);
+            self.posts.push(post);
+        }
+        self.make_the_next_file();
         self.follow(cx);
         cx.notify();
     }
 
-    /// Cancel was pressed: stops the copy or the driver. The post ends
-    /// as cancelled when its thread has heard.
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        let Some(post) = self.post.as_ref().filter(|post| !post.stage.over()) else {
+    /// Starts on the next file to make, unless one is being made: the
+    /// files are made in turn.
+    fn make_the_next_file(&mut self) {
+        if self.files.iter().any(|file| file.job.is_some()) {
+            return;
+        }
+        let Some(next) = self.files.iter().position(|file| file.queued) else {
             return;
         };
-        if let Some(copy) = &post.copy {
-            copy.cancel();
+        let file = &mut self.files[next];
+        file.queued = false;
+        file.job = Some(Job::start(file.order.clone()));
+        for post in &mut self.posts {
+            if post.waiting && post.making == Some(next) {
+                post.stage = Stage::Preparing { percent: 0 };
+            }
         }
-        if let Some(drive) = &post.drive {
-            drive.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes in the files that were made since the last look.
+    fn look_at_the_files(&mut self) {
+        for file in &mut self.files {
+            let Some(made) = file.job.as_ref().and_then(Job::take_result) else {
+                continue;
+            };
+            file.job = None;
+            file.made = Some(match made {
+                Ok(Made::Copy(file)) => Ok(file),
+                Ok(Made::TooLong { .. }) => Err(NotMade::TooLong),
+                Ok(Made::Cancelled) => Err(NotMade::Cancelled),
+                Err(e) => Err(NotMade::Failed(e)),
+            });
+        }
+    }
+
+    /// Cancel was pressed: stops every copy and every driver. A post that
+    /// waits for its file ends at once, one in its site's window when its
+    /// thread has heard.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.busy() {
+            return;
+        }
+        for file in &mut self.files {
+            if let Some(job) = &file.job {
+                job.cancel();
+            }
+            if file.queued {
+                file.queued = false;
+                file.made = Some(Err(NotMade::Cancelled));
+            }
+        }
+        for post in &mut self.posts {
+            if let Some(drive) = &post.drive {
+                drive.cancel.store(true, Ordering::Relaxed);
+            }
+            // A post whose file is not there yet never starts, even if
+            // the file is finished before its job hears of the cancel.
+            if post.waiting {
+                post.waiting = false;
+                post.stage = Stage::Cancelled;
+                if let Some(line) = post.stage.log(post.listed.name) {
+                    log::info!("{line}");
+                }
+            }
         }
         cx.notify();
     }
 
     /// Show was pressed: the site's window comes up, game or no game.
     pub fn show(&mut self, cx: &mut Context<Self>) {
-        let Some(post) = self.post.as_mut().filter(|post| post.stage.needs_you()) else {
-            return;
-        };
-        post.shown_by_hand = true;
-        if let Some(drive) = &post.drive {
-            drive.hold.place(Placement::OnScreen);
-            post.on_screen = true;
-        }
-        cx.notify();
-    }
-
-    /// Takes a post that is over off the status line.
-    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
-        if self.post.as_ref().is_some_and(|post| post.stage.over()) {
-            self.post = None;
+        if let Some(post) = self.posts.iter_mut().find(|post| post.stage.needs_you()) {
+            post.show();
             cx.notify();
         }
     }
 
+    /// #57: the action of the row of the site called `name` was pressed.
+    pub fn act(&mut self, name: &str, cx: &mut Context<Self>) {
+        let Some(at) = self.posts.iter().position(|post| post.listed.name == name) else {
+            return;
+        };
+        let post = &mut self.posts[at];
+        match everywhere::action(&post.stage) {
+            Some(everywhere::Action::Open) => {
+                if let Stage::Posted { link: Some(link) } = &post.stage {
+                    cx.open_url(link);
+                }
+            }
+            Some(everywhere::Action::Show) => post.show(),
+            // The user finishes the post in the site's window, with the
+            // file at hand to drag in.
+            Some(everywhere::Action::Finish) => {
+                post.show();
+                show_in_folder(&post.file, cx);
+            }
+            Some(everywhere::Action::TryAgain) => self.try_again(at, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Posts once more to the site of the post at `at`, which was not
+    /// posted. The others stay as they are.
+    fn try_again(&mut self, at: usize, cx: &mut Context<Self>) {
+        let post = &mut self.posts[at];
+        post.drive = None;
+        post.logged = None;
+        post.asked_to_sign_in = false;
+        post.shown_by_hand = false;
+        log::info!("{}: a post was started again", post.listed.name);
+        let made = post
+            .making
+            .map(|making| matches!(self.files[making].made, Some(Ok(_))));
+        match made {
+            // The file is still to make, or was not made: it is made
+            // again. A copy made before is found by the job itself.
+            Some(false) => {
+                post.waiting = true;
+                post.stage = Stage::Waiting;
+                if let Some(file) = post.making.map(|making| &mut self.files[making])
+                    && file.job.is_none()
+                    && file.made.is_some()
+                {
+                    file.made = None;
+                    file.queued = true;
+                }
+                self.make_the_next_file();
+            }
+            // The file is there.
+            Some(true) | None => {
+                post.stage = Stage::Preparing { percent: 100 };
+                drive(post, cx);
+            }
+        }
+        self.follow(cx);
+    }
+
+    /// Takes a share that is over off the status line.
+    pub fn dismiss(&mut self, cx: &mut Context<Self>) {
+        if !self.posts.is_empty() && !self.busy() {
+            self.posts.clear();
+            self.files.clear();
+            cx.notify();
+        }
+    }
+
+    /// The post the one line is about.
+    fn post(&self) -> Option<&Post> {
+        self.posts.first()
+    }
+
     fn link(&self) -> Option<&str> {
-        match &self.post.as_ref()?.stage {
+        match &self.post()?.stage {
             Stage::Posted { link } => link.as_deref(),
             _ => None,
         }
@@ -380,7 +679,7 @@ impl Posting {
 
     /// Shows the file being posted in its folder, ready to drag in.
     pub fn show_file(&self, cx: &mut App) {
-        if let Some(post) = &self.post {
+        if let Some(post) = self.post() {
             show_in_folder(&post.file, cx);
         }
     }
@@ -388,7 +687,7 @@ impl Posting {
     /// Hands the file being posted to the system's drag, to drop on the
     /// site's window.
     pub fn drag_file(&self, cx: &mut App) {
-        if let Some(post) = &self.post {
+        if let Some(post) = self.post() {
             // Why it failed is in the log; the line keeps its other ways.
             crate::share::drag::hand_over(post.file.clone(), |_, _| {}, cx);
         }
@@ -397,7 +696,7 @@ impl Posting {
     /// Hands the post to the user's own browser: the file goes on the
     /// clipboard, and the site opens there.
     pub fn in_my_browser(&self, cx: &mut App) {
-        if let Some(post) = &self.post {
+        if let Some(post) = self.post() {
             in_my_browser(post, cx);
         }
     }
@@ -588,7 +887,7 @@ impl Posting {
 
     /// Takes in what the threads did. False once nothing is going on.
     fn look(&mut self, cx: &mut Context<Self>) -> bool {
-        self.look_at_the_post(cx);
+        self.look_at_the_posts(cx);
         self.look_at_sign_ins(cx);
         self.look_at_sign_outs(cx);
         let going = self.busy() || !self.signing_in.is_empty() || !self.signing_out.is_empty();
@@ -596,12 +895,21 @@ impl Posting {
         going
     }
 
-    fn look_at_the_post(&mut self, cx: &mut Context<Self>) {
-        let Some(mut post) = self.post.take() else {
-            return;
-        };
+    fn look_at_the_posts(&mut self, cx: &mut Context<Self>) {
+        self.look_at_the_files();
+        // A site is started on its file before the next file is: each
+        // post goes its own way from here, alongside the others.
+        let mut posts = std::mem::take(&mut self.posts);
+        for post in &mut posts {
+            self.look_at(post, cx);
+        }
+        self.posts = posts;
+        self.make_the_next_file();
+    }
+
+    fn look_at(&mut self, post: &mut Post, cx: &mut Context<Self>) {
         if !post.stage.over() {
-            let stage = post.next_stage(cx);
+            let stage = post.next_stage(&self.files, cx);
 
             // What the post tells of the account.
             match &stage {
@@ -645,15 +953,14 @@ impl Posting {
             }
             post.stage = stage;
             if post.stage.over() {
-                self.ended(&mut post, cx);
+                self.ended(post, cx);
             }
             cx.notify();
         }
-        self.post = Some(post);
     }
 
     fn ended(&mut self, post: &mut Post, cx: &mut Context<Self>) {
-        post.copy = None;
+        post.waiting = false;
         post.drive = None;
         match &post.stage {
             Stage::Posted { .. } => {
@@ -739,28 +1046,56 @@ impl Posting {
 }
 
 impl Post {
-    /// The stage the post is in now, starting the driver when the copy
+    /// Whether the site's window is wanted and kept away for a game.
+    fn held_back(&self, cx: &App) -> bool {
+        self.stage.needs_you() && !self.on_screen && crate::app::game_running(cx)
+    }
+
+    /// The post in the status line's words.
+    fn text(&self, held_back: bool) -> String {
+        self.stage
+            .text_with(self.listed.label, sites::last_step(self.listed), held_back)
+    }
+
+    /// Brings the site's window up, game or no game.
+    fn show(&mut self) {
+        if !self.stage.needs_you() {
+            return;
+        }
+        self.shown_by_hand = true;
+        if let Some(drive) = &self.drive {
+            drive.hold.place(Placement::OnScreen);
+            self.on_screen = true;
+        }
+    }
+
+    /// The stage the post is in now, starting the driver when its file
     /// is there.
-    fn next_stage(&mut self, cx: &mut App) -> Stage {
-        if let Some(copy) = &self.copy {
-            let Some(made) = copy.take_result() else {
-                return Stage::Preparing {
-                    percent: copy.progress(),
+    fn next_stage(&mut self, files: &[Making], cx: &mut App) -> Stage {
+        if self.waiting
+            && let Some(file) = self.making.and_then(|making| files.get(making))
+        {
+            let Some(made) = &file.made else {
+                return match &file.job {
+                    Some(job) => Stage::Preparing {
+                        percent: job.progress(),
+                    },
+                    None => Stage::Waiting,
                 };
             };
-            self.copy = None;
+            self.waiting = false;
             return match made {
-                Ok(Made::Copy(file)) => {
-                    self.file = file;
+                Ok(file) => {
+                    self.file.clone_from(file);
                     drive(self, cx);
                     Stage::Preparing { percent: 100 }
                 }
-                Ok(Made::TooLong { .. }) => Stage::NotPosted(NotPosted::NoCopy(format!(
+                Err(NotMade::TooLong) => Stage::NotPosted(NotPosted::NoCopy(format!(
                     "the part is too long for {}.",
                     self.listed.label
                 ))),
-                Ok(Made::Cancelled) => Stage::Cancelled,
-                Err(e) => Stage::NotPosted(NotPosted::NoCopy(format!(
+                Err(NotMade::Cancelled) => Stage::Cancelled,
+                Err(NotMade::Failed(e)) => Stage::NotPosted(NotPosted::NoCopy(format!(
                     "the copy could not be made. {e}"
                 ))),
             };
