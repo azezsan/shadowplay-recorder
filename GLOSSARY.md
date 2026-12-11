@@ -250,6 +250,10 @@ _Avoid_: Database, catalogue
 The small picture on an item's card, made by the app from the file and cached in the app's data folder.
 _Avoid_: Preview, poster
 
+**Hover preview**:
+The silent, looping video a card plays in place of its thumbnail while the pointer rests on it.
+_Avoid_: Preview (alone), live thumbnail
+
 **Card**:
 One item as the library page shows it: its thumbnail, title, when it was made and its size.
 _Avoid_: Tile, cell

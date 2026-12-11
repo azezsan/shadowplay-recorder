@@ -33,6 +33,11 @@
 //! A match recording's card says which match it is of, and its right-click
 //! menu copies that match id. The search box narrows the cards as the user
 //! types, by title, game and match id (`library::Filter::finds`).
+//!
+//! A video's card plays a hover preview, silent and looping, once the
+//! pointer has rested on it (`library::HoverPreview` is the rule, the
+//! player's `Playback` the video). It is decoded at the card's width, one
+//! at a time, and a scroll, a press or the pointer leaving stops it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
@@ -60,6 +65,8 @@ use gpui_kit::{
     KeyDownEvent, ObjectFit, Pixels, RenderImage, Size, Stateful, Subscription, Window, div, img,
     px, size,
 };
+// #43
+use gpui_kit::{MouseDownEvent, MouseMoveEvent, Point, Task};
 use jiff::tz::TimeZone;
 use recorder_core::library::{
     self, Heading, Item, Listing, Removed, RenameError, Row, Show, THUMBNAILS_HELD, Watcher,
@@ -68,6 +75,8 @@ use recorder_core::library::{
 
 use crate::library::{LibraryFiles, Made, thumbnail};
 use crate::player::{self, ItemRequest, PlayerEvent};
+// #43
+use crate::player::Playback;
 use crate::settings::SettingsStore;
 use crate::window::SIDEBAR_WIDTH;
 use recorder_core::cloud;
@@ -188,6 +197,11 @@ pub const MENU_COPY_MATCH_ID: &str = "Copy match id";
 pub fn match_id(place: usize) -> ElementId {
     ("library-match", place).into()
 }
+/// #43: the picture of the card's hover preview, there while it plays.
+pub fn hover_preview_id(place: usize) -> ElementId {
+    ("library-hover-preview", place).into()
+}
+
 /// The search box's width, in pixels.
 const SEARCH_WIDTH: f32 = 220.;
 
@@ -249,6 +263,22 @@ pub struct LibraryPage {
     search: Option<(Entity<InputState>, Subscription)>,
     /// The online-only video being downloaded to be played (#47).
     downloading: Option<PathBuf>,
+    /// #43: which card previews, and the video it plays.
+    hover_preview: library::HoverPreview,
+    preview: Option<Playback>,
+    /// Waits out the pointer's rest on a card.
+    resting: Option<Task<()>>,
+    /// Where the list was scrolled to at the last draw.
+    scrolled_to: Point<Pixels>,
+    _released: Subscription,
+}
+
+/// Whether an item's card may play a hover preview: a video on this PC
+/// that pictures can be read from. A screenshot has nothing to play, and
+/// playing an online-only file would make its provider download it.
+fn plays_a_hover_preview(item: &Item) -> bool {
+    let no_picture = item.facts.is_some_and(|facts| facts.picture.is_none());
+    item.kind.is_video() && !item.is_online_only() && !no_picture
 }
 
 /// An item whose title is being typed.
@@ -351,6 +381,16 @@ impl LibraryPage {
             _settings_changed,
             search: None,
             downloading: None,
+            hover_preview: library::HoverPreview::default(),
+            preview: None,
+            resting: None,
+            scrolled_to: Point::default(),
+            // A window closed while a card previews gives its picture back.
+            _released: cx.on_release(|page, cx| {
+                if let Some(preview) = page.preview.take() {
+                    preview.close(cx);
+                }
+            }),
         };
         page.follow_settings(cx);
         page
@@ -372,6 +412,7 @@ impl LibraryPage {
             return;
         }
         self.folder = folder;
+        self.stop_the_hover_preview(cx);
         self.listing = Listing::default();
         // #44: the search box keeps its text, so the new listing keeps
         // the search.
@@ -469,12 +510,14 @@ impl LibraryPage {
     }
 
     fn show(&mut self, show: Show, cx: &mut Context<Self>) {
+        self.stop_the_hover_preview(cx);
         self.listing.show(show);
         self.layout.current = false;
         cx.notify();
     }
 
     fn show_group(&mut self, group: Option<String>, cx: &mut Context<Self>) {
+        self.stop_the_hover_preview(cx);
         self.listing.show_group(group);
         self.layout.current = false;
         cx.notify();
@@ -490,6 +533,7 @@ impl LibraryPage {
         let typed = cx.subscribe(&search, |page, search, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let text = search.read(cx).value().to_string();
+                page.stop_the_hover_preview(cx);
                 page.listing.search(&text);
                 page.layout.current = false;
                 cx.notify();
@@ -578,6 +622,13 @@ impl LibraryPage {
         self.selected.retain(|file| listed.contains(file));
         if self.hovered.as_ref().is_some_and(|f| !listed.contains(f)) {
             self.hovered = None;
+        }
+        // #43
+        // #43: a file that is gone, or that its provider has since freed,
+        // stops previewing. The next draw closes its video.
+        let previewing = self.hover_preview.playing();
+        if previewing.is_some_and(|f| !self.item(f).is_some_and(plays_a_hover_preview)) {
+            self.hover_preview.stop();
         }
         if let Some(asking) = &mut self.asking {
             asking.files.retain(|file| listed.contains(file));
@@ -698,6 +749,8 @@ impl LibraryPage {
 
     /// Puts a field where `file`'s title is, with the title selected.
     fn start_renaming(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // #43: a file that plays cannot be renamed on Windows.
+        self.stop_the_hover_preview(cx);
         let Some(item) = self.item(&file) else {
             return;
         };
@@ -819,6 +872,8 @@ impl LibraryPage {
         how: impl FnOnce(&[PathBuf]) -> Removed + Send + 'static,
     ) {
         self.notice = None;
+        // #43: a file that plays is in use on Windows.
+        self.stop_the_hover_preview(cx);
         let removing = cx.background_spawn(async move { how(&files) });
         cx.spawn(async move |page, cx| {
             let removed = removing.await;
@@ -859,6 +914,66 @@ impl LibraryPage {
         }
         self.rescan(cx);
         cx.notify();
+    }
+
+    /// #43: the pointer moved on the card of `file`. Its hover preview
+    /// starts once the pointer has rested there.
+    fn pointer_on_card(&mut self, file: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let plays = self.item(file).is_some_and(plays_a_hover_preview);
+        let rest = self.hover_preview.pointer_on(file, plays);
+        self.follow_the_hover_preview(cx);
+        let Some(rest) = rest else {
+            return;
+        };
+        // The rest before this one is dropped with its task.
+        self.resting = Some(cx.spawn_in(window, async move |page, cx| {
+            cx.background_executor().timer(library::REST).await;
+            let _ = page.update_in(cx, |page, window, cx| page.rested(rest, window, cx));
+        }));
+    }
+
+    /// The pointer has rested on a card: its hover preview starts, unless
+    /// the pointer has moved since.
+    fn rested(&mut self, rest: library::Rest, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(file) = self.hover_preview.rested(rest).map(Path::to_path_buf) else {
+            return;
+        };
+        // As wide as the card is on this screen, so that a picture costs
+        // little to hand to the window.
+        let card = (self.layout.card_width * window.scale_factor()).ceil() as u32;
+        let widest = card.clamp(1, library::HOVER_PREVIEW_WIDTH);
+        #[cfg(test)]
+        cx.set_global(tests::Previewed {
+            file: file.clone(),
+            widest,
+        });
+        match Playback::open_hover_preview(&file, widest, cx) {
+            Ok(preview) => self.preview = Some(preview),
+            Err(e) => {
+                log::debug!("no hover preview of {}: {e}", file.display());
+                self.hover_preview.stop();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Stops the hover preview: the page scrolled, a button was pressed,
+    /// or the file is about to be needed closed.
+    fn stop_the_hover_preview(&mut self, cx: &mut Context<Self>) {
+        self.hover_preview.stop();
+        self.resting = None;
+        self.follow_the_hover_preview(cx);
+    }
+
+    /// Closes the video of a hover preview that the rule has ended.
+    fn follow_the_hover_preview(&mut self, cx: &mut Context<Self>) {
+        if self.hover_preview.playing().is_some() {
+            return;
+        }
+        if let Some(preview) = self.preview.take() {
+            preview.close(cx);
+            cx.notify();
+        }
     }
 
     /// Lays the rows out again if the listing or the width changed.
@@ -1172,6 +1287,18 @@ impl LibraryPage {
             }
         };
         let picture = self.thumbnails.get(&item.key()).cloned().flatten();
+        // #43: the hover preview's picture, over the thumbnail.
+        let previewing = self.hover_preview.playing() == Some(&file);
+        let preview = self.preview.as_ref().filter(|_| previewing);
+        let preview = preview.and_then(Playback::picture).map(|picture| {
+            img(picture)
+                .id(hover_preview_id(place))
+                .absolute()
+                .inset_0()
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .test_support()
+        });
         let badge = |content: AnyElement| {
             div()
                 .absolute()
@@ -1274,9 +1401,25 @@ impl LibraryPage {
                     } else if page.hovered.as_ref() == Some(&file) {
                         page.hovered = None;
                     }
+                    // #43
+                    if !*hovered {
+                        page.hover_preview.pointer_left(&file);
+                        page.follow_the_hover_preview(cx);
+                    }
                     cx.notify();
                 })
             })
+            // #43: the hover preview waits for the pointer to rest, and a
+            // press of any button stops it.
+            .on_mouse_move({
+                let file = file.clone();
+                cx.listener(move |page, _: &MouseMoveEvent, window, cx| {
+                    page.pointer_on_card(&file, window, cx);
+                })
+            })
+            .capture_any_mouse_down(cx.listener(|page, _: &MouseDownEvent, _, cx| {
+                page.stop_the_hover_preview(cx);
+            }))
             .child(
                 div()
                     .relative()
@@ -1292,6 +1435,7 @@ impl LibraryPage {
                             .object_fit(ObjectFit::Cover)
                             .test_support()
                     }))
+                    .children(preview)
                     .children(badge)
                     .children(new)
                     .children(checkbox)
@@ -1532,6 +1676,21 @@ impl LibraryPage {
 
 impl Render for LibraryPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // #43: a scroll stops the hover preview; while one plays, its
+        // next picture is taken and the next refresh asked for.
+        let scrolled_to = self.scroll.offset();
+        if scrolled_to != self.scrolled_to {
+            self.scrolled_to = scrolled_to;
+            self.stop_the_hover_preview(cx);
+        }
+        if self.hover_preview.playing().is_none()
+            && let Some(preview) = self.preview.take()
+        {
+            preview.close(cx);
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.follow_the_clock(window);
+        }
         let width = window.viewport_size().width - SIDEBAR_WIDTH - px(2. * PADDING);
         self.lay_out(width.as_f32().max(1.));
         let message = self.message().map(|message| {
@@ -2905,6 +3064,208 @@ mod tests {
         click(card_id(0), cx);
 
         until("showed the video", cx, |cx| is_shown(player::PICTURE, cx));
+        assert_eq!(f.pc.downloaded(), [] as [PathBuf; 0]);
+    }
+
+    // #43: the hover preview.
+
+    /// What the last hover preview was opened with.
+    pub(super) struct Previewed {
+        pub file: PathBuf,
+        pub widest: u32,
+    }
+
+    impl gpui_kit::Global for Previewed {}
+
+    /// Lets `time` pass on the page's clock.
+    fn wait(time: Duration, cx: &mut TestAppContext) {
+        cx.executor().advance_clock(time);
+        cx.run_until_parked();
+    }
+
+    /// Whether the card at `place` shows a hover preview's picture.
+    fn previews(place: usize, cx: &mut TestAppContext) -> bool {
+        is_shown(hover_preview_id(place), cx)
+    }
+
+    /// Gives a hover preview that should not be there the time to show a
+    /// picture, and says whether the card at `place` stayed without one.
+    fn stays_still(place: usize, cx: &mut TestAppContext) -> bool {
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(10));
+            if previews(place, cx) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Rests the pointer on the card at `place` until it previews.
+    fn rest_on(place: usize, cx: &mut TestAppContext) {
+        hover(place, cx);
+        wait(library::REST, cx);
+        until("previewing", cx, |cx| previews(place, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_card_previews_once_the_pointer_has_rested_on_it_for_600_ms(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        until("thumbnailed", cx, |cx| is_shown(thumbnail_id(0), cx));
+
+        hover(0, cx);
+        wait(Duration::from_millis(599), cx);
+        assert!(stays_still(0, cx), "it previewed before 600 ms had passed");
+
+        wait(Duration::from_millis(1), cx);
+        until("previewing", cx, |cx| previews(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_preview_stops_when_the_pointer_leaves_the_card(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        rest_on(0, cx);
+
+        act(cx, |window, cx| window.hover(SHOW_ALL, cx));
+
+        assert!(stays_still(0, cx));
+        // And a pointer that left during the rest starts nothing.
+        hover(0, cx);
+        wait(Duration::from_millis(300), cx);
+        act(cx, |window, cx| window.hover(SHOW_ALL, cx));
+        wait(library::REST, cx);
+        assert!(stays_still(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_preview_stops_on_a_press(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        rest_on(0, cx);
+
+        act(cx, |window, cx| {
+            let on_the_card = window.find(card_id(0)).bounds().center();
+            window.pointer_down(on_the_card, MouseButton::Right, cx);
+        });
+
+        assert!(stays_still(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_preview_stops_on_a_scroll(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        for number in 0..60u32 {
+            f.put(
+                &format!("Deadlock/video {number:02}.mp4"),
+                (2 + number) * HOUR,
+            );
+        }
+        f.start(cx);
+        rest_on(0, cx);
+
+        act(cx, |window, cx| {
+            let down = ScrollDelta::Pixels(point(px(0.), px(-40.)));
+            window.scroll(card_id(0), down, cx);
+        });
+
+        assert!(is_shown(title_id(0), cx), "the card is still in view");
+        assert!(stays_still(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn one_card_previews_at_a_time(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.put_video("Deadlock/b.mp4", 2 * HOUR);
+        f.start(cx);
+        rest_on(0, cx);
+
+        hover(1, cx);
+
+        assert!(stays_still(0, cx), "the first stops as the pointer goes");
+        wait(library::REST, cx);
+        until("previewing the second", cx, |cx| previews(1, cx));
+        assert!(!previews(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_screenshot_never_previews(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/a screenshot.png", HOUR);
+        f.start(cx);
+
+        hover(0, cx);
+        wait(library::REST, cx);
+
+        assert!(stays_still(0, cx));
+        assert!(cx.update(|cx| cx.try_global::<Previewed>().is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn a_preview_is_decoded_at_the_card_s_width(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        let big = TestVideo {
+            width: 1920,
+            height: 1080,
+            seconds: 1,
+            ..TestVideo::new(TestCodec::H264)
+        }
+        .make();
+        f.write("Deadlock/a.mp4", &fs::read(big.path()).unwrap(), HOUR);
+        f.start(cx);
+
+        rest_on(0, cx);
+
+        let card = act(cx, |window, _| {
+            let width = window.find(card_id(0)).bounds().size.width;
+            (width.as_f32() * window.scale_factor()).ceil() as u32
+        });
+        let (file, widest) = cx.update(|cx| {
+            let previewed = cx.global::<Previewed>();
+            (previewed.file.clone(), previewed.widest)
+        });
+        assert_eq!(file, f.folder().join("Deadlock/a.mp4"));
+        assert_eq!(widest, card);
+        assert!(widest < 1280, "a card is {widest} pixels wide");
+    }
+
+    #[gpui_kit::test]
+    fn renaming_stops_the_preview_so_the_file_is_free(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        rest_on(0, cx);
+
+        press("f2", cx);
+
+        assert!(is_shown(rename_id(0), cx));
+        assert!(stays_still(0, cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_online_only_video_never_previews(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let video = f.put_video("Deadlock/a.mp4", HOUR);
+        f.start(cx);
+        until("thumbnailed", cx, |cx| is_shown(thumbnail_id(0), cx));
+        // The provider frees the file once the app knows all about it.
+        f.pc.set_presence(&video, Presence::OnlineOnly);
+        open_the_window_again(cx);
+        assert!(is_shown(online_only_id(0), cx));
+
+        hover(0, cx);
+        wait(library::REST, cx);
+
+        assert!(stays_still(0, cx));
+        assert!(
+            cx.update(|cx| cx.try_global::<Previewed>().is_none()),
+            "the file was opened, which downloads it"
+        );
         assert_eq!(f.pc.downloaded(), [] as [PathBuf; 0]);
     }
 }
