@@ -28,6 +28,8 @@ mod tests;
 pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
+// Blur (#69).
+pub mod blur;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -43,7 +45,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, ClickEvent, Context, ElementId, Entity, EventEmitter, FocusHandle, Global, KeyDownEvent,
-    ObjectFit, Subscription, Window, div, img, px, relative,
+    MouseButton, ObjectFit, Subscription, Window, div, img, px, relative,
 };
 use recorder_core::edit::keys::{self, Request};
 use recorder_core::edit::{self, Edit, History};
@@ -165,6 +167,10 @@ struct Open {
     shown: ShownEdit,
     /// The zoom sheet, while it is open.
     zoom: Option<zoom::Sheet>,
+
+    // ---- Blur (#69) ----
+    /// The box being drawn and the chip chosen or dragged: see `blur`.
+    blur: blur::Tool,
 }
 
 /// What became of the last export.
@@ -288,6 +294,7 @@ impl EditorView {
             drafting: drafts::Drafting::of(&untouched, draft),
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
+            blur: blur::Tool::default(),
             history: History::new(untouched),
             video,
             title,
@@ -337,6 +344,8 @@ impl EditorView {
         if self.asked_a_question(request, cx) {
             return;
         }
+        // Blur (#69).
+        self.blur_yields_to(request);
         let Some(open) = &mut self.open else {
             return;
         };
@@ -346,6 +355,13 @@ impl EditorView {
                 return self.change(|history| history.change(|edit| _ = edit.split(at)), cx);
             }
             Request::Delete => {
+                // Blur (#69): a chosen chip goes before any part.
+                if let Some(place) = open.blur.chosen.take() {
+                    return self.change(
+                        |history| history.change(|edit| _ = edit.delete_blur(place)),
+                        cx,
+                    );
+                }
                 let places: Vec<usize> = open.chosen.iter().copied().collect();
                 return self.change(
                     |history| history.change(|edit| _ = edit.delete(&places)),
@@ -356,7 +372,10 @@ impl EditorView {
             Request::Redo => return self.change(History::redo, cx),
             Request::StepBack => {
                 // Out of the zoom sheet first (#66), then out of the choice.
-                if !self.zoom_steps_back(cx)
+                // Blur (#69): and before either, out of drawing a box and
+                // out of the choice of a chip.
+                if !self.blur_steps_back(cx)
+                    && !self.zoom_steps_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.chosen.clear();
@@ -369,6 +388,21 @@ impl EditorView {
             Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
             Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
             Request::RemoveZoom => return self.zoom_to(None, cx),
+            // Blur (#69).
+            Request::DrawBlur => return self.draw_blur(cx),
+            Request::BlurBox(area) => return self.blur_box(area, cx),
+            Request::MoveBlur(place, to) => {
+                return self.change(
+                    |history| history.change(|edit| _ = edit.move_blur(place, to)),
+                    cx,
+                );
+            }
+            Request::TrimBlur(place, edge, to) => {
+                return self.change(
+                    |history| history.change(|edit| _ = edit.trim_blur(place, edge, to)),
+                    cx,
+                );
+            }
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -404,6 +438,11 @@ impl EditorView {
             | Request::DrawZoom
             | Request::ZoomTo(_)
             | Request::RemoveZoom => {}
+            // Blur (#69).
+            Request::DrawBlur
+            | Request::BlurBox(_)
+            | Request::MoveBlur(..)
+            | Request::TrimBlur(..) => {}
         }
     }
 
@@ -423,6 +462,10 @@ impl EditorView {
         if after.parts.len() != before.parts.len() {
             // The places are those of other parts now.
             open.chosen.clear();
+        }
+        // Blur (#69): and so are those of other blurs.
+        if after.blurs.len() != before.blurs.len() {
+            open.blur.chosen = None;
         }
         open.said = None;
         if after.footage() != open.footage {
@@ -745,7 +788,8 @@ impl Render for EditorView {
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 // Zoom (#66): the end of a drag that drew an area.
-                if this.zoom_took_the_click() {
+                // Blur (#69): or a box.
+                if this.zoom_took_the_click() | this.blur_took_the_click() {
                     return;
                 }
                 this.ask(Request::PlayOrPause, cx);
@@ -755,6 +799,8 @@ impl Render for EditorView {
         // Zoom (#66): an area drawn over the picture, and the sheet
         // beside it.
         let preview = self.zoom_over(preview, open, cx);
+        // Blur (#69): a box drawn over the picture.
+        let preview = self.blur_over(preview, open, cx);
         let preview = div()
             .flex()
             .flex_row()
@@ -808,21 +854,32 @@ impl Render for EditorView {
                     .icon(IconName::Trash)
                     .label("Delete")
                     // One part always remains.
+                    // Blur (#69): or a chosen chip goes.
                     .disabled(
-                        open.chosen.is_empty()
-                            || open.chosen.len() >= open.history.edit().parts.len(),
+                        open.blur.chosen.is_none()
+                            && (open.chosen.is_empty()
+                                || open.chosen.len() >= open.history.edit().parts.len()),
                     )
                     .on_click(ask(Request::Delete)),
             )
             // Zoom (#66).
-            .child(self.zoom_tile(open, cx));
+            .child(self.zoom_tile(open, cx))
+            // Blur (#69).
+            .child(self.blur_tile(open, cx))
+            .children(self.blur_hint(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
+        // Blur (#69): the chips, in rows under the parts.
+        let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
 
         v_flex()
             .id(EDITOR)
             .test_support()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::key_pressed))
+            // Blur (#69): a chip that is dragged follows the pointer
+            // wherever it goes.
+            .on_mouse_move(cx.listener(Self::blur_pointer_moved))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::blur_pointer_let_go))
             .absolute()
             .inset_0()
             // Nothing under the editor is hovered, clicked or scrolled.
@@ -839,7 +896,8 @@ impl Render for EditorView {
                     .child(preview)
                     .child(transport)
                     .child(tiles)
-                    .children(timeline),
+                    .children(timeline)
+                    .children(chips),
             )
             .children(self.question(cx))
             .into_any_element()
