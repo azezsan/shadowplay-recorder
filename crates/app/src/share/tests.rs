@@ -301,7 +301,6 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     assert_eq!(label(phone::TILE, cx), "Send to phone");
     // The tiles of what is not built yet are not drawn.
     let unbuilt = [
-        "TikTok",
         "Instagram",
         "YouTube",
         "Everywhere",
@@ -313,6 +312,8 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     }
     // X is built (#53). Until a tile is chosen the main button says so.
     assert!(is_shown(site::site_id("x"), cx));
+    // So is TikTok (#54).
+    assert!(is_shown(site::site_id("tiktok"), cx));
     assert_eq!(label(site::POST, cx), site::CHOOSE_WHERE);
 }
 

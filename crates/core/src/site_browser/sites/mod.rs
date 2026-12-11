@@ -74,6 +74,16 @@ impl Listed {
     pub fn address(&self) -> String {
         format!("https://{}/", self.host)
     }
+
+    /// Whether a post to the site leaves nothing for the user to do: no
+    /// step of its list puts the window in front of them (#54).
+    pub fn posts_by_itself(&self) -> bool {
+        let post = Post {
+            file: Path::new(""),
+            caption: "",
+        };
+        (self.steps)(&post).iter().all(|step| !step.shown)
+    }
 }
 
 /// Every site, in the order the share panel and the accounts page show
@@ -129,6 +139,12 @@ mod tests {
             assert!(site.allows_attach(listed.by_hand), "{}", listed.name);
             assert!(site.allows_attach(&listed.address()), "{}", listed.name);
         }
+    }
+
+    #[test]
+    fn a_site_posts_by_itself_unless_a_step_is_the_users() {
+        assert!(!x::X.posts_by_itself(), "the user presses Post on X");
+        assert!(tiktok::TIKTOK.posts_by_itself());
     }
 
     #[test]
