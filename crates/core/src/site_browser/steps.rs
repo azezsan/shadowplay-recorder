@@ -86,6 +86,11 @@ pub enum Action {
     Click(Target),
     /// Wait for a sign that the post went through.
     WaitForSuccess(Vec<Sign>),
+
+    // #58
+    /// Wait until the page shows none of these texts (ignoring case), such
+    /// as a site's own "Uploading...".
+    WaitUntilGone(Vec<String>),
 }
 
 /// One step of a site's flow.
@@ -151,6 +156,12 @@ impl Step {
 
     pub fn wait_for_success(name: &'static str, signs: Vec<Sign>) -> Self {
         Self::new(name, Action::WaitForSuccess(signs), Wait::Small)
+    }
+
+    // #58
+    pub fn wait_until_gone(name: &'static str, texts: &[&str]) -> Self {
+        let texts = texts.iter().map(|text| text.to_string()).collect();
+        Self::new(name, Action::WaitUntilGone(texts), Wait::Small)
     }
 
     /// Gives the step a different time limit from its action's usual one.
