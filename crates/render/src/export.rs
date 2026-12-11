@@ -103,6 +103,13 @@ pub fn source_of(media: &Media) -> Result<options::Source, Error> {
     })
 }
 
+/// Whether `edit` only trims its source on key frames, so that an export
+/// that asks for nothing more than the source is can be a copy. Reads the
+/// source's index, not its pictures.
+pub fn is_copyable(edit: &Edit) -> bool {
+    recorder_media::open(&edit.source).is_ok_and(|media| plan(edit, &media) == Plan::Copy)
+}
+
 /// Writes `edit` to the file `options` name, as what they say. `progress`
 /// and `cancel` are as for [`export`], and so is the blocking.
 ///

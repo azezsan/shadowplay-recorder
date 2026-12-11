@@ -26,6 +26,8 @@ mod export;
 mod tests;
 // Drafts (#62).
 pub mod drafts;
+// Export options (#63).
+pub mod export_panel;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -117,10 +119,14 @@ pub fn open(video: PathBuf, cx: &mut App) {
 }
 
 /// What the editor tells the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
     /// The editor was left: what was under it has the window again.
     Closed,
+    // Export options (#63).
+    /// This video is about to go to the Recycle Bin, replaced by its
+    /// export: whatever has its file open must let go of it now.
+    Replacing(PathBuf),
 }
 
 pub struct EditorView {
@@ -156,6 +162,8 @@ struct Open {
     said: Option<Said>,
     // Drafts (#62).
     drafting: drafts::Drafting,
+    // Export options (#63).
+    exporting: export_panel::Exporting,
 }
 
 /// What became of the last export.
@@ -274,6 +282,7 @@ impl EditorView {
         let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
             drafting: drafts::Drafting::of(&untouched, draft),
+            exporting: export_panel::Exporting::default(),
             history: History::new(untouched),
             video,
             title,
@@ -416,9 +425,9 @@ impl EditorView {
         cx.notify();
     }
 
-    /// Export was pressed: starts the export, or cancels the one being
-    /// made.
-    fn export(&mut self, cx: &mut Context<Self>) {
+    /// Export was pressed: opens the export's options (#63,
+    /// `export_panel`), which start it, or cancels the export being made.
+    fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
         };
@@ -426,11 +435,7 @@ impl EditorView {
             job.cancel();
             return;
         }
-        open.said = None;
-        open.export_begins();
-        open.job = Some(Job::start(open.history.edit().clone()));
-        self.follow_the_job(cx);
-        cx.notify();
+        self.choose_export(window, cx);
     }
 
     /// Looks at the export being made until it is done. The job's thread
@@ -471,12 +476,11 @@ impl EditorView {
                 let how = if copied { "copied" } else { "encoded" };
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 log::info!("exported {name:?}, {how}");
-                self.files.index(|index| index.made(&file, Kind::Export));
-                if let Some(open) = &mut self.open {
-                    open.export_made(&self.files);
+                // What follows a written export is `export_panel`'s (#63).
+                match self.export_written(&file, cx) {
+                    Some(text) => Said::Saved(text),
+                    None => return,
                 }
-                self.free_up(&file, cx);
-                Said::Saved(format!("Saved as {name}"))
             }
             Ok(Exported::Cancelled) => return,
             Err(e) => {
@@ -507,6 +511,10 @@ impl EditorView {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         if modifiers.alt || modifiers.platform || modifiers.function {
+            return;
+        }
+        // Export options (#63).
+        if self.export_has_the_keys(keystroke.key.as_str(), cx) {
             return;
         }
         let Some(request) =
@@ -670,7 +678,7 @@ impl Render for EditorView {
                     .primary()
                     .label(export_label)
                     .disabled(!editable)
-                    .on_click(cx.listener(|this, _, _, cx| this.export(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.export(window, cx))),
             );
 
         let picture = open
@@ -780,6 +788,8 @@ impl Render for EditorView {
                     .children(timeline),
             )
             .children(self.question(cx))
+            // Export options (#63).
+            .children(self.export_panel(cx))
             .into_any_element()
     }
 }
