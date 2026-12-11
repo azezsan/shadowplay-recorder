@@ -11,7 +11,8 @@
 //! The still is not among the pictures a player or an export hands the
 //! canvas, so it is decoded here, once, on a thread of its own that is
 //! started a little before the transition plays ([`Stills`]). A playing
-//! preview then does not wait at the cut for a seek.
+//! preview then does not wait at the cut for a seek. During an export,
+//! which runs below normal priority, the still is decoded so too.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use recorder_core::edit::text::{self as texts, Text};
 use recorder_core::edit::transition::{Kind, Shown, Still};
 use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::{self, Area, Edit};
+use recorder_core::platform::BelowNormal;
 use recorder_media::{DecodeOptions, Decoded, Picture};
 
 use crate::canvas::{Frame, extent};
@@ -233,8 +235,11 @@ impl Stills {
         slots.insert(key.clone(), Slot::Coming);
         drop(slots);
         let stills = self.clone();
+        // An export runs below normal priority, so that a game stays
+        // smooth; its stills are decoded so too.
+        let lowered = recorder_core::platform::is_below_normal();
         let decode = move || {
-            let slot = match decoded(&key.source, key.at, key.width) {
+            let slot = match decoded(&key.source, key.at, key.width, lowered) {
                 Ok(picture) => Slot::Here(Arc::new(picture)),
                 Err(e) => {
                     log::warn!("a transition is left out: {e}");
@@ -277,8 +282,10 @@ impl Stills {
 }
 
 /// The picture `video` shows at `at`, no wider than `width`, with its HDR
-/// signal kept for the canvas to bring down.
-fn decoded(video: &Path, at: Duration, width: u32) -> Result<Picture, Error> {
+/// signal kept for the canvas to bring down. `lowered` decodes it below
+/// normal priority, with the decoder's own threads.
+fn decoded(video: &Path, at: Duration, width: u32, lowered: bool) -> Result<Picture, Error> {
+    let mut priority = lowered.then(BelowNormal::begin);
     let options = DecodeOptions {
         max_width: width.max(1),
         keep_hdr: true,
@@ -286,6 +293,9 @@ fn decoded(video: &Path, at: Duration, width: u32) -> Result<Picture, Error> {
         ..DecodeOptions::default()
     };
     let mut decoder = recorder_media::open(video)?.decoder(options)?;
+    if let Some(priority) = &mut priority {
+        priority.lower_new_threads();
+    }
     decoder.seek(at)?;
     while let Some(decoded) = decoder.next()? {
         if let Decoded::Picture(picture) = decoded {
