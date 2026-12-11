@@ -54,8 +54,6 @@ pub enum AppEvent {
     // Sharing (#49).
     /// Open the share panel on the newest video: the tray's "Share last".
     ShareLast,
-    /// Open the share panel on this video file.
-    ShareVideo(std::path::PathBuf),
 }
 
 struct Shell {
@@ -193,10 +191,6 @@ fn handle(event: AppEvent, cx: &mut App) {
                 Some(folder) => crate::share::open_last(folder, cx),
                 None => log::warn!("no recordings folder is set"),
             }
-            show_window(cx);
-        }
-        AppEvent::ShareVideo(video) => {
-            crate::share::open(video, cx);
             show_window(cx);
         }
     }

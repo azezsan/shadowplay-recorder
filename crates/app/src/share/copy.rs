@@ -26,7 +26,10 @@ use recorder_media::copy::{self, CopySound, Outcome, Part, Recipe};
 /// What putting a file on the clipboard does. The default is the
 /// system's clipboard; a test build has none unless the test gives one.
 #[derive(Clone)]
-pub struct Clipboard(pub Rc<dyn Fn(&Path) -> io::Result<()>>);
+pub struct Clipboard(pub Rc<PutOnClipboard>);
+
+/// Puts one file on the clipboard, or says why it could not.
+pub type PutOnClipboard = dyn Fn(&Path) -> io::Result<()>;
 
 impl Global for Clipboard {}
 

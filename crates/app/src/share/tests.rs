@@ -101,8 +101,7 @@ impl Fixture {
     /// Starts the app and opens the share panel on `video`.
     fn share(&mut self, video: &std::path::Path, cx: &mut TestAppContext) {
         self.start(false, cx);
-        let events = self.events.clone().unwrap();
-        send(&events, AppEvent::ShareVideo(video.to_path_buf()), cx);
+        open_on(video, cx);
         assert!(is_shown(PANEL, cx));
     }
 
@@ -150,6 +149,12 @@ fn is_shown(id: impl Into<ElementId>, cx: &mut TestAppContext) -> bool {
     in_window(cx, |window, _| {
         window.try_find(id).is_some_and(|element| element.visible())
     })
+}
+
+/// Opens the panel on `video`, as a button anywhere in the window does.
+fn open_on(video: &std::path::Path, cx: &mut TestAppContext) {
+    cx.update(|cx| crate::share::open(video.to_path_buf(), cx));
+    cx.run_until_parked();
 }
 
 fn label(id: impl Into<ElementId>, cx: &mut TestAppContext) -> String {
@@ -429,7 +434,7 @@ fn copy_offers_four_sizes_and_remembers_the_one_chosen(cx: &mut TestAppContext) 
     assert!(!is_selected(size_id(CopySize::Mb20), cx));
     // For the next video, and in the file the next run reads.
     click(CLOSE, cx);
-    send(f.events.as_ref().unwrap(), AppEvent::ShareVideo(other), cx);
+    open_on(&other, cx);
     assert!(is_selected(size_id(CopySize::Mb500), cx));
     assert_eq!(Remembered::load(&file).size, CopySize::Mb500);
 }
@@ -485,7 +490,7 @@ fn a_part_that_fits_is_cut_out_into_the_shared_folder_and_copied(cx: &mut TestAp
     let name = "a match (0.00.0-0.02.0) 20 MB.mp4";
     assert_eq!(f.shared(), [name]);
     let copy = f.folder().join("Shared").join(name);
-    assert_eq!(f.on_clipboard(), [copy.clone()]);
+    assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
     let length = recorder_media::open(&copy).unwrap().facts().length;
     assert!((length.as_secs_f64() - 2.).abs() < 0.15, "{length:?}");
 }
@@ -508,7 +513,7 @@ fn a_video_too_big_for_the_size_is_re_encoded_to_fit(cx: &mut TestAppContext) {
 
     assert_eq!(f.shared(), ["a 20 MB.mp4"]);
     let copy = f.folder().join("Shared").join("a 20 MB.mp4");
-    assert_eq!(f.on_clipboard(), [copy.clone()]);
+    assert_eq!(f.on_clipboard(), std::slice::from_ref(&copy));
     let made = fs::metadata(&copy).unwrap().len();
     assert!(made <= 200_000, "{made}");
     let facts = recorder_media::open(&copy).unwrap().facts().clone();
