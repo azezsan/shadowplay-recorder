@@ -17,6 +17,10 @@ recorder-media = { path = "../media" }
 # What is relied on is in docs/apis/wgpu.md.
 wgpu = { version = "31", default-features = false, features = ["dx12", "metal", "wgsl"] }
 
+# Lays out a text's words and fills in its letters, from the fonts in
+# `fonts/` alone (#65). What is relied on is in docs/apis/cosmic-text.md.
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+
 [dev-dependencies]
 # Reads and writes the stored pictures the tests compare with.
 image = { version = "0.25", default-features = false, features = ["png"] }

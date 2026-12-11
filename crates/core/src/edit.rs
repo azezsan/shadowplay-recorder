@@ -14,6 +14,7 @@
 //! - `export` says how an edit is written to a file (copied or encoded) and
 //!   under which name.
 //! - `keys` is what each key asks of the editor.
+//! - `text` is the texts laid over the video and their rules.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
 //! - `colours` is how the video or a part is made to look: a look at a
@@ -42,6 +43,10 @@ pub mod zoom;
 pub mod blur;
 // Colours (#68).
 pub mod colours;
+// Text over the video (#65).
+pub mod text;
+// The chips of blurs and texts, in shared rows (#65).
+pub mod chips;
 
 // Export options (#63).
 pub mod export_options;
@@ -82,6 +87,10 @@ pub struct Edit {
     /// How the whole video is made to look.
     #[serde(default, skip_serializing_if = "colours::unset")]
     pub colours: colours::Colours,
+    // ---- Text (#65) ----
+    /// The texts laid over the video, the one drawn last on top.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub texts: Vec<text::Text>,
 }
 
 /// One unbroken stretch of the source video.
@@ -166,6 +175,7 @@ impl Edit {
             parts: vec![Part::new(0.0, length.as_secs_f64())],
             blurs: Vec::new(),
             colours: colours::Colours::default(),
+            texts: Vec::new(),
         }
     }
 

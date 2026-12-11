@@ -518,3 +518,5 @@ mod blur;
 mod colours;
 // Transitions (#71).
 mod transitions;
+// Text (#65).
+mod text;

@@ -38,6 +38,12 @@ pub(crate) struct Card {
     // Colours (#68).
     /// The place of a canvas's colours in the shader.
     pub colours_layout: wgpu::BindGroupLayout,
+
+    // ---- Text (#65) ----
+    /// A text laid over the frame: its own picture, and where and how it
+    /// is laid.
+    pub text_layout: wgpu::BindGroupLayout,
+    pub text: wgpu::RenderPipeline,
 }
 
 impl Renderer {
@@ -225,7 +231,75 @@ impl Renderer {
                 cache: None,
             })
         };
+        // A text over the frame (#65): the picture's two bindings and a
+        // third that says where it goes, blended over what is there.
+        let text_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("text"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let text = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("text"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("text"),
+                    bind_group_layouts: &[Some(&text_layout)],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("whole"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("text"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FRAME_FORMAT,
+                    // The text's colours are already scaled by how solid
+                    // they are.
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         Ok(Self(Arc::new(Card {
+            text_layout,
+            text,
             shrink_normal: shrink(wgpu::TextureFormat::Bgra8Unorm),
             shrink_hdr: shrink(wgpu::TextureFormat::Rgb10a2Unorm),
             shrink_layout,

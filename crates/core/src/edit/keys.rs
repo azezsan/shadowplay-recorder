@@ -102,6 +102,10 @@ pub enum Request {
     TransitionLength(f64),
     /// Give every cut what that cut has.
     TransitionOnAllCuts,
+
+    // ---- Text (#65) ----
+    /// Add a text at the playhead.
+    Text,
 }
 
 /// What a key asks for. `key` is the key's name as GPUI gives it (`space`,
@@ -133,6 +137,8 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "escape" => StepBack,
         // Colours (#68).
         "c" => Colours,
+        // Text (#65).
+        "t" => Text,
         _ => return None,
     })
 }
@@ -184,5 +190,13 @@ mod tests {
         assert_eq!(key_request("q", false, false), None);
         assert_eq!(key_request("s", true, false), None);
         assert_eq!(key_request("f5", false, false), None);
+    }
+
+    // ---- Text (#65) ----
+
+    #[test]
+    fn t_adds_a_text() {
+        assert_eq!(key_request("t", false, false), Some(Request::Text));
+        assert_eq!(key_request("t", true, false), None);
     }
 }

@@ -472,4 +472,57 @@ mod tests {
 
         assert_eq!(size.within(Room::unknown().get()), size);
     }
+
+    // ---- The preview of an edit (#65) ----
+
+    /// The brightest pixel of the next picture `player` hands out, as its
+    /// lowest colour value: 255 where something white is drawn.
+    fn whitest_of_the_next_picture(player: &Player) -> u8 {
+        let started = Instant::now();
+        let picture = loop {
+            if let Some(picture) = player.take_picture() {
+                break picture;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let pixels = picture.bgra.as_chunks::<4>().0.iter();
+        pixels.map(|p| p[0].min(p[1]).min(p[2])).max().unwrap()
+    }
+
+    #[test]
+    fn the_preview_of_an_edit_shows_its_text_and_follows_the_edit() {
+        let file = TestVideo {
+            shows: TestPicture::Flat([40, 60, 90]),
+            sound_tracks: 0,
+            ..TestVideo::new(TestCodec::H264)
+        }
+        .make();
+        let renderer = crate::renderer::shared().expect("a renderer");
+        let mut edit = recorder_core::edit::Edit::of(file.path(), Duration::from_secs(2));
+        edit.add_text(0.0);
+        edit.texts[0].words = "GG".to_string();
+        let shown = ShownEdit::new(edit.clone());
+        let mut canvas = EditCanvas::new(&renderer, shown.clone());
+        let finish = finished_by(
+            move |picture, size| canvas.draw(picture, size),
+            Room::unknown(),
+        );
+        let player = Player::open_parts(
+            file.path(),
+            PlayerOptions::default(),
+            edit.footage(),
+            finish,
+        )
+        .unwrap();
+
+        assert_eq!(whitest_of_the_next_picture(&player), 255);
+
+        // The words go: the picture on show is drawn again without them.
+        edit.texts.clear();
+        shown.set(edit);
+        player.seek(player.position());
+
+        assert!(whitest_of_the_next_picture(&player) < 120);
+    }
 }

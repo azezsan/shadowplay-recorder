@@ -531,4 +531,24 @@ mod tests {
 
         assert_eq!(known::<Dressed>(stored), None);
     }
+
+    // ---- Text (#65) ----
+
+    #[test]
+    fn a_text_in_a_font_this_version_does_not_have_is_left_out_and_the_rest_read() {
+        let stored = serde_json::json!({
+            "source": "video.mp4",
+            "parts": [{"start": 0.0, "end": 10.0}],
+            "texts": [
+                {"words": "GG", "start": 1.0, "end": 2.0, "font": "Anton"},
+                {"words": "WP", "start": 3.0, "end": 4.0, "font": "A font of next year"},
+                {"words": "EZ", "start": 5.0, "end": 6.0},
+            ],
+        });
+
+        let edit: Edit = known(stored).unwrap();
+
+        let words: Vec<&str> = edit.texts.iter().map(|text| text.words.as_str()).collect();
+        assert_eq!(words, ["GG", "EZ"]);
+    }
 }

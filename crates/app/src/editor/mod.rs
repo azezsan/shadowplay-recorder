@@ -16,6 +16,8 @@
 //! - `export` makes the file on a thread of its own.
 //! - `drafts` saves the edit by itself, offers it again when the video is
 //!   reopened, and asks before work is left.
+//! - `text` is the Text tile, the chips of the texts under the parts and
+//!   the panel beside the preview.
 //!
 //! What later tickets add goes here: a tile is one entry in the row of
 //! tiles and one `Request`, a track is one more row under the parts, and
@@ -38,6 +40,8 @@ pub mod blur;
 pub mod colours;
 // Transitions (#71).
 pub mod transitions;
+// Text (#65).
+pub mod text;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -156,6 +160,8 @@ pub struct EditorView {
     sliders: pace::Sliders,
     // Colours (#68).
     colours: colours::Panel,
+    // Text (#65).
+    texts: text::Controls,
 }
 
 /// The video in the editor.
@@ -193,6 +199,9 @@ struct Open {
     // ---- Transitions (#71) ----
     /// The transitions sheet, while it is open.
     transitions: Option<transitions::Sheet>,
+
+    // ---- Text (#65) ----
+    texting: text::Texting,
 }
 
 /// What became of the last export.
@@ -279,6 +288,7 @@ impl EditorView {
             _subscriptions: subscriptions,
             sliders: pace::Sliders::new(cx),
             colours: colours::Panel::new(cx),
+            texts: text::Controls::new(cx),
         };
         #[cfg(test)]
         zoom::note_editor(cx);
@@ -324,6 +334,7 @@ impl EditorView {
             blur: blur::Tool::default(),
             // Transitions (#71).
             transitions: None,
+            texting: text::Texting::default(),
             history: History::new(untouched),
             video,
             title,
@@ -383,6 +394,10 @@ impl EditorView {
         ) && let Some(open) = &mut self.open
         {
             open.close_speed_sheet();
+        }
+        // Text (#65).
+        if self.ask_of_text(request, cx) {
+            return;
         }
         // Colours (#68).
         if self.asked_of_colours(request, cx) {
@@ -492,7 +507,9 @@ impl EditorView {
             | Request::Delete
             | Request::Undo
             | Request::Redo
-            | Request::StepBack => {}
+            | Request::StepBack
+            // Text (#65).
+            | Request::Text => {}
             // Speed, reverse and hold (#64).
             Request::SpeedSheet
             | Request::Speed(_)
@@ -546,6 +563,8 @@ impl EditorView {
             open.blur.chosen = None;
         }
         open.said = None;
+        // Text (#65).
+        open.texted();
         if after.runs() != open.runs {
             let to = after.edit_time(before.source_time(at));
             open.preview(edit::time(to), cx);
@@ -658,8 +677,12 @@ impl EditorView {
         .detach();
     }
 
-    fn key_pressed(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_pressed(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        // While words are typed only Escape is the editor's (#65).
+        if self.is_typing(window, cx) && keystroke.key != "escape" {
+            return;
+        }
         let modifiers = keystroke.modifiers;
         if modifiers.alt || modifiers.platform || modifiers.function {
             return;
@@ -785,6 +808,8 @@ impl Render for EditorView {
         if std::mem::take(&mut self.wants_focus) {
             window.focus(&self.focus, cx);
         }
+        // Text (#65).
+        self.ready_text_controls(window, cx);
         let open = self.open.as_ref().expect("checked above");
         let muted = cx.theme().muted_foreground;
         let ask = |request: Request| cx.listener(move |this, _, _, cx| this.ask(request, cx));
@@ -896,7 +921,9 @@ impl Render for EditorView {
             // The speed sheet opens beside the picture too (#64).
             .children(self.speed_sheet(open, cx))
             // Colours (#68).
-            .children(self.colours_panel(cx));
+            .children(self.colours_panel(cx))
+            // Text (#65): the panel of the chosen text.
+            .children(self.text_panel(open, cx));
         // Transitions (#71): its sheet, in the same place.
         let preview = preview.children(self.transition_sheet_shown(open, cx));
 
@@ -946,7 +973,9 @@ impl Render for EditorView {
                     // One part always remains.
                     // Blur (#69): or a chosen chip goes.
                     .disabled(
-                        open.blur.chosen.is_none()
+                        // A chosen text can always go (#65).
+                        !open.text_is_chosen()
+                            && open.blur.chosen.is_none()
                             && (open.chosen.is_empty()
                                 || open.chosen.len() >= open.history.edit().parts.len()),
                     )
@@ -960,11 +989,14 @@ impl Render for EditorView {
             .child(self.blur_tile(open, cx))
             .children(self.blur_hint(open, cx))
             // Colours (#68).
-            .child(self.colours_tile(editable, cx));
+            .child(self.colours_tile(editable, cx))
+            // Text (#65).
+            .child(self.text_tile(editable, cx));
         // Transitions (#71).
         let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
-        // Blur (#69): the chips, in rows under the parts.
+        // Blur (#69): the chips, in rows under the parts. A text's
+        // (#65) are among them.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
 
         v_flex()
@@ -976,6 +1008,9 @@ impl Render for EditorView {
             // wherever it goes.
             .on_mouse_move(cx.listener(Self::blur_pointer_moved))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::blur_pointer_let_go))
+            // A chip of a text being dragged (#65).
+            .on_mouse_move(cx.listener(Self::text_dragged))
+            .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(Self::text_dropped))
             .absolute()
             .inset_0()
             // Nothing under the editor is hovered, clicked or scrolled.
