@@ -193,8 +193,8 @@ pub const MENU_LET_GO: &str = "Stop keeping";
 pub const MENU_SHOW_IN_FOLDER: &str = "Show in folder";
 pub const MENU_RECYCLE: &str = "Move to Recycle Bin";
 
-/// What Edit and Share say on a screenshot, which the app cannot edit or
-/// share.
+/// What Share says on a screenshot, which the app cannot share. Edit opens
+/// the picture editor (#72).
 const NOT_YET: &str = "not in this version yet";
 
 // #44: the match id and the search.
@@ -678,8 +678,14 @@ impl LibraryPage {
                         page.listing.downloaded(&file);
                         let place = page.listing.items().iter().position(|i| i.path == file);
                         if let (true, Some(place)) = (asked_for, place) {
+                            let is_video = page.item(&file).is_some_and(|i| i.kind.is_video());
                             if std::mem::take(&mut page.edit_the_download) {
-                                crate::editor::open(file.clone(), cx);
+                                if is_video {
+                                    crate::editor::open(file.clone(), cx);
+                                } else {
+                                    // A screenshot's editor (#72).
+                                    crate::editor::picture::open(file.clone(), cx);
+                                }
                             } else {
                                 page.open(place, cx);
                             }
@@ -698,16 +704,21 @@ impl LibraryPage {
     /// Opens the editor on the video `file` (#61). An online-only one is
     /// downloaded first, as it is before it plays: the editor reads its
     /// video at every step.
+    ///
+    /// A screenshot opens in the picture editor (#72), downloaded first
+    /// the same way.
     fn edit(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        let Some(item) = self.item(&file).filter(|item| item.kind.is_video()) else {
+        let Some(item) = self.item(&file) else {
             return;
         };
         if item.is_online_only() {
             let title = item.title.clone();
             self.edit_the_download = true;
             self.download_and_play(file, title, cx);
-        } else {
+        } else if item.kind.is_video() {
             crate::editor::open(file, cx);
+        } else {
+            crate::editor::picture::open(file, cx);
         }
     }
 
@@ -1241,15 +1252,14 @@ impl LibraryPage {
                 .top_1()
                 .right_1()
                 .gap_1()
-                .child(if is_video {
+                // A screenshot's opens the picture editor (#72).
+                .child(
                     Button::new(edit_id(place))
                         .icon(IconName::Scissors)
                         .xsmall()
                         .tooltip(MENU_EDIT)
-                        .on_click(on_file!(|page, file, cx| page.edit(file, cx)))
-                } else {
-                    off(edit_id(place), IconName::Scissors, "Edit")
-                })
+                        .on_click(on_file!(|page, file, cx| page.edit(file, cx))),
+                )
                 .child(if is_video {
                     Button::new(share_id(place))
                         .icon(IconName::Share2)
@@ -1361,11 +1371,8 @@ impl LibraryPage {
                 } else {
                     off(MENU_SHARE)
                 })
-                .item(if video {
-                    entry(MENU_EDIT, |page, file, _, cx| page.edit(file, cx))
-                } else {
-                    off(MENU_EDIT)
-                })
+                // A screenshot's opens the picture editor (#72).
+                .item(entry(MENU_EDIT, |page, file, _, cx| page.edit(file, cx)))
                 .item(entry(MENU_RENAME, |_, file, window, cx| {
                     // The menu takes the keyboard back as it closes, so
                     // the field is put up once it has.
@@ -2548,17 +2555,15 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn edit_is_there_and_off_and_so_is_share_on_a_screenshot(cx: &mut TestAppContext) {
+    fn share_is_there_and_off_on_a_screenshot(cx: &mut TestAppContext) {
         let f = Fixture::new();
         let video = f.put_screenshot("Deadlock/a.png", HOUR);
         f.start(cx);
         hover(0, cx);
 
-        assert!(is_disabled(edit_id(0), cx));
         assert!(is_disabled(share_id(0), cx));
-        // A click on either does nothing at all: the card is not opened
+        // A click on it does nothing at all: the card is not opened
         // either.
-        click(edit_id(0), cx);
         click(share_id(0), cx);
 
         assert!(!is_shown(crate::share::PANEL, cx));
@@ -3803,5 +3808,88 @@ mod tests {
             is_shown(NOTICE, cx) && shown(NOTICE, cx).contains("could not")
         });
         assert!(!is_shown(crate::editor::EDITOR, cx));
+    }
+
+    // Editing a screenshot (#72).
+
+    #[gpui_kit::test]
+    fn edit_on_a_screenshot_s_card_opens_it_in_the_picture_editor(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/a.png", HOUR);
+        f.start(cx);
+        hover(0, cx);
+        assert!(!is_disabled(edit_id(0), cx));
+
+        click(edit_id(0), cx);
+
+        until("opened the picture editor", cx, |cx| {
+            is_shown(crate::editor::picture::EDITOR, cx)
+        });
+        assert_eq!(shown(crate::editor::picture::TITLE, cx), "Edit a");
+        // Not the video editor, nor the viewer.
+        assert!(!is_shown(crate::editor::EDITOR, cx));
+        assert!(!is_shown(viewer::VIEWER, cx));
+    }
+
+    #[gpui_kit::test]
+    fn edit_in_a_screenshot_s_menu_opens_it_too(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/a.png", HOUR);
+        f.start(cx);
+
+        act(cx, |window, cx| window.right_click(card_id(0), cx));
+        let entry = act(cx, |window, _| {
+            let entry = window.find_by_label(MENU_EDIT);
+            (entry.disabled() != Some(true)).then(|| entry.bounds().center())
+        });
+        let entry = entry.expect("Edit is on in a screenshot's menu");
+        act(cx, |window, cx| {
+            window.pointer_down(entry, MouseButton::Left, cx);
+            window.pointer_up(entry, MouseButton::Left, cx);
+        });
+
+        until("opened the picture editor", cx, |cx| {
+            is_shown(crate::editor::picture::EDITOR, cx)
+        });
+    }
+
+    #[gpui_kit::test]
+    fn edit_in_the_picture_viewer_opens_the_picture_it_shows(cx: &mut TestAppContext) {
+        let f = Fixture::new();
+        f.put_screenshot("Deadlock/a.png", HOUR);
+        f.start(cx);
+        click(card_id(0), cx);
+        assert!(is_shown(viewer::VIEWER, cx));
+
+        click(viewer::EDIT, cx);
+
+        until("opened the picture editor", cx, |cx| {
+            is_shown(crate::editor::picture::EDITOR, cx)
+        });
+        assert_eq!(shown(crate::editor::picture::TITLE, cx), "Edit a");
+
+        // Back is the viewer again, with the keyboard.
+        click(crate::editor::picture::BACK, cx);
+        assert!(!is_shown(crate::editor::picture::EDITOR, cx));
+        assert!(is_shown(viewer::VIEWER, cx));
+        press("escape", cx);
+        assert!(!is_shown(viewer::VIEWER, cx));
+    }
+
+    #[gpui_kit::test]
+    fn an_online_only_screenshot_is_downloaded_before_it_is_edited(cx: &mut TestAppContext) {
+        let f = in_onedrive();
+        let picture = f.put_screenshot("Deadlock/a.png", HOUR);
+        f.pc.set_presence(&picture, Presence::OnlineOnly);
+        f.start(cx);
+
+        hover(0, cx);
+        click(edit_id(0), cx);
+
+        until("opened the picture editor", cx, |cx| {
+            is_shown(crate::editor::picture::EDITOR, cx)
+        });
+        assert_eq!(f.pc.downloaded(), [picture]);
+        assert!(!is_shown(viewer::VIEWER, cx));
     }
 }

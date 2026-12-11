@@ -24,8 +24,9 @@ use super::text::{Colour, Text};
 pub const SMALLEST_CROP: f64 = 0.05;
 /// How thick a new mark's line is, as a share of the picture's height.
 pub const THICKNESS: f64 = 0.008;
-/// The colour a mark is drawn in until another is picked.
-pub const MARK_COLOUR: Colour = Colour([255, 59, 48]);
+/// The colour a mark is drawn in until another is picked: the red a
+/// text is offered.
+pub const MARK_COLOUR: Colour = Colour::OFFERED[4].1;
 /// A pen's line keeps a point only this far from the one before, as a
 /// share of the picture's height: a drag gives many more.
 pub const PEN_STEP: f64 = 0.002;
@@ -460,6 +461,37 @@ pub fn keep(temporary: &Path, source: &Path) -> io::Result<PathBuf> {
     super::export::keep_as(temporary, source, SAVED_EXTENSION)
 }
 
+/// What can be asked of the picture editor from the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PictureRequest {
+    Undo,
+    Redo,
+    Save,
+    /// Escape: out of typing, then out of the tool. It never leaves.
+    StepBack,
+    /// Takes away the chosen text.
+    Delete,
+}
+
+/// What a key asks of the picture editor. `key` is the key's name as GPUI
+/// gives it. A key the editor does not use is `None`.
+pub fn picture_key_request(key: &str, control: bool, shift: bool) -> Option<PictureRequest> {
+    use PictureRequest::*;
+    if control {
+        return match (key, shift) {
+            ("z", false) => Some(Undo),
+            ("z", true) | ("y", false) => Some(Redo),
+            ("s", false) => Some(Save),
+            _ => None,
+        };
+    }
+    Some(match key {
+        "escape" => StepBack,
+        "delete" | "backspace" => Delete,
+        _ => return None,
+    })
+}
+
 /// What an edited picture is saved as, whatever the original was.
 pub const SAVED_EXTENSION: &str = "png";
 
@@ -746,6 +778,21 @@ mod tests {
         assert_eq!(history.edit(), &screenshot());
         assert!(history.redo());
         assert_eq!(history.edit().size(), (1080, 1080));
+    }
+
+    #[test]
+    fn the_keys_of_the_picture_editor() {
+        use PictureRequest::*;
+        let key = |key, control, shift| picture_key_request(key, control, shift);
+        assert_eq!(key("z", true, false), Some(Undo));
+        assert_eq!(key("z", true, true), Some(Redo));
+        assert_eq!(key("y", true, false), Some(Redo));
+        assert_eq!(key("s", true, false), Some(Save));
+        assert_eq!(key("escape", false, false), Some(StepBack));
+        assert_eq!(key("delete", false, false), Some(Delete));
+        assert_eq!(key("backspace", false, false), Some(Delete));
+        assert_eq!(key("z", false, false), None, "a letter alone is nothing");
+        assert_eq!(key("space", false, false), None);
     }
 
     #[test]

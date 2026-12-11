@@ -44,6 +44,8 @@ pub mod transitions;
 pub mod text;
 // Vertical 9:16 (#67).
 pub mod vertical;
+// A screenshot's editor (#72).
+pub mod picture;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
