@@ -27,7 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::{
-    DecodeOptions, Decoded, Decoder, Error, Facts, MAX_PICTURE_WIDTH, Picture, SoundFormat,
+    DecodeOptions, Decoded, Decoding, Error, Facts, MAX_PICTURE_WIDTH, Picture, SoundFormat,
 };
 
 /// Pictures decoded ahead of the clock before the decoder rests.
@@ -63,6 +63,9 @@ pub struct PlayerOptions {
     /// [`DecodeOptions::keep_hdr`] says. For a player whose pictures go
     /// through the renderer.
     pub keep_hdr: bool,
+    /// Which of the file's sound tracks is heard, counting from zero. A
+    /// track the file does not have plays as silence.
+    pub sound_track: usize,
 }
 
 impl Default for PlayerOptions {
@@ -72,6 +75,7 @@ impl Default for PlayerOptions {
             max_width: MAX_PICTURE_WIDTH,
             hardware: true,
             keep_hdr: false,
+            sound_track: 0,
         }
     }
 }
@@ -223,10 +227,22 @@ impl Player {
         let decoder = media.decoder(DecodeOptions {
             max_width: options.max_width,
             sound,
-            sound_track: 0,
+            sound_track: options.sound_track,
             hardware: options.hardware,
             keep_hdr: options.keep_hdr,
         })?;
+        Self::open_over(Box::new(decoder), facts, sound, finish)
+    }
+
+    /// Plays whatever `decoding` gives: a video, or parts of one. `facts`
+    /// are what the player says of it, with the length it plays for, and
+    /// `sound` the device's format when there is sound to be the clock.
+    pub fn open_over(
+        decoder: Box<dyn Decoding>,
+        facts: Facts,
+        sound: Option<SoundFormat>,
+        finish: PictureFinish,
+    ) -> Result<Self, Error> {
         let has_picture = facts.picture.is_some();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -451,6 +467,12 @@ impl Player {
         state.shown += 1;
         self.shared.changed.notify_all();
         Some(picture)
+    }
+
+    /// When the video first shows the picture last handed to the window:
+    /// the picture on show. `None` before the first one is taken.
+    pub fn shown_at(&self) -> Option<Duration> {
+        self.shared.lock().shown_at
     }
 
     /// Whether a picture is owed to the window even though nothing is
@@ -704,7 +726,7 @@ impl Shared {
 
     /// The decoder thread: keeps the queues topped up until the player is
     /// dropped.
-    fn decode(&self, mut decoder: Decoder, mut finish: PictureFinish) {
+    fn decode(&self, mut decoder: Box<dyn Decoding>, mut finish: PictureFinish) {
         let mut generation = 0;
         // Where the last seek went, until a picture comes from there.
         let mut sought: Option<Duration> = None;

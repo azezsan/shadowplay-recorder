@@ -116,7 +116,7 @@ fn write_into(
         return Err(refused("there is no track"));
     }
     // Makes sure FFmpeg is set up, as opening a file does.
-    crate::set_up();
+    crate::start_ffmpeg();
     let mut output = format::output_as(file, "mp4").map_err(written)?;
     for track in tracks {
         add_track(&mut output, track)?;

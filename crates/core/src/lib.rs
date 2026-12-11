@@ -54,6 +54,13 @@ pub mod update;
 
 // The editor's data (#60 and the editor tickets).
 pub mod edit;
+// The player's extras and the picture viewer (#41).
+pub mod pictures;
+pub mod seek_bar;
+pub mod sound_choice;
+
+// Posting to sites (#53 and the tickets that add a site).
+pub mod posting;
 
 // Instant replay on disk (#82).
 pub mod replay_disk;

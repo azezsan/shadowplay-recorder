@@ -1,6 +1,8 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, and above that
-//! the share panel.
+//! shown, above both the player while a video is open or the picture
+//! viewer while a screenshot is, above those the editor while a video is
+//! edited, above them the share panel, and above everything the card
+//! that sends to a phone.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -28,7 +30,15 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
+use crate::share::phone::{PhoneEvent, PhoneView};
 use crate::share::{ShareEvent, ShareView};
+use crate::viewer::PictureView;
+// The editor (#61).
+use crate::editor::{EditorEvent, EditorView};
+
+// Posting (#53).
+use crate::pages::accounts::{self, AccountsPage};
+use crate::posting::line::{self, PostLine};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -66,12 +76,28 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over the sidebar and the page while a screenshot is open
+    /// (#41).
+    viewer: Entity<PictureView>,
+    _asked_in_the_viewer: Subscription,
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
     /// What became of the last save of a clip, for a few seconds.
     confirmation: Entity<instant_replay::Shown>,
     _confirmation_changed: Subscription,
+    /// Drawn over the pages and the player while a video is edited (#61).
+    editor: Entity<EditorView>,
+    _editor_closed: Subscription,
+    // Send to phone (#51).
+    /// The card with the QR code, drawn over everything, the share panel
+    /// too.
+    phone: Entity<PhoneView>,
+    _phone_closed: Subscription,
+
+    // Posting (#53).
+    /// The status line under the pages, while there is a post.
+    post_line: Entity<PostLine>,
 }
 
 impl MainWindow {
@@ -98,8 +124,10 @@ impl MainWindow {
             )
         });
         let share_settings = settings.clone();
+        let (editor_settings, editor_files) = (settings.clone(), library_files.clone());
         let replay_settings = settings.clone();
         let confirmation = Confirmation::of(cx);
+        let phone_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
@@ -145,6 +173,12 @@ impl MainWindow {
                 IconName::Rewind,
                 cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
             ),
+            // The sites' accounts (#53).
+            Page::new(
+                accounts::PAGE,
+                IconName::CircleUser,
+                cx.new(AccountsPage::new),
+            ),
         ];
         // A video asked for before the window opened is taken by the
         // player as it is made.
@@ -158,6 +192,19 @@ impl MainWindow {
                 if event.request == crate::player::ItemRequest::Share {
                     return crate::share::open(event.path.clone(), cx);
                 }
+                // Editing is the editor's (#61). The player plays only
+                // what is here, so there is nothing to download.
+                if event.request == crate::player::ItemRequest::Edit {
+                    return crate::editor::open(event.path.clone(), cx);
+                }
+                library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
+        // The picture viewer (#41) asks about its item the same way.
+        let viewer = cx.new(PictureView::new);
+        let asked_in_the_viewer = cx.subscribe(&viewer, {
+            let library = library.clone();
+            move |_, event: &PlayerEvent, cx| {
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
@@ -170,6 +217,27 @@ impl MainWindow {
                 ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
+        // The editor (#61), and the player under it getting the keyboard
+        // and the sound back when it is left.
+        let editor = cx.new(|cx| EditorView::new(editor_settings, editor_files, cx));
+        let editor_closed = cx.subscribe(&editor, {
+            let player = player.clone();
+            move |_, event: &EditorEvent, cx| match event {
+                EditorEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
+        // Send to phone (#51). What was under the card gets the keyboard
+        // back when it closes: the share panel, or else the player.
+        let phone = cx.new(|cx| PhoneView::new(phone_settings, cx));
+        let phone_closed = cx.subscribe(&phone, {
+            let (share, player) = (share.clone(), player.clone());
+            move |_, event: &PhoneEvent, cx| match event {
+                PhoneEvent::Closed if share.read(cx).is_open() => {
+                    share.update(cx, ShareView::uncovered);
+                }
+                PhoneEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
         cx.new(|cx| Self {
             pages,
             shown: 0,
@@ -177,10 +245,17 @@ impl MainWindow {
             settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
+            viewer,
+            _asked_in_the_viewer: asked_in_the_viewer,
             share,
             _share_closed: share_closed,
             _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
             confirmation,
+            editor,
+            _editor_closed: editor_closed,
+            phone,
+            _phone_closed: phone_closed,
+            post_line: cx.new(|cx| PostLine::new(line::MAIN, cx)),
         })
     }
 
@@ -251,12 +326,22 @@ impl Render for MainWindow {
                             .child(self.pages[self.shown].view.clone()),
                     ),
             );
+        // The pages, and under them the line that follows a post (#53).
+        let pages = v_flex()
+            .size_full()
+            .child(div().flex_1().min_h_0().w_full().child(pages))
+            .child(self.post_line.clone());
         div()
             .relative()
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.viewer.clone())
+            // The editor (#61) is over the player and under the share
+            // panel.
+            .child(self.editor.clone())
             .child(self.share.clone())
+            .child(self.phone.clone())
     }
 }
 

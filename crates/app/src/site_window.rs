@@ -46,6 +46,8 @@ enum Job {
     Place(Placement),
     /// Answer a driver's requests until it lets go.
     Serve(Receiver<Request>),
+    /// Close the window: the sign-in is done, or the site is signed out of.
+    Close,
 }
 
 /// Sets where the sites' profile folders go. Call once, before [`open`].
@@ -87,6 +89,24 @@ pub fn open(site: &Site, address: Option<&str>, placement: Placement, cx: &mut A
     remote
 }
 
+/// Closes `site`'s window if it has one. Its profile folder is let go of a
+/// moment later, when the browser's own processes have ended.
+pub fn close(site: &Site, cx: &mut App) {
+    if !cx.has_global::<SiteWindows>() {
+        return;
+    }
+    if let Some(jobs) = cx.global_mut::<SiteWindows>().open.remove(&site.name) {
+        let _ = jobs.try_send(Job::Close);
+    }
+}
+
+/// The folder `site`'s sign-in and cache are kept in. `None` on a PC with
+/// no data folder, where no site window can open.
+pub fn profile_folder(site: &Site, cx: &App) -> Option<PathBuf> {
+    let windows = cx.try_global::<SiteWindows>()?;
+    Some(site.profile_folder(&windows.data_folder))
+}
+
 /// Opens the window and does its jobs for as long as it is open.
 async fn run_window(name: String, profile_folder: PathBuf, todo: Receiver<Job>, cx: &mut AsyncApp) {
     let options = cx.update(|cx| WindowOptions {
@@ -125,11 +145,15 @@ async fn run_window(name: String, profile_folder: PathBuf, todo: Receiver<Job>, 
                 }
                 Job::Place(placement) => show_at(placement, window),
                 Job::Serve(requests) => {
+                    // The page closes the channel when its window goes,
+                    // which is how the driver learns of it.
+                    let _ = page.update(cx, |page, _| page.served.push(requests.clone()));
                     let page = page.clone();
                     window
                         .spawn(cx, async move |cx| serve(requests, page, cx).await)
                         .detach();
                 }
+                Job::Close => window.remove_window(),
             })
         });
         if done.is_err() {
@@ -177,11 +201,17 @@ struct SitePage {
     /// The window's jobs, closed with the window so that [`open`] knows to
     /// open a new one.
     jobs: Receiver<Job>,
+    /// The drivers' requests, closed with the window so that each driver
+    /// knows its window is gone.
+    served: Vec<Receiver<Request>>,
 }
 
 impl Drop for SitePage {
     fn drop(&mut self) {
         self.jobs.close();
+        for requests in &self.served {
+            requests.close();
+        }
     }
 }
 
@@ -190,7 +220,11 @@ impl SitePage {
         let view = SiteView::open(window, profile_folder, viewport(window))
             .inspect_err(|error| log::error!("could not open a site's page: {error}"))
             .ok();
-        Self { view, jobs }
+        Self {
+            view,
+            jobs,
+            served: Vec::new(),
+        }
     }
 
     fn load(&self, address: &str) {
@@ -344,6 +378,27 @@ mod tests {
 
         open_site("x", Placement::OnScreen, cx);
 
+        assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_site_window_is_closed_from_code_and_its_driver_hears_of_it(cx: &mut TestAppContext) {
+        let data = start(cx);
+        let remote = open_site("x", Placement::OnScreen, cx);
+        let site = Site::new("x", "x.example");
+        assert!(!remote.is_closed());
+
+        cx.update(|cx| close(&site, cx));
+        cx.run_until_parked();
+
+        assert!(cx.windows().is_empty());
+        assert!(remote.is_closed());
+        assert_eq!(
+            cx.update(|cx| profile_folder(&site, cx)),
+            Some(data.path().join("sites").join("x"))
+        );
+        // Asked for again, it opens anew.
+        open_site("x", Placement::OnScreen, cx);
         assert_eq!(cx.windows().len(), 1);
     }
 

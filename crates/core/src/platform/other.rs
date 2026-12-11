@@ -245,9 +245,45 @@ pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
     None
 }
 
+// Sharing: a file dragged into another app (#50).
+
+pub fn drag_file_out(_file: &std::path::Path) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a file can be dragged into another app only on Windows",
+    ))
+}
+
 // Instant replay (#81).
 pub fn memory() -> Option<crate::instant_replay::Memory> {
     None
+}
+
+// Send to phone (#51).
+
+pub fn network_adapters() -> Vec<crate::share::phone::Adapter> {
+    // What agents run the app on: the address the system would send
+    // from, found by aiming a socket at an address kept for examples.
+    // Nothing is sent.
+    let address = std::net::UdpSocket::bind("0.0.0.0:0").and_then(|socket| {
+        socket.connect("192.0.2.1:9")?;
+        socket.local_addr()
+    });
+    match address {
+        Ok(std::net::SocketAddr::V4(address)) => vec![crate::share::phone::Adapter {
+            name: "default route".into(),
+            description: String::new(),
+            up: true,
+            tunnel: false,
+            gateway: true,
+            addresses: vec![*address.ip()],
+        }],
+        _ => Vec::new(),
+    }
+}
+
+pub fn hide_window_from_capture(_window: isize, _hidden: bool) -> bool {
+    false
 }
 
 // Instant replay on disk (#82).

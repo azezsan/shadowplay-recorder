@@ -7587,6 +7587,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7919,6 +7925,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "log",
+ "raw-window-handle",
  "recorder-core",
  "recorder-media",
  "recorder-render",
@@ -7934,13 +7941,16 @@ name = "recorder-core"
 version = "0.1.1"
 dependencies = [
  "aes-gcm",
+ "getrandom 0.4.3",
  "jiff 1.1.1",
  "log",
  "notify",
+ "qrcode",
  "regex",
  "rusqlite",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "specta",
  "tempfile",
  "tungstenite",
@@ -7984,6 +7994,7 @@ dependencies = [
  "log",
  "recorder-core",
  "recorder-media",
+ "tempfile",
  "wgpu 31.0.1",
 ]
 
@@ -8769,6 +8780,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

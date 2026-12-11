@@ -9,6 +9,11 @@
 //!   queue of pictures, and hands out the picture that belongs to the
 //!   sound being heard.
 //! - [`SoundOut`] is the system's sound output, fed by a player.
+//! - [`PartsDecoder`] decodes stretches of a file as one unbroken video,
+//!   and [`Player::open_parts`] plays them: an edit's preview.
+//! - An export is written by [`copy_parts`] (nothing decoded) or by a
+//!   [`FileEncoder`] (H.264 with AAC), with [`SoundReader`] to read every
+//!   sound track and [`KeyFrames`] to say where a copy may start.
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //! - [`copy`] makes the copies of a video that are shared: a part cut out
 //!   as it is, or re-encoded to fit a size.
@@ -20,11 +25,16 @@
 
 // Sharing (#49).
 pub mod copy;
+mod copy_parts;
 mod decoder;
+mod encoder;
 mod facts;
+mod key_frames;
+mod parts;
 mod player;
 pub mod shutter;
 mod sound_out;
+mod sound_reader;
 #[cfg(feature = "test-support")]
 pub mod testing;
 // Clips from instant replay kept on disk (#82).
@@ -46,6 +56,14 @@ pub use sound_out::SoundOut;
 // The renderer's side of decoding (#60).
 pub use decoder::HdrSignal;
 pub use player::PictureFinish;
+
+// The editor's side (#61): the parts of a video as one.
+pub use parts::{Decoding, PartsDecoder};
+// And what an export is written with.
+pub use copy_parts::{Finished, copy_parts};
+pub use encoder::{EncodeSettings, EncodedSound, FileEncoder};
+pub use key_frames::KeyFrames;
+pub use sound_reader::SoundReader;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,8 +109,13 @@ pub fn open(path: &Path) -> Result<Media, Error> {
     })
 }
 
-/// Sets FFmpeg up, once.
-pub(crate) fn set_up() {
+pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
+    start_ffmpeg();
+    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
+}
+
+/// FFmpeg's first call, made once before anything else is asked of it.
+pub(crate) fn start_ffmpeg() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         // Registers nothing in a current FFmpeg, but is the library's
@@ -101,9 +124,4 @@ pub(crate) fn set_up() {
         let _ = ffmpeg::init();
         ffmpeg::log::set_level(ffmpeg::log::Level::Fatal);
     });
-}
-
-pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
-    set_up();
-    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
 }

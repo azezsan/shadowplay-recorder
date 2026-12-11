@@ -36,6 +36,7 @@ So the app depends on `gpui-kit = "=0.13.0"` alone. The Kit pins its GPUI to an 
 - **`App::open_with_system(path)`** opens a folder in the file manager.
 - **`App::prompt_for_paths(PathPromptOptions)`** shows the OS's own folder or file picker and answers on a channel: `None` when it was cancelled. It takes no starting folder and no file-type filter, so the settings page's pickers have neither.
 - **The clipboard takes text and pictures, not files.** `ClipboardEntry::ExternalPaths` is ignored when written, on Windows and macOS. Putting a file there is the core's own platform code (`docs/apis/clipboard.md`).
+- **A file cannot be dragged out of the window.** On Windows an outgoing drag of files does nothing, so the system's drag is started by the core (`docs/apis/drag-out.md`). GPUI's `on_drag` is for drags that stay inside the window and is not used for this.
 - **A drag is followed with the window's mouse events.** `canvas` records where an element was drawn, and `Window::on_mouse_event` registered while it is painted hears moves and releases wherever the pointer goes. The share panel's trim strip works this way; an element's own `on_mouse_move` stops when the pointer leaves it.
 - **A plain button's selected look is not told to assistive technology,** so a test cannot read it either. A choice of one among several is wrapped in an element with a role and `aria_selected`.
 - **A page scrolls its own content.** The window gives a page the space beside the sidebar and no scrolling, so a page can keep a part of itself, such as a save button, in view.
@@ -78,6 +79,16 @@ What the player (`crates/app/src/player/mod.rs`) leans on:
 - **A popup menu gives the keyboard back to its button** when it closes. The player's speed menu puts it back on the player itself in each entry's `on_click`.
 - **`App::reveal_path(path)`** shows a file in the file manager, selected.
 - **`Context::on_release`** runs when a view is dropped, with the app at hand. The player uses it to stop the sound when the window is closed on a playing video.
+
+## The player's extras and the picture viewer
+
+- **Where an element was drawn** is not something a view can ask for. The player's seek bar holds a `canvas` that fills it, whose prepaint closure writes its `Bounds` into a cell the view keeps; a mouse move is then turned into a place on the bar. An absolutely placed child with no `top`/`left` is laid out after its siblings, not over them, so the canvas is pinned with `.top_0().left_0()`.
+- **`relative(fraction)`** as a `left` places a child at that share of its parent's width: the seek bar's ticks.
+- **`RenderImage::size(0)`** is a picture's size in pixels.
+- **The clipboard** is `App::write_to_clipboard(ClipboardItem { entries })`. An entry is text, a picture (`Image::from_bytes(ImageFormat::Png, bytes)`) or files (`ExternalPaths`). On Windows the files entry is skipped, which is why the picture viewer's Copy goes through the core there (`docs/apis/windows-clipboard.md`). On macOS an item with two entries has not been tried on the real pasteboard.
+- **The test platform's clipboard** keeps the item as written: `TestAppContext::read_from_clipboard` gives every entry back.
+- **Work started with `background_spawn` or `spawn` does not run in a test until the executor is driven** (`run_until_parked`). A test can look at the window between a click and that, which is how the viewer's thumbnail-then-picture order is tested.
+- **`Window::blur`** gives up the keyboard, so the library page takes it again when the viewer closes.
 
 ## Testing
 

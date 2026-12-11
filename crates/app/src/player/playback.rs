@@ -22,9 +22,11 @@
 //! the last one in [`Playback::close`]: a view must call that when it is
 //! done with a video, since dropping the value cannot reach GPUI.
 
-use std::path::Path;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use gpui_kit::{App, RenderImage, Window};
 use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
@@ -36,7 +38,11 @@ pub struct Playback {
     player: Player,
     /// The picture on show.
     picture: Option<Arc<RenderImage>>,
+    /// When the video first shows the picture on show (#61).
+    starts: Option<Duration>,
     heard: bool,
+    /// The video's file, for opening it again on another sound track.
+    video: PathBuf,
     /// The room the window has for a picture, which the renderer on the
     /// decoder thread reads.
     room: Room,
@@ -92,14 +98,44 @@ fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
     })
 }
 
+/// A player of `video` whose pictures the renderer draws, no larger than
+/// the room, or undrawn where there is no renderer.
+fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::open_through(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::open(video, options),
+    }
+}
+
 impl Playback {
     /// Opens `video` paused on its first picture. A `heard` video plays
     /// through the app's sound output in place of whatever played there,
     /// at the remembered volume; one that is not is silent and leaves the
     /// output alone.
     pub fn open(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::open_at_most(video, heard, MAX_PICTURE_WIDTH, cx)
+    }
+
+    /// Opens `video` as a card's hover preview (#43): silent, looping and
+    /// already playing, its pictures decoded no wider than `widest`
+    /// pixels, so that showing them costs the page little.
+    pub fn open_hover_preview(video: &Path, widest: u32, cx: &mut App) -> Result<Self, Error> {
+        let playback = Self::open_at_most(video, false, widest.max(1), cx)?;
+        playback.player.set_looping(true);
+        playback.player.play();
+        Ok(playback)
+    }
+
+    fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
+            max_width: widest,
             ..PlayerOptions::default()
         };
         if heard {
@@ -107,16 +143,7 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = match crate::renderer::shared() {
-            Some(renderer) => {
-                let options = PlayerOptions {
-                    keep_hdr: true,
-                    ..options
-                };
-                Player::open_through(video, options, drawn_by(&renderer, room.clone()))?
-            }
-            None => Player::open(video, options)?,
-        };
+        let player = player_of(video, options, &room)?;
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);
@@ -126,9 +153,40 @@ impl Playback {
         Ok(Self {
             player,
             picture: None,
+            starts: None,
             heard,
+            video: video.to_path_buf(),
             room,
         })
+    }
+
+    /// Plays the sound track `track`, counting the file's tracks from
+    /// zero, in place of the one being heard. The video goes on from where
+    /// it is, playing or paused as it was, and the picture on show stays
+    /// until the next one comes. A decoder reads one track, so the file is
+    /// opened again.
+    pub fn set_sound_track(&mut self, track: usize, cx: &mut App) -> Result<(), Error> {
+        let options = PlayerOptions {
+            sound: if self.heard { sound::format(cx) } else { None },
+            sound_track: track,
+            ..PlayerOptions::default()
+        };
+        let player = player_of(&self.video, options, &self.room)?;
+        let old = &self.player;
+        player.set_speed(old.speed());
+        player.set_looping(old.is_looping());
+        player.set_volume(old.volume());
+        player.set_muted(old.is_muted());
+        player.seek(old.position());
+        let playing = old.is_playing();
+        if self.heard {
+            sound::connect(Some(player.sound_feed()), cx);
+        }
+        if playing {
+            player.play();
+        }
+        self.player = player;
+        Ok(())
     }
 
     /// The video's player: play, pause, seek, step, speed and the rest.
@@ -144,6 +202,7 @@ impl Playback {
     pub fn follow_the_clock(&mut self, window: &mut Window) -> bool {
         self.room.set(room_in(window));
         if let Some(picture) = self.player.take_picture() {
+            self.starts = Some(picture.starts);
             let old = self.picture.replace(render_image(picture));
             if let Some(old) = old {
                 // Without this GPUI keeps every picture's texture.
@@ -178,6 +237,53 @@ impl Playback {
         if let Some(picture) = self.picture {
             cx.drop_image(picture, None);
         }
+    }
+}
+
+// The editor's preview (#61).
+impl Playback {
+    /// Opens `parts` of `video`, each a stretch of time in the file, to
+    /// play one after another as one video: paused on the first picture
+    /// and heard, as [`open`](Self::open) does a whole video. Every time
+    /// its player takes or gives is a time in that result.
+    pub fn open_parts(
+        video: &Path,
+        parts: Vec<Range<Duration>>,
+        cx: &mut App,
+    ) -> Result<Self, Error> {
+        // Whatever played before stops before this starts.
+        sound::connect(None, cx);
+        let room = Room::unknown();
+        let renderer = crate::renderer::shared();
+        let options = PlayerOptions {
+            sound: sound::format(cx),
+            keep_hdr: renderer.is_some(),
+            ..PlayerOptions::default()
+        };
+        let finish = match &renderer {
+            Some(renderer) => drawn_by(renderer, room.clone()),
+            None => Box::new(|picture| picture),
+        };
+        let player = Player::open_parts(video, options, parts, finish)?;
+        let loudness = sound::loudness(cx);
+        player.set_volume(loudness.volume);
+        player.set_muted(loudness.muted);
+        sound::connect(Some(player.sound_feed()), cx);
+        Ok(Self {
+            player,
+            picture: None,
+            starts: None,
+            heard: true,
+            video: video.to_path_buf(),
+            room,
+        })
+    }
+
+    /// When the video first shows the picture on show: where a cut made
+    /// "here" belongs. `None` while the picture for where the video was
+    /// opened or moved to is still on its way.
+    pub fn shown_from(&self) -> Option<Duration> {
+        self.starts.filter(|_| !self.player.picture_due())
     }
 }
 
@@ -269,6 +375,37 @@ mod tests {
             colour[0] > 200 && colour[1] < 60 && colour[2] < 60,
             "{colour:?}"
         );
+    }
+
+    // #43
+    #[gpui_kit::test]
+    fn a_hover_preview_s_pictures_are_no_wider_than_asked(cx: &mut gpui_kit::TestAppContext) {
+        let file = TestVideo {
+            width: 1280,
+            height: 720,
+            seconds: 1,
+            sound_tracks: 1,
+            ..TestVideo::new(TestCodec::H264)
+        }
+        .make();
+
+        let playback = cx
+            .update(|cx| Playback::open_hover_preview(file.path(), 320, cx))
+            .unwrap();
+
+        let started = Instant::now();
+        let picture = loop {
+            if let Some(picture) = playback.player().take_picture() {
+                break picture;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(Size::of(&picture), Size::new(320, 180));
+        assert!(playback.player().is_looping());
+        assert!(playback.player().is_playing());
+        assert!(!playback.heard, "a hover preview is silent");
+        cx.update(|cx| playback.close(cx));
     }
 
     #[test]

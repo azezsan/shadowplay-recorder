@@ -266,6 +266,10 @@ _Avoid_: Database, catalogue
 The small picture on an item's card, made by the app from the file and cached in the app's data folder.
 _Avoid_: Preview, poster
 
+**Hover preview**:
+The silent, looping video a card plays in place of its thumbnail while the pointer rests on it.
+_Avoid_: Preview (alone), live thumbnail
+
 **Card**:
 One item as the library page shows it: its thumbnail, title, when it was made and its size.
 _Avoid_: Tile, cell
@@ -309,6 +313,22 @@ _Avoid_: Timeline, scrubber
 The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
 _Avoid_: Preset, quality
 
+**Drag out**:
+Dragging a card of the library, or the handle in the share panel's Copy tile, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
+_Avoid_: Export, drop
+
+**Send to phone**:
+Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
+_Avoid_: Phone transfer, AirDrop, cast
+
+**Phone card**:
+What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
+_Avoid_: QR dialog, phone panel
+
+**Code**:
+The QR code on the phone card and the one-time address it stands for. It is good for ten minutes and for the first phone that opens it.
+_Avoid_: Link, token, PIN
+
 ### Playing
 
 **Picture**:
@@ -328,8 +348,16 @@ The view that plays one video over the whole window, opened from a card of the l
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
-The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides while a video plays and the mouse rests.
 _Avoid_: Toolbar, control strip
+
+**Sound menu**:
+The player's choice of which sound track is heard: all sounds, or one named track. It is there only for a video with several sound tracks.
+_Avoid_: Audio menu, track picker
+
+**Picture viewer**:
+The view that shows one screenshot over the whole window, opened from a card of the library and closed back to it. Videos open in the player instead.
+_Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:
 How many times as fast as it was recorded a video plays. 1 is as recorded.
@@ -369,6 +397,18 @@ _Avoid_: Script, recipe, flow
 Leaving the post to the user, with the site window up, after a required step ran out of time.
 _Avoid_: Fallback, manual mode
 
+**Account**:
+A site's sign-in as the accounts page shows it: connected, not connected, checking, or needing a sign-in again. The sign-in itself is in the site's profile folder; the app keeps one word about it.
+_Avoid_: Login, session, credentials
+
+**Caption**:
+The text a post goes out with. Its box starts with a hashtag made from the game's name and the user's saved hashtags.
+_Avoid_: Description, message
+
+**Status line**:
+The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line.
+_Avoid_: Progress bar, toast, banner
+
 ### Editing
 
 **Edit**:
@@ -382,6 +422,22 @@ _Avoid_: Segment, clip
 **Draft**:
 An edit the app saved by itself for one video, offered again when that video is reopened.
 _Avoid_: Autosave, project
+
+**Cut**:
+A place in an edit where one part ends and the next begins. Split makes one at the playhead.
+_Avoid_: Split point, marker
+
+**Playhead**:
+The time in the edit that the editor's preview shows, and where Split cuts.
+_Avoid_: Cursor, scrubber
+
+**Footage**:
+The stretches of the source video an edit keeps, in order, with parts that follow each other in the source joined. Two edits with the same footage show the same pictures.
+_Avoid_: Ranges, content
+
+**Key frame**:
+A picture in a video file that can be decoded by itself. A copy without re-encoding can only begin on one.
+_Avoid_: I-frame, sync point
 
 **Export**:
 The video file written from an edit.

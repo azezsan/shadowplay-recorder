@@ -20,11 +20,16 @@
 //! the Recycle Bin (a [`Bin`]) and [`delete_permanently`] does what it
 //! says. The rules that keep a file from being lost are in `actions.rs`.
 //!
+//! [`HoverPreview`] is the rule for the video a card plays while the
+//! pointer rests on it.
+//!
 //! Nothing here opens a video. What is slow to read from one (its length,
 //! its picture's size) is read by the caller for the cards on screen and
 //! handed to [`Index::remember`].
 
 mod actions;
+// #43
+mod hover;
 mod index;
 mod listing;
 mod scan;
@@ -48,6 +53,8 @@ pub use text::{length_text, size_text, when_text};
 pub use text::match_text;
 pub use thumbnails::{THUMBNAIL_HEIGHT, THUMBNAIL_WIDTH, THUMBNAILS_HELD, Thumbnails};
 pub use watch::{QUIET, Watcher, watch};
+// #43
+pub use hover::{HOVER_PREVIEW_WIDTH, HoverPreview, REST, Rest};
 
 /// What a library item is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -184,7 +191,7 @@ pub fn match_id_in_name(path: &Path) -> Option<String> {
 }
 
 /// What the editor adds to the name of the video an export was made from.
-const EDITED: &str = " (edited)";
+pub(crate) const EDITED: &str = " (edited)";
 
 /// A file's kind when the index does not know what made it: a picture is a
 /// screenshot, a video the editor named is an export, any other video is a

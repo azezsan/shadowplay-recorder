@@ -25,6 +25,13 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 ureq = { version = "3", default-features = false }
 # Writes the report. Only the one compression a report uses.
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Send to phone (#51): the one-time address's random bytes, from the
+# system, and the QR code that shows the address.
+getrandom = "0.4"
+qrcode = { version = "0.15", default-features = false }
+# Drafts (#62): says which item of a stored edit could not be read, so that
+# it alone is left out.
+serde_path_to_error = "0.1"
 
 # Instant replay's ring file (#82): AES-256-GCM for its blocks, and the
 # wiping of its key from memory. See docs/apis/replay-ring.md.
@@ -61,6 +68,12 @@ windows = { version = "0.62", features = [
   # A file on the clipboard, for sharing.
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  # A file dragged into another app (`docs/apis/drag-out.md`).
+  "Win32_System_Ole",
+  # Send to phone (#51): the PC's network adapters.
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
   # Instant replay's ring file (#82): the key wrapped for the Windows
   # account, and whether a disk is an SSD.
   "Win32_Security_Cryptography",
