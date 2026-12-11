@@ -1013,7 +1013,7 @@ mod tests {
         let scope = in_cloud(&items, Provider::Dropbox, &pc);
         enforce_size_cap(dir.path(), scope, 6 * MIB, None);
 
-        assert_eq!(pc.freed(), [oldest.clone()]);
+        assert_eq!(pc.freed(), std::slice::from_ref(&oldest));
         assert!(oldest.exists());
     }
 

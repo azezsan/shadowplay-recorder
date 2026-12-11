@@ -348,7 +348,7 @@ mod tests {
 
         free_up(&settings_in(root.path()), &library, &file);
 
-        assert_eq!(pc.freed(), [file.clone()]);
+        assert_eq!(pc.freed(), std::slice::from_ref(&file));
         let items = library.items(root.path()).unwrap();
         assert_eq!(items[0].presence, Presence::OnlineOnly);
         assert!(library.thumbnails.file(&items[0]).exists());

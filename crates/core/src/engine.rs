@@ -2826,7 +2826,7 @@ mod tests {
 
         play_and_close(&mut f);
 
-        assert_eq!(pc.freed(), [old.clone()]);
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
         assert!(old.exists() && new.exists());
         assert_eq!(
             lines_with(log::Level::Info, "size cap"),
@@ -2852,7 +2852,7 @@ mod tests {
         let storage = f.run(1).storage.unwrap();
 
         assert!(!storage.short);
-        assert_eq!(pc.freed(), [old.clone()]);
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
         assert!(old.exists() && new.exists());
     }
 
