@@ -2,26 +2,32 @@
 //! its file, what the picture viewer's keys ask for, and how a picture is
 //! laid out for Windows's clipboard.
 //!
-//! A saved picture is named like a screenshot and sits beside the video it
-//! came from, in that game's folder:
+//! A saved picture is named like a screenshot and goes in the folder of
+//! the video's game:
 //!
 //! `<recordings folder>\<Game>\<Game> yyyy-MM-dd HH-mm-ss[ (n)].png`
 //!
-//! The time is when it was saved. The game is the name of the folder the
-//! video is in, which is how the recordings folder names a game.
+//! The time is when it was saved. The game is the game's folder the video
+//! is in, at any depth, which is how the recordings folder names a game.
+//! A video in the Shared folder, or loose in the recordings folder, is of
+//! the game its name starts with. A video outside the recordings folder
+//! has its picture put beside it, named after its folder.
 //!
 //! Copying a picture puts two things on the clipboard: the picture, for an
 //! app that pastes pictures, and its file, for one that pastes files.
 //! [`clipboard_bitmap`] and [`clipboard_files`] are the bytes Windows wants
 //! for each; the call that hands them over is `platform::copy_picture`.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use jiff::tz::TimeZone;
+use regex::Regex;
 
-use crate::recording_name;
+use crate::{recording_name, share};
 
 /// The ending of a saved picture's file.
 pub const SAVED_PICTURE_EXTENSION: &str = "png";
@@ -30,28 +36,75 @@ const MOST_PARTS: u32 = 99;
 /// The game of a video that is in no folder.
 const NO_GAME: &str = "Screenshot";
 
-/// The name, without its ending, of a picture saved at `now` from `video`.
-pub fn saved_picture_stem(video: &Path, now: SystemTime, zone: &TimeZone) -> String {
-    let game = video
-        .parent()
-        .and_then(Path::file_name)
-        .map(|folder| folder.to_string_lossy().into_owned())
-        .filter(|folder| !folder.trim().is_empty())
-        .unwrap_or_else(|| NO_GAME.to_string());
-    recording_name::stem(&game, now, zone, None)
+/// The game `video` is of, and the folder a picture saved from it goes
+/// in. `root` is the recordings folder.
+fn game_of(video: &Path, root: Option<&Path>) -> (String, PathBuf) {
+    let beside = video.parent().unwrap_or(Path::new("")).to_path_buf();
+    let under_root = root.and_then(|root| Some((root, video.strip_prefix(root).ok()?)));
+    let Some((root, inside)) = under_root else {
+        let game = beside
+            .file_name()
+            .map(|folder| folder.to_string_lossy().into_owned())
+            .filter(|folder| !folder.trim().is_empty())
+            .unwrap_or_else(|| NO_GAME.to_string());
+        return (game, beside);
+    };
+    let mut folders = inside.components();
+    folders.next_back();
+    let first = folders
+        .next()
+        .map(|folder| folder.as_os_str().to_string_lossy().into_owned());
+    let game = match first {
+        Some(folder) if folder != share::FOLDER => folder,
+        // The Shared folder, or none: the game the name starts with.
+        _ => game_in_name(video),
+    };
+    let folder = root.join(recording_name::game_folder(&game));
+    (game, folder)
 }
 
-/// Gives the finished picture file `written` its name beside `video`. A
-/// taken name gets " (2)", " (3)" and so on: nothing is ever replaced.
-/// Returns where the picture is now.
+/// The game a video's name starts with: a recording's, an export's or a
+/// shared copy's, all of which begin with the recording's name.
+fn game_in_name(video: &Path) -> String {
+    static DATED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(.+?) \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}\b").unwrap());
+    static MATCH_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+(?: |$)").unwrap());
+    let stem = video.file_stem().unwrap_or_default().to_string_lossy();
+    if let Some(name) = DATED.captures(&stem) {
+        return name[1].to_string();
+    }
+    // Today's app names a match recording with its match id alone.
+    if MATCH_ID.is_match(&stem) {
+        return crate::game::DEADLOCK.name.to_string();
+    }
+    NO_GAME.to_string()
+}
+
+/// The name, without its ending, of a picture saved at `now` from `video`.
+/// `root` is the recordings folder.
+pub fn saved_picture_stem(
+    video: &Path,
+    root: Option<&Path>,
+    now: SystemTime,
+    zone: &TimeZone,
+) -> String {
+    recording_name::stem(&game_of(video, root).0, now, zone, None)
+}
+
+/// Gives the finished picture file `written` its name in the folder of
+/// `video`'s game; `root` is the recordings folder. A taken name gets
+/// " (2)", " (3)" and so on: nothing is ever replaced. Returns where the
+/// picture is now.
 pub fn place_saved_picture(
     written: &Path,
     video: &Path,
+    root: Option<&Path>,
     now: SystemTime,
     zone: &TimeZone,
 ) -> io::Result<PathBuf> {
-    let folder = video.parent().unwrap_or(Path::new(""));
-    let stem = saved_picture_stem(video, now, zone);
+    let (game, folder) = game_of(video, root);
+    fs::create_dir_all(&folder)?;
+    let stem = recording_name::stem(&game, now, zone, None);
     for part in 1..=MOST_PARTS {
         let name = match part {
             1 => format!("{stem}.{SAVED_PICTURE_EXTENSION}"),
@@ -156,7 +209,6 @@ pub fn clipboard_files(file: &Path) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::time::Duration;
 
     use super::*;
@@ -172,9 +224,45 @@ mod tests {
             .join("Deadlock")
             .join("the pentakill 2026-12-01 10-00-00 match 81038409.mp4");
 
-        let stem = saved_picture_stem(&video, eighth_of_december(), &TimeZone::UTC);
+        let stem = saved_picture_stem(&video, None, eighth_of_december(), &TimeZone::UTC);
 
         assert_eq!(stem, "Deadlock 2026-12-08 19-03-00");
+    }
+
+    #[test]
+    fn a_picture_of_a_shared_copy_or_of_a_video_in_a_subfolder_goes_in_its_game_s_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let shared = root.join("Shared");
+        let older = root.join("Elden Ring").join("older");
+        fs::create_dir_all(&shared).unwrap();
+        fs::create_dir_all(&older).unwrap();
+        let save = |video: PathBuf| {
+            let written = root.join("picture.part");
+            fs::write(&written, b"picture").unwrap();
+            let at = eighth_of_december();
+            place_saved_picture(&written, &video, Some(root), at, &TimeZone::UTC).unwrap()
+        };
+
+        let copy = shared.join("Deadlock 2026-12-01 10-00-00 match 42 (0.05.0-0.17.3) 1f2e3d4c 20 MB.mp4");
+        let in_a_subfolder = older.join("the boss.mp4");
+
+        assert_eq!(
+            save(copy),
+            root.join("Deadlock").join("Deadlock 2026-12-08 19-03-00.png")
+        );
+        assert_eq!(
+            save(in_a_subfolder),
+            root.join("Elden Ring").join("Elden Ring 2026-12-08 19-03-00.png")
+        );
+        // Outside the recordings folder it goes beside the video.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let video = elsewhere.path().join("Clips").join("x.mp4");
+        fs::create_dir_all(video.parent().unwrap()).unwrap();
+        assert_eq!(
+            save(video),
+            elsewhere.path().join("Clips").join("Clips 2026-12-08 19-03-00.png")
+        );
     }
 
     #[test]
@@ -186,7 +274,8 @@ mod tests {
         let save = |bytes: &[u8]| {
             let written = game.join("picture.part");
             fs::write(&written, bytes).unwrap();
-            place_saved_picture(&written, &video, eighth_of_december(), &TimeZone::UTC).unwrap()
+            place_saved_picture(&written, &video, None, eighth_of_december(), &TimeZone::UTC)
+                .unwrap()
         };
 
         let first = save(b"first");

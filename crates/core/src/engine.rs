@@ -308,26 +308,18 @@ fn working_clip_name(folder: &Path) -> PathBuf {
 
 /// Gives the whole clip at `working` the name `name` in `folder`, or
 /// `name (2)` and so on: the first that no file has at this moment. It
-/// never replaces a file: the name is taken with a new empty file first,
-/// which only the clip then replaces.
+/// never replaces a file (`recording_name::move_without_replacing`).
 fn name_clip(working: &Path, folder: &Path, name: &str) -> std::io::Result<PathBuf> {
     for n in 1.. {
         let file = match n {
             1 => folder.join(format!("{name}.mp4")),
             n => folder.join(format!("{name} ({n}).mp4")),
         };
-        match std::fs::File::create_new(&file) {
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+        match recording_name::move_without_replacing(working, &file) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
-        return match std::fs::rename(working, &file) {
-            Ok(()) => Ok(file),
-            Err(e) => {
-                let _ = std::fs::remove_file(&file);
-                Err(e)
-            }
-        };
     }
     unreachable!("some name is free")
 }
