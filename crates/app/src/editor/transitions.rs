@@ -97,14 +97,8 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
-        let opens = open.transitions.take().is_none();
-        if opens {
-            if open.zoom.is_some() {
-                self.zoom_sheet(cx);
-            }
-            if let Some(open) = &mut self.open {
-                open.transitions = Some(Sheet);
-            }
+        if open.transitions.take().is_none() {
+            open.transitions = Some(Sheet);
         }
         cx.notify();
     }

@@ -256,15 +256,16 @@ impl EditorView {
             }
             (Request::StepBack, Some(_)) => self.let_go_of_text(),
             // The zoom sheet, the colours panel (#68), the transitions
-            // sheet (#71), the speed sheet (#64) and the sound sheet (#70)
-            // take the text panel's place.
+            // sheet (#71), the speed sheet (#64), the sound sheet (#70)
+            // and the 9:16 sheet (#67) take the text panel's place.
             (
                 Request::ZoomSheet
                 | Request::Colours
                 | Request::TransitionSheet
                 | Request::SpeedSheet
                 | Request::Hold
-                | Request::SoundSheet,
+                | Request::SoundSheet
+                | Request::VerticalSheet,
                 Some(_),
             ) => {
                 self.let_go_of_text();

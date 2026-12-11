@@ -153,6 +153,10 @@ fn seconds_text(seconds: f64) -> String {
 }
 
 impl Open {
+    pub(super) fn close_sound_sheet(&mut self) {
+        self.sound.sheet = None;
+    }
+
     /// The places of the parts the sheet's levels are for: the chosen
     /// ones, or none for the video.
     fn level_places(&self) -> Vec<usize> {
@@ -692,25 +696,5 @@ impl EditorView {
                 .h(px(CHIP_HEIGHT))
                 .children(chips),
         )
-    }
-}
-
-impl EditorView {
-    /// Another sheet beside the picture takes the sound sheet's place.
-    pub(super) fn sound_yields_to(&mut self, request: Request) {
-        let opens_another = matches!(
-            request,
-            Request::Colours
-                | Request::ZoomSheet
-                | Request::DrawZoom
-                | Request::TransitionSheet
-                | Request::SpeedSheet
-                | Request::Hold
-                | Request::Text
-                | Request::VerticalSheet
-        );
-        if opens_another && let Some(open) = &mut self.open {
-            open.sound.sheet = None;
-        }
     }
 }

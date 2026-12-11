@@ -216,6 +216,36 @@ struct Open {
     vertical: Option<vertical::Sheet>,
 }
 
+/// The sheets that open beside the picture. One is open at a time: the
+/// one that opens closes whichever was open ([`EditorView::one_sheet_beside`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    Speed,
+    Zoom,
+    Colours,
+    Transitions,
+    Sound,
+    Vertical,
+    /// The panel of a text being added (#65).
+    Text,
+}
+
+impl Beside {
+    /// The sheet `request` opens or closes, if it is one.
+    fn of(request: Request) -> Option<Self> {
+        Some(match request {
+            Request::SpeedSheet => Self::Speed,
+            Request::ZoomSheet | Request::DrawZoom => Self::Zoom,
+            Request::Colours => Self::Colours,
+            Request::TransitionSheet => Self::Transitions,
+            Request::SoundSheet => Self::Sound,
+            Request::VerticalSheet => Self::Vertical,
+            Request::Text => Self::Text,
+            _ => return None,
+        })
+    }
+}
+
 /// What became of the last export.
 #[derive(Clone, Debug, PartialEq)]
 enum Said {
@@ -403,16 +433,9 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
-        // Sound (#70): one sheet beside the picture at a time.
-        self.sound_yields_to(request);
-        // One sheet beside the picture at a time (#64): another that
-        // opens shuts the speed sheet.
-        if matches!(
-            request,
-            Request::Colours | Request::ZoomSheet | Request::DrawZoom | Request::TransitionSheet
-        ) && let Some(open) = &mut self.open
-        {
-            open.close_speed_sheet();
+        // One sheet beside the picture at a time.
+        if let Some(sheet) = Beside::of(request) {
+            self.one_sheet_beside(sheet);
         }
         // Text (#65).
         if self.ask_of_text(request, cx) {
@@ -425,10 +448,6 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
-        // Transitions (#71): one sheet beside the picture at a time.
-        if request == Request::ZoomSheet {
-            open.transitions = None;
-        }
         match request {
             Request::Split => {
                 let at = open.cut_here().as_secs_f64();
@@ -580,6 +599,32 @@ impl EditorView {
             | Request::RemoveSound(_) => {}
             // Vertical 9:16 (#67).
             Request::VerticalSheet | Request::Vertical(_) => {}
+        }
+    }
+
+    /// Closes every sheet beside the picture but `keep`, which is opening
+    /// or closing.
+    fn one_sheet_beside(&mut self, keep: Beside) {
+        if keep != Beside::Colours {
+            self.colours.close();
+        }
+        let Some(open) = &mut self.open else {
+            return;
+        };
+        if keep != Beside::Speed {
+            open.close_speed_sheet();
+        }
+        if keep != Beside::Zoom {
+            open.close_zoom_sheet();
+        }
+        if keep != Beside::Transitions {
+            open.transitions = None;
+        }
+        if keep != Beside::Sound {
+            open.close_sound_sheet();
+        }
+        if keep != Beside::Vertical {
+            open.vertical = None;
         }
     }
 

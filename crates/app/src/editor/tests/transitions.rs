@@ -273,6 +273,46 @@ fn one_sheet_is_open_at_a_time_and_escape_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_sheet_that_opens_closes_whichever_was_open(cx: &mut TestAppContext) {
+    use crate::editor::{colours, sound, vertical};
+    let sheets = [
+        SHEET,
+        colours::PANEL,
+        vertical::SHEET,
+        sound::SHEET,
+        zoom::SHEET,
+    ];
+    let open = |cx: &mut TestAppContext| -> Vec<&str> {
+        sheets
+            .into_iter()
+            .filter(|sheet| is_shown(*sheet, cx))
+            .collect()
+    };
+    let mut f = Fixture::new();
+    let video = f.put_video("Deadlock/a.mp4", 4);
+    f.edit(&video, cx);
+
+    click(TILE, cx);
+    click(colours::COLOURS, cx);
+    assert_eq!(open(cx), [colours::PANEL]);
+
+    click(vertical::TILE, cx);
+    assert_eq!(open(cx), [vertical::SHEET]);
+
+    click(sound::TILE, cx);
+    assert_eq!(open(cx), [sound::SHEET]);
+
+    click(zoom::TILE, cx);
+    assert_eq!(open(cx), [zoom::SHEET]);
+
+    click(vertical::TILE, cx);
+    assert_eq!(open(cx), [vertical::SHEET]);
+
+    click(TILE, cx);
+    assert_eq!(open(cx), [SHEET]);
+}
+
+#[gpui_kit::test]
 fn the_preview_shows_the_transition_around_the_cut(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 4);

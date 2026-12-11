@@ -204,7 +204,7 @@ impl EditorView {
         if request == Request::SpeedSheet {
             open.pacing.sheet = !open.pacing.sheet;
             open.pacing.said = None;
-            self.one_sheet(cx);
+            self.one_sheet();
             return;
         }
         let chosen = open.chosen.clone();
@@ -275,21 +275,15 @@ impl EditorView {
             if let Some(playback) = &open.playback {
                 playback.player().seek(starts);
             }
-            self.one_sheet(cx);
+            self.one_sheet();
         }
     }
 
-    /// One sheet is beside the picture at a time: the zoom sheet (#66),
-    /// the colours panel (#68) and the transitions sheet (#71) close when
+    /// One sheet is beside the picture at a time: the others close when
     /// the speed sheet has opened.
-    fn one_sheet(&mut self, cx: &mut Context<Self>) {
-        let Some(open) = self.open.as_mut().filter(|open| open.pacing.sheet) else {
-            return;
-        };
-        open.transitions = None;
-        self.colours.close();
-        if self.open.as_ref().is_some_and(|open| open.zoom.is_some()) {
-            self.zoom_sheet(cx);
+    fn one_sheet(&mut self) {
+        if self.open.as_ref().is_some_and(|open| open.pacing.sheet) {
+            self.one_sheet_beside(super::Beside::Speed);
         }
     }
 

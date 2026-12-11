@@ -82,6 +82,13 @@ pub(super) fn picture_in(area: Bounds<Pixels>, shape: f32) -> Bounds<Pixels> {
 }
 
 impl Open {
+    /// Closes the zoom sheet, and stops drawing an area if one was.
+    pub(super) fn close_zoom_sheet(&mut self) {
+        if self.zoom.take().is_some_and(|sheet| sheet.drawing) {
+            self.show();
+        }
+    }
+
     /// The parts a zoom is for: the chosen ones, or the one playing.
     fn zoom_places(&self) -> Vec<usize> {
         let chosen: Vec<usize> = self.chosen.iter().copied().collect();
