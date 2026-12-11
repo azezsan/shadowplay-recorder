@@ -232,6 +232,34 @@ fn the_sound_rows_are_taken_without_an_answer_and_the_process_goes_on() {
     );
 }
 
+// Recording lighter (#85).
+#[test]
+fn the_stand_in_takes_a_lighter_start_and_keeps_no_frame_counters() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("lighter.mp4");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Start {
+            file: file.clone(),
+            video: VideoSettings {
+                attempts: Vec::new(),
+                lighter: true,
+            },
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut process), Event::Started { .. }));
+    process.send(&Command::Progress).unwrap();
+    process.send(&Command::Stop).unwrap();
+
+    // Progress is followed by the stop's answer, with no counters between.
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+    assert_eq!(next_event(&mut process), Event::Stopped { file });
+}
+
 fn kill(id: u32) {
     let id = id.to_string();
     let status = if cfg!(windows) {

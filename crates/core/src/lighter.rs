@@ -258,9 +258,9 @@ impl Game {
             self.stopped = true;
             return Outcome::DidNotHelp(step);
         }
-        let next = Step::ALL
-            .into_iter()
-            .find(|step| self.step.is_none_or(|taken| *step > taken) && step.changes(quality, machine));
+        let next = Step::ALL.into_iter().find(|step| {
+            self.step.is_none_or(|taken| *step > taken) && step.changes(quality, machine)
+        });
         match next {
             Some(step) => {
                 self.step = Some(step);
@@ -360,18 +360,18 @@ mod tests {
     #[test]
     fn a_minute_of_windows_behind_is_falling_behind() {
         // (lagged, skipped) out of 300 each 5 s, and what a watch says of
-        // 90 s of it.
-        let cases: [(u64, u64, Vec<(u64, u32)>); 6] = [
-            (0, 0, vec![]),
+        // 70 s of it.
+        let cases: [(u64, u64, &[(u64, u32)]); 6] = [
+            (0, 0, &[]),
             // Exactly a tenth is not over a tenth.
-            (30, 0, vec![]),
-            (0, 30, vec![]),
+            (30, 0, &[]),
+            (0, 30, &[]),
             // 12% lagged: said at the end of the third window.
-            (36, 0, vec![(60, 120)]),
+            (36, 0, &[(60, 120)]),
             // 50% skipped.
-            (0, 150, vec![(60, 500)]),
+            (0, 150, &[(60, 500)]),
             // The greater share counts, not the two added up.
-            (24, 27, vec![]),
+            (24, 27, &[]),
         ];
         for (lagged, skipped, expected) in cases {
             let said = watched(&mut Watch::default(), 0, 70, 5, lagged, skipped);
@@ -634,10 +634,13 @@ mod tests {
         assert!(!game.ease(3_000 + DAY + 60, &QHD_240, QHD));
         assert!(game.ease(3_000 + 2 * DAY, &QHD_240, QHD));
         assert!(game.ease(3_000 + 3 * DAY, &QHD_240, QHD));
-        assert_eq!(game, Game {
-            since: 3_000 + 3 * DAY,
-            ..Game::default()
-        });
+        assert_eq!(
+            game,
+            Game {
+                since: 3_000 + 3 * DAY,
+                ..Game::default()
+            }
+        );
         assert!(!game.ease(3_000 + 9 * DAY, &QHD_240, QHD));
     }
 
@@ -712,6 +715,9 @@ mod tests {
              \"lossBefore\":400,\"stopped\":false}}}"
         );
         assert_eq!(serde_json::from_str::<Games>(&text).unwrap(), games);
-        assert_eq!(serde_json::from_str::<Games>("{}").unwrap(), Games::default());
+        assert_eq!(
+            serde_json::from_str::<Games>("{}").unwrap(),
+            Games::default()
+        );
     }
 }
