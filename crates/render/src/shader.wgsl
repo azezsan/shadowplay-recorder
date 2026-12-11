@@ -21,6 +21,10 @@ struct Shown {
     // The boxes, each as left, top, width and height in shares of the
     // picture.
     blurs: array<vec4<f32>, 16>,
+    // Vertical 9:16 (#67): x is 1 for a background, drawn mirrored left
+    // to right; y is then the side of the squares all of it is averaged
+    // over, as a share of the picture's shorter side.
+    frame: vec4<f32>,
 }
 @group(0) @binding(2) var<uniform> shown: Shown;
 
@@ -35,7 +39,12 @@ fn corner(@builtin(vertex_index) index: u32) -> Corner {
     let at = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
     var out: Corner;
     out.position = vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
-    out.at = shown.area.xy + at * shown.area.zw;
+    // Vertical 9:16 (#67): a background is the area mirrored.
+    var across = at;
+    if shown.frame.x > 0.5 {
+        across.x = 1.0 - at.x;
+    }
+    out.at = shown.area.xy + across * shown.area.zw;
     return out;
 }
 
@@ -55,6 +64,10 @@ const MOST_BLURS: u32 = 16u;
 fn blur_level(at: vec2<f32>) -> f32 {
     let size = vec2<f32>(textureDimensions(picture, 0));
     var level = 0.0;
+    // Vertical 9:16 (#67): a background is blurred all over.
+    if shown.frame.y > 0.0 {
+        level = log2(max(min(size.x, size.y) * shown.frame.y, 1.0));
+    }
     for (var i = 0u; i < MOST_BLURS; i++) {
         if f32(i) >= shown.blur.x {
             break;

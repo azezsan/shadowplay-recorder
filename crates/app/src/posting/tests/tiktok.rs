@@ -242,6 +242,8 @@ fn a_video_is_posted_to_tiktok_out_of_sight_once_tiktok_has_all_of_it(cx: &mut T
     cx.update(|cx| share::open(video.clone(), cx));
     cx.run_until_parked();
     click(site_id("tiktok"), cx);
+    // Vertical 9:16 (#67): TikTok starts upright; this video goes as it is.
+    click(crate::share::vertical::ORIGINAL, cx);
     type_into(CAPTION, "gg wp #Deadlock", cx);
 
     click(POST, cx);

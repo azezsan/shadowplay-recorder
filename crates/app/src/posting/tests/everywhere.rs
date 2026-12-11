@@ -272,6 +272,14 @@ fn until_row(prefix: &'static str, name: &str, wanted: &str, cx: &mut TestAppCon
 
 /// Opens the share panel on `video` and chooses Everywhere.
 fn share_everywhere(video: &Path, cx: &mut TestAppContext) {
+    // #67: every site posts the video in its own shape here, as a user
+    // who turned 9:16 off for TikTok and Instagram would have it.
+    cx.update(|cx| {
+        let posting = crate::posting::posting(cx);
+        for listed in recorder_core::posting::everywhere::sites() {
+            posting.update(cx, |posting, cx| posting.set_vertical(listed, None, cx));
+        }
+    });
     cx.update(|cx| share::open(video.to_path_buf(), cx));
     cx.run_until_parked();
     click(EVERYWHERE, cx);

@@ -116,6 +116,8 @@ impl Open {
             for part in &mut edit.parts {
                 part.zoom = None;
             }
+            // Vertical 9:16 (#67): and in its own shape.
+            edit.vertical = None;
         }
         edit
     }

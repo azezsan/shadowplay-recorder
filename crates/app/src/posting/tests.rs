@@ -1146,3 +1146,6 @@ mod everywhere;
 pub(super) struct Revealed(pub PathBuf);
 
 impl gpui_kit::Global for Revealed {}
+
+// Vertical 9:16 (#67): the panel's choice and the copy it makes.
+mod vertical;

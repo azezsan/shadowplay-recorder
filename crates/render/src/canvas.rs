@@ -6,6 +6,7 @@ use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
 use recorder_core::edit::picture::Mark;
 use recorder_core::edit::text::{Shown, Text};
+use recorder_core::edit::vertical::{BACKGROUND_SQUARE, Framed};
 use recorder_media::{HdrSignal, Picture};
 
 use crate::renderer::FRAME_FORMAT;
@@ -28,6 +29,8 @@ pub struct Canvas {
     letters: Option<Letters>,
     /// The texts drawn into the last frame, kept for the next.
     laid: Vec<Laid>,
+    /// Vertical 9:16 (#67): the same as `shown` for what is drawn behind it.
+    behind: wgpu::Buffer,
     // A screenshot's marks (#72).
     /// The marks drawn into the last frame, for a picture of that size,
     /// kept for the next.
@@ -40,6 +43,8 @@ struct Source {
     hdr: Option<HdrSignal>,
     texture: wgpu::Texture,
     bind_group: wgpu::BindGroup,
+    /// Vertical 9:16 (#67): the picture with what is drawn behind it.
+    behind_group: wgpu::BindGroup,
     /// Blur (#69): the picture's smaller copies, from the first frame
     /// that blurs something.
     shrinks: Option<crate::blur::Shrinks>,
@@ -59,12 +64,15 @@ pub(crate) struct Frame {
 
 impl Canvas {
     pub(crate) fn new(renderer: Renderer) -> Self {
-        let shown = renderer.0.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shown area"),
-            size: crate::blur::SHOWN_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = |label| {
+            renderer.0.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: crate::blur::SHOWN_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (shown, behind) = (buffer("shown area"), buffer("behind"));
         Self {
             colours: ColoursOnCard::new(&renderer),
             renderer,
@@ -73,6 +81,7 @@ impl Canvas {
             shown,
             letters: None,
             laid: Vec::new(),
+            behind,
             marked: None,
         }
     }
@@ -113,7 +122,7 @@ impl Canvas {
         blurs: &[Area],
         size: Size,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, area, blurs, &Colours::default(), size, &[], &[])
+        self.draw_dressed(picture, area, blurs, &Colours::default(), size, &[])
     }
 
     // Colours (#68).
@@ -124,7 +133,7 @@ impl Canvas {
         size: Size,
         colours: &Colours,
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, Area::WHOLE, &[], colours, size, &[], &[])
+        self.draw_dressed(picture, Area::WHOLE, &[], colours, size, &[])
     }
 
     /// Draws `picture` as [`draw`](Self::draw) does, with `texts` laid
@@ -135,7 +144,7 @@ impl Canvas {
         size: Size,
         texts: &[Shown],
     ) -> Result<Picture, Error> {
-        self.draw_dressed(picture, Area::WHOLE, &[], &Colours::default(), size, texts, &[])
+        self.draw_dressed(picture, Area::WHOLE, &[], &Colours::default(), size, texts)
     }
 
     // Colours (#68).
@@ -150,10 +159,6 @@ impl Canvas {
     /// placed on the picture's place in the frame, not on the black around
     /// it, and is not zoomed with the picture under it, hidden by a blur
     /// or put in the colours: it keeps the colour it was given.
-    ///
-    /// `marks` (#72, a screenshot's pen lines and shapes) are laid over
-    /// the picture before the texts, and like them keep their colours.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_dressed(
         &mut self,
         picture: &Picture,
@@ -162,8 +167,37 @@ impl Canvas {
         colours: &Colours,
         size: Size,
         texts: &[Shown],
+    ) -> Result<Picture, Error> {
+        let shape = f64::from(picture.width.max(1)) / f64::from(picture.height.max(1));
+        let framed = Framed {
+            area,
+            shape,
+            background: None,
+        };
+        self.draw_framed(picture, framed, blurs, colours, size, texts, &[])
+    }
+
+    /// Draws `picture` into a frame of `size` as `framed` says (#67): its
+    /// area at its shape, as large as fits and in the middle, over its
+    /// background, which fills the frame mirrored and blurred, all in
+    /// `colours`, with `texts` laid over the picture's place in it. With
+    /// no background it is [`draw_dressed`](Self::draw_dressed).
+    ///
+    /// `marks` (#72, a screenshot's pen lines and shapes) are laid over
+    /// the picture's place before the texts, and like them keep their
+    /// colours.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_framed(
+        &mut self,
+        picture: &Picture,
+        framed: Framed,
+        blurs: &[Area],
+        colours: &Colours,
+        size: Size,
+        texts: &[Shown],
         marks: &[Mark],
     ) -> Result<Picture, Error> {
+        let area = framed.area;
         let card = &*self.renderer.0;
         let from = Size::of(picture);
         for side in [from.width, from.height, size.width, size.height] {
@@ -184,22 +218,36 @@ impl Canvas {
             ));
         }
 
+        // The picture's place in the frame: its own shape, or the frame's
+        // shape when it is made vertical (#67).
+        let picture_shape = f64::from(from.width.max(1)) / f64::from(from.height.max(1));
+        let (width, height) = if (framed.shape - picture_shape).abs() < 1e-9 {
+            from.fitted(size)
+        } else {
+            fitted_shape(framed.shape, size)
+        };
+        let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
         // The texts are laid on the picture's place in the frame (#65).
-        let (width, height) = from.fitted(size);
-        let on = Size::new(width.clamp(1, size.width), height.clamp(1, size.height));
-        self.lay(texts, on);
+        self.lay(texts, Size::new(width, height));
         // A screenshot's marks (#72).
-        self.mark(marks, on);
+        self.mark(marks, Size::new(width, height));
         let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
-            self.source = Some(Source::new(&self.renderer, from, picture.hdr, &self.shown));
+            self.source = Some(Source::new(
+                &self.renderer,
+                from,
+                picture.hdr,
+                &self.shown,
+                &self.behind,
+            ));
         }
         if !matches!(&self.frame, Some(f) if f.size == size) {
             self.frame = Some(Frame::new(&self.renderer, size));
         }
         // Blur (#69): the smaller copies are made once they are needed.
-        if let Some(source) = self.source.as_mut().filter(|_| !blurs.is_empty()) {
+        let blurs_anything = !blurs.is_empty() || framed.background.is_some();
+        if let Some(source) = self.source.as_mut().filter(|_| blurs_anything) {
             source
                 .shrinks
                 .get_or_insert_with(|| crate::blur::Shrinks::new(&self.renderer, &source.texture));
@@ -223,15 +271,17 @@ impl Canvas {
         let shown = crate::blur::shown_bytes(area, blurs);
         card.queue.write_buffer(&self.shown, 0, &shown);
         self.colours.set(&self.renderer, colours);
+        if let Some(background) = framed.background {
+            let behind = crate::blur::behind_bytes(background, &[], Some(BACKGROUND_SQUARE));
+            card.queue.write_buffer(&self.behind, 0, &behind);
+        }
 
-        let (width, height) = from.fitted(size);
-        let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
         let mut encoder = card
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         // Blur (#69): a blurred pixel is read from the picture's smaller
         // copies, which are drawn from this picture first.
-        if let Some(shrinks) = source.shrinks.as_ref().filter(|_| !blurs.is_empty()) {
+        if let Some(shrinks) = source.shrinks.as_ref().filter(|_| blurs_anything) {
             shrinks.draw(card, &mut encoder, picture.hdr);
         }
         {
@@ -248,6 +298,14 @@ impl Canvas {
                 })],
                 ..Default::default()
             });
+            // Vertical 9:16 (#67): the background fills the frame first.
+            if framed.background.is_some() {
+                pass.set_viewport(0.0, 0.0, size.width as f32, size.height as f32, 0.0, 1.0);
+                pass.set_pipeline(card.pipeline(picture.hdr));
+                pass.set_bind_group(0, &source.behind_group, &[]);
+                pass.set_bind_group(1, &self.colours.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_viewport(
                 ((size.width - width) / 2) as f32,
                 ((size.height - height) / 2) as f32,
@@ -375,7 +433,7 @@ impl Canvas {
             return;
         }
         self.marked = crate::marks::draw(marks, size).map(|drawn| {
-            // Drawn as a text is, all over the picture, standing still.
+            // Laid as a text is, over all of the picture, standing still.
             let laid = Laid::new(&self.renderer, usize::MAX, Text::default(), size, &drawn);
             let mut how = Vec::with_capacity(32);
             for value in laid.sits.into_iter().chain([0.0, 1.0, 1.0, 0.0]) {
@@ -461,7 +519,13 @@ impl Laid {
 }
 
 impl Source {
-    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>, shown: &wgpu::Buffer) -> Self {
+    fn new(
+        renderer: &Renderer,
+        size: Size,
+        hdr: Option<HdrSignal>,
+        shown: &wgpu::Buffer,
+        behind: &wgpu::Buffer,
+    ) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
@@ -485,29 +549,33 @@ impl Source {
             texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("picture"),
-            layout: &card.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&card.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: shown.as_entire_binding(),
-                },
-            ],
-        });
+        let group = |shown: &wgpu::Buffer| {
+            card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("picture"),
+                layout: &card.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&card.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: shown.as_entire_binding(),
+                    },
+                ],
+            })
+        };
+        let (bind_group, behind_group) = (group(shown), group(behind));
         Self {
             size,
             hdr,
             texture,
             bind_group,
+            behind_group,
             shrinks: None,
         }
     }
@@ -573,6 +641,17 @@ impl Frame {
         }
         self.read_back.unmap();
         Ok(bgra)
+    }
+}
+
+/// The largest size of `shape` (width over height) that fits in `room`
+/// (#67).
+fn fitted_shape(shape: f64, room: Size) -> (u32, u32) {
+    let (width, height) = (f64::from(room.width), f64::from(room.height));
+    if width / height.max(1.0) >= shape {
+        ((height * shape).round() as u32, room.height)
+    } else {
+        (room.width, (width / shape).round() as u32)
     }
 }
 

@@ -115,7 +115,6 @@ fn text_blur_and_colours_are_drawn_as_on_a_video() {
             &colours,
             Size::new(320, 240),
             &[shown],
-            &[],
         )
         .unwrap();
 

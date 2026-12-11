@@ -7,13 +7,15 @@
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
 //! area, eased in and out, what is under a blur's box is hidden, every
 //! picture is drawn in the colours the edit has where it starts (#68),
-//! the texts on show are laid over it (#65), and a cut with a transition
-//! is mixed from the parts on its two sides (`transition`).
+//! the texts on show are laid over it (#65), a cut with a transition
+//! is mixed from the parts on its two sides (`transition`), and a
+//! vertical edit (#67) is cropped or drawn over a blurred copy of itself.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use recorder_core::edit::colours::Colours;
+use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
 
@@ -37,12 +39,20 @@ impl ShownEdit {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = edit;
     }
 
-    /// The area of the picture a frame shows at the edit time `at`, and
-    /// the boxes blurred in it (#69).
-    fn shown(&self, at: Duration) -> (Area, Vec<Area>) {
+    /// What a frame at the edit time `at` is made of, from a picture of
+    /// `shape` (its width over its height), and the boxes blurred in it
+    /// (#69).
+    fn shown(&self, at: Duration, shape: f64) -> (Framed, Vec<Area>) {
         let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let at = at.as_secs_f64();
-        (edit.shown_area(at), edit.blurs_at(at))
+        (edit.framed(at, shape), edit.blurs_at(at))
+    }
+
+    /// The size of the edit's frame for a picture of `width` by `height`
+    /// (#67).
+    fn frame_size(&self, width: u32, height: u32) -> (u32, u32) {
+        let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        edit.frame_size(width, height)
     }
 
     // Colours (#68).
@@ -85,7 +95,8 @@ impl EditCanvas {
     /// shows, as the pictures of the edit's parts decoded as one video
     /// have it: that time is what places the picture in the edit.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
-        let (area, blurs) = self.edit.shown(picture.starts);
+        let shape = f64::from(picture.width.max(1)) / f64::from(picture.height.max(1));
+        let (framed, blurs) = self.edit.shown(picture.starts, shape);
         // Colours (#68).
         let colours = self.edit.colours(picture.starts);
         // Text (#65): the texts on show at that time, laid over it.
@@ -93,9 +104,17 @@ impl EditCanvas {
         let texts = edit.texts_at(picture.starts.as_secs_f64());
         let frame = self
             .canvas
-            .draw_dressed(picture, area, &blurs, &colours, size, &texts, &[])?;
+            .draw_framed(picture, framed, &blurs, &colours, size, &texts, &[])?;
         // Transitions (#71): around a cut that has one, the frame is
         // mixed with the still of the part on the other side.
         self.transitions.over(&self.edit, picture, frame, size)
+    }
+
+    /// The size of the frame a picture of the edit is drawn into at its
+    /// own size: the picture's, or a vertical frame's (#67). A frame
+    /// drawn smaller keeps this shape.
+    pub fn frame_size(&self, picture: &Picture) -> Size {
+        let (width, height) = self.edit.frame_size(picture.width, picture.height);
+        Size::new(width, height)
     }
 }

@@ -3,13 +3,15 @@
 //! preview and for the saved file alike.
 //!
 //! The crop is cut from the picture before it is drawn; everything else
-//! goes through [`Canvas::draw_dressed`], the draw a video's frame is
+//! goes through [`Canvas::draw_framed`], the draw a video's frame is
 //! dressed with, so a text, a blur and colours look the same on a picture
 //! as on a video.
 
 use std::borrow::Cow;
 
+use recorder_core::edit::Area;
 use recorder_core::edit::picture::PictureEdit;
+use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::text::Shown;
 use recorder_media::Picture;
 
@@ -57,9 +59,14 @@ impl PictureCanvas {
                 scale: 1.0,
             })
             .collect();
-        self.canvas.draw_dressed(
+        let framed = Framed {
+            area: Area::WHOLE,
+            shape: f64::from(cropped.width.max(1)) / f64::from(cropped.height.max(1)),
+            background: None,
+        };
+        self.canvas.draw_framed(
             &cropped,
-            recorder_core::edit::Area::WHOLE,
+            framed,
             &dressed.blurs,
             &dressed.colours,
             size,

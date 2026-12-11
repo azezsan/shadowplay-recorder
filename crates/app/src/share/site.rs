@@ -59,7 +59,8 @@ impl Chosen {
     /// The longest part the choice takes.
     fn longest(self, cx: &mut gpui_kit::App) -> std::time::Duration {
         match self {
-            Self::Site(listed) => posting::limits(listed, cx).longest,
+            // Vertical 9:16 (#67): a Short is shorter.
+            Self::Site(listed) => posting::vertical::post_limits(listed, cx).longest,
             Self::Everywhere => posting::everywhere_longest(cx),
         }
     }
@@ -80,6 +81,8 @@ pub(super) struct Choice {
     line: Option<Entity<PostLine>>,
     // #58: the temporary link of the open video.
     pub(super) link: super::link::Held,
+    // Vertical 9:16 (#67): the row's position slider.
+    pub(super) vertical: super::vertical::Held,
 }
 
 // #58: what the Temporary link tile reads of the choice.
