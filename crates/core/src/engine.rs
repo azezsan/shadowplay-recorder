@@ -234,6 +234,10 @@ fn scope<'a>(listed: &'a Option<Vec<Item>>, cloud: Option<(Provider, &'a dyn Pc)
     }
 }
 
+// Instant replay on disk (#82).
+#[path = "engine_replay_disk.rs"]
+mod replay_on_disk;
+
 // Instant replay (#81).
 /// What came of a save of instant replay, for the confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -242,6 +246,10 @@ pub enum ClipNews {
     Saved { file: PathBuf },
     /// Nothing was saved, and why, as a sentence.
     NotSaved { why: String },
+    // On disk (#82).
+    /// A clip was rebuilt from what instant replay held when the app or
+    /// the PC crashed, at `file`.
+    Recovered { file: PathBuf },
 }
 
 impl ClipNews {
@@ -253,6 +261,10 @@ impl ClipNews {
                 None => "Clip saved".into(),
             },
             ClipNews::NotSaved { why } => format!("No clip saved. {why}"),
+            ClipNews::Recovered { file } => match file.file_stem() {
+                Some(name) => format!("Clip recovered: {}", name.to_string_lossy()),
+                None => "Clip recovered".into(),
+            },
         }
     }
 }
@@ -361,6 +373,9 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     replay_starts_afresh: bool,
     clip: Option<ClipInFlight>,
     clip_news: Vec<ClipNews>,
+
+    // Instant replay on disk (#82).
+    replay_on_disk: replay_on_disk::ReplayOnDisk,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -410,6 +425,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             replay_starts_afresh: false,
             clip: None,
             clip_news: Vec::new(),
+            replay_on_disk: replay_on_disk::ReplayOnDisk::default(),
         };
         engine.apply_settings(Settings::default());
         engine
@@ -1094,6 +1110,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.session.tick(now);
         self.keep_marks();
         self.keep_replay(now);
+        // On disk (#82).
+        self.look_after_replay_on_disk(wall);
         // A match may have just ended.
         self.take_up_folder();
 
@@ -3557,5 +3575,179 @@ mod tests {
 
         assert_eq!(f.calls(), []);
         assert_eq!(not_saved(&mut f), "Instant replay is off.");
+    }
+
+    // Instant replay on disk (#82).
+
+    use crate::recorder::LeftoverReplay;
+    use crate::replay_disk::Journal;
+
+    /// The time of day of the fixture's steps, in seconds since 1970.
+    fn wall_now() -> u64 {
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+    }
+
+    fn journal_file(f: &Fixture) -> PathBuf {
+        f.recordings.parent().unwrap().join("replay-journal.json")
+    }
+
+    /// A fixture that keeps the journal, as the new app does.
+    fn journaling() -> Fixture {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.change_settings(|s| s.record_play_sessions = false);
+        f.engine.session_mut().config.zone = jiff::tz::TimeZone::UTC;
+        f.engine.keep_replay_journal_in(journal_file(&f));
+        f
+    }
+
+    fn leftover(stopped_at: u64) -> LeftoverReplay {
+        LeftoverReplay {
+            ring: "replay-1-0.ring".into(),
+            stopped_at,
+            seconds: 300,
+        }
+    }
+
+    #[test]
+    fn the_game_in_front_is_noted_in_the_journal() {
+        let mut f = journaling();
+        f.run(3);
+        assert_eq!(Journal::read(&journal_file(&f)), None);
+
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(4);
+
+        let noted = Journal::read(&journal_file(&f)).expect("a journal");
+        assert_eq!(noted.game, "Hollow Mole");
+        assert!(noted.at.abs_diff(wall_now()) <= 2);
+    }
+
+    #[test]
+    fn nothing_is_noted_while_instant_replay_is_off() {
+        let mut f = journaling();
+        f.change_settings(|s| s.instant_replay.on = false);
+
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(4);
+
+        assert_eq!(Journal::read(&journal_file(&f)), None);
+    }
+
+    #[test]
+    fn after_a_crash_in_a_game_a_clip_is_recovered_into_the_game_s_folder() {
+        let mut f = journaling();
+        // The run that crashed: Hollow Mole in front at the 17th of
+        // January 2027, 10:00:00, and the ring stopped 20 s later.
+        let crashed_at = 1_800_180_000;
+        Journal {
+            game: "Hollow Mole".into(),
+            at: crashed_at,
+        }
+        .write(&journal_file(&f))
+        .unwrap();
+        f.engine.recorder_mut().leftovers = vec![leftover(crashed_at + 20)];
+
+        f.run(3);
+
+        let names = clips(&f, "Hollow Mole");
+        assert_eq!(names, ["Hollow Mole 2027-01-17 10-00-20.mp4"]);
+        let file = f.recordings.join("Hollow Mole").join(&names[0]);
+        assert_eq!(fs::read(&file).unwrap(), f.engine.recorder().clip);
+        let news = f.engine.take_clip_news();
+        assert_eq!(news, [ClipNews::Recovered { file }]);
+        assert_eq!(
+            news[0].confirmation(),
+            "Clip recovered: Hollow Mole 2027-01-17 10-00-20"
+        );
+        assert_eq!(f.engine.recorder().discarded, []);
+    }
+
+    #[test]
+    fn a_ring_left_with_no_game_in_front_within_its_length_is_removed() {
+        let mut f = journaling();
+        let crashed_at = 1_800_180_000;
+        Journal {
+            game: "Hollow Mole".into(),
+            at: crashed_at - 301,
+        }
+        .write(&journal_file(&f))
+        .unwrap();
+        f.engine.recorder_mut().leftovers = vec![leftover(crashed_at)];
+
+        f.run(3);
+
+        assert_eq!(f.engine.recorder().discarded, [leftover(crashed_at)]);
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+        assert_eq!(f.engine.take_clip_news(), []);
+    }
+
+    #[test]
+    fn a_ring_left_is_judged_by_the_journal_as_the_crash_left_it() {
+        // A game is in front again when the app starts after the crash:
+        // what it notes now says nothing about the ring from before.
+        let mut f = journaling();
+        f.engine.recorder_mut().leftovers = vec![leftover(1_800_180_000)];
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+
+        f.run(4);
+
+        assert_eq!(f.engine.recorder().discarded.len(), 1);
+        assert_eq!(f.engine.take_clip_news(), []);
+    }
+
+    #[test]
+    fn a_recovery_that_fails_tells_the_activity_and_no_one_else() {
+        let mut f = journaling();
+        Journal {
+            game: "Hollow Mole".into(),
+            at: 1_800_180_000,
+        }
+        .write(&journal_file(&f))
+        .unwrap();
+        f.engine.recorder_mut().leftovers = vec![leftover(1_800_180_000)];
+        f.engine.recorder_mut().recovery_failure = Some("the ring file cannot be read".into());
+
+        f.run(3);
+
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+        assert_eq!(f.engine.take_clip_news(), []);
+    }
+
+    #[test]
+    fn two_rings_left_are_recovered_one_after_the_other() {
+        let mut f = journaling();
+        Journal {
+            game: "Hollow Mole".into(),
+            at: 1_800_180_000,
+        }
+        .write(&journal_file(&f))
+        .unwrap();
+        f.engine.recorder_mut().leftovers = vec![leftover(1_800_180_000), leftover(1_800_180_010)];
+
+        f.run(4);
+
+        assert_eq!(
+            clips(&f, "Hollow Mole"),
+            [
+                "Hollow Mole 2027-01-17 10-00-00.mp4",
+                "Hollow Mole 2027-01-17 10-00-10.mp4"
+            ]
+        );
+        assert_eq!(f.engine.take_clip_news().len(), 2);
+    }
+
+    #[test]
+    fn without_a_journal_nothing_is_asked_of_the_recorder() {
+        let mut f = replaying();
+        f.engine.recorder_mut().leftovers = vec![leftover(1_800_180_000)];
+
+        f.run(3);
+
+        // Today's app: the leftovers are not even taken.
+        assert_eq!(f.engine.recorder().leftovers.len(), 1);
     }
 }

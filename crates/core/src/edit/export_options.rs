@@ -746,7 +746,8 @@ mod tests {
         let written = trimmed(&edit, &gif);
         let made = encode(recipe(&gif, &recording(), written.length(), true));
 
-        assert_eq!(written.parts, [Part { start: 40., end: 60. }]);
+        assert_eq!(written.parts.len(), 1);
+        assert_eq!((written.parts[0].start, written.parts[0].end), (40., 60.));
         assert_eq!((made.width, made.height), (853, 480));
         assert_eq!(made.frame_rate, Some(30));
         assert_eq!(made.sound, Sound::Silent);

@@ -508,3 +508,5 @@ fn a_file_that_is_no_video_says_so_and_can_be_left(cx: &mut TestAppContext) {
 mod drafts;
 // Export options (#63).
 mod export_options;
+// Zoom (#66).
+mod zoom;
