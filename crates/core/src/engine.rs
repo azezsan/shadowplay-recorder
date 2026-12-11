@@ -15,6 +15,9 @@
 //! (`Engine::act`): starting or stopping a recording by hand, pausing it,
 //! marking the moment. The rules for those are the session's.
 //!
+//! A screenshot is asked for the same way and is the engine's own: one at a
+//! time, into the recordings folder, given up when the recorder takes too
+//! long. It needs no recording and starts none.
 //! Instant replay is the engine's own: on every step it tells the recorder
 //! whether to keep the last minutes (the setting, the player's pause, and
 //! whether a game is in front), and a save asked for through `Engine::act`
@@ -30,14 +33,15 @@ use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
 use crate::instant_replay::{self, Facts, Gate, LastGame};
+use crate::library::Item;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
-use crate::recorder::{Recorder, RecorderCheck};
-use crate::retention::{GIB, ReserveOutcome, Scope};
-use crate::session::{GameWindow, Phase, Saved, Session, SessionConfig};
+use crate::recorder::{self, Recorder, RecorderCheck, Shot};
+use crate::retention::{GIB, LowDisk, ReserveOutcome, Scope};
+use crate::session::{GameWindow, NO_GAME, Phase, Saved, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
-use crate::{marks, platform, retention, setup};
+use crate::{marks, platform, recording_name, retention, setup};
 
 /// How often `step` should be called.
 pub const STEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -51,6 +55,22 @@ const SWITCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// How long quitting waits for a clip that is being written.
 const CLIP_WAIT_ON_QUIT: Duration = Duration::from_secs(30);
+
+/// How long a screenshot may take. One that takes longer is given up, and
+/// the key works again.
+pub const SCREENSHOT_WITHIN: Duration = Duration::from_secs(2);
+
+/// A screenshot that was taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screenshot {
+    pub file: PathBuf,
+    /// No shutter sound should play for it: it would be in a recording.
+    pub silent: bool,
+}
+
+/// Lists the library under the recordings folder it is given, as the
+/// library's index knows it. `None` when the folder cannot be read.
+pub type ListLibrary = Box<dyn FnMut(&Path) -> Option<Vec<Item>>>;
 
 /// What the engine needs to ask the operating system.
 pub trait Host {
@@ -198,6 +218,15 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
     }
 }
 
+/// What the retention rule works on: the library's items when there are
+/// some, else the one folder.
+fn scope(listed: &Option<Vec<Item>>) -> Scope<'_> {
+    match listed {
+        Some(items) => Scope::Library(items),
+        None => Scope::Folder,
+    }
+}
+
 // Instant replay (#81).
 /// What came of a save of instant replay, for the confirmation.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,6 +328,16 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     marks_file: Option<PathBuf>,
     /// The recordings saved since `take_saved_recordings` was last called.
     saved: Vec<Saved>,
+    /// The screenshot being taken: its file and when it was asked for.
+    screenshot: Option<(PathBuf, Duration)>,
+    /// The screenshots taken, until the app takes them.
+    screenshots: Vec<Screenshot>,
+    /// Lists the library the retention rule works on, see
+    /// [`Engine::manage_library`]; `None` for today's app.
+    library: Option<ListLibrary>,
+    warned_library_unreadable: bool,
+    next_disk_watch: Duration,
+    low_disk: LowDisk,
 
     // Instant replay (#81).
     replay_gate: Gate,
@@ -346,6 +385,12 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             warned_disk_unreadable: false,
             marks_file: None,
             saved: Vec::new(),
+            screenshot: None,
+            screenshots: Vec::new(),
+            library: None,
+            warned_library_unreadable: false,
+            next_disk_watch: Duration::ZERO,
+            low_disk: LowDisk::default(),
             replay_gate: Gate::default(),
             in_a_game: false,
             last_game: LastGame::default(),
@@ -356,6 +401,16 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         };
         engine.apply_settings(Settings::default());
         engine
+    }
+
+    /// Makes the recordings folder a library the engine manages: the
+    /// retention rule then deletes and counts only what `list` says the
+    /// app made and the user has not kept (`retention::deletable`), in
+    /// every game's folder, and the user is warned when the folder's disk
+    /// is nearly full. Without it the rule works on the one folder
+    /// ShadowPlay saves in, as in today's app.
+    pub fn manage_library(&mut self, list: impl FnMut(&Path) -> Option<Vec<Item>> + 'static) {
+        self.library = Some(Box::new(list));
     }
 
     pub fn session_mut(&mut self) -> &mut Session<R, W> {
@@ -472,14 +527,99 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             }
             Action::PauseRecording => self.session.toggle_pause(now),
             Action::Mark => self.session.mark(now),
+            Action::Screenshot => self.take_screenshot(now, wall),
+            // Instant replay (#81).
             Action::SaveClip => self.save_clip(false, now),
             Action::QuickClip => self.save_clip(true, now),
             Action::PauseInstantReplay => self.toggle_replay_pause(now),
-            Action::Screenshot => {
-                log::info!("\"{}\" is not part of the app yet", action.name());
-            }
         }
         self.keep_marks();
+    }
+
+    /// Asks the recorder for a screenshot, unless one is being taken.
+    fn take_screenshot(&mut self, now: Duration, wall: SystemTime) {
+        if self.screenshot.is_some() {
+            log::info!("a screenshot is being taken already; this press is ignored");
+            return;
+        }
+        if !self.session.recorder().capabilities().screenshots {
+            log::info!("this recorder takes no screenshots");
+            return;
+        }
+        self.take_up_folder();
+        let Some(folder) = &self.folder else {
+            log::warn!("no recordings folder is set; no screenshot is taken");
+            return;
+        };
+        // Named and placed as a recording started by hand now would be.
+        let game = self.session.is_running().then(|| self.game_name());
+        let folder = Path::new(folder);
+        let file = if self.session.recorder().capabilities().game_folders {
+            recording_name::screenshot(
+                folder,
+                game.unwrap_or(NO_GAME),
+                wall,
+                &self.session.config.zone,
+                recorder::SCREENSHOT_EXTENSION,
+            )
+        } else {
+            recorder::screenshot_file(folder, game, (self.session.clock)())
+        };
+        let Some(file) = file else {
+            log::warn!("no name is free for a screenshot taken now; none is taken");
+            return;
+        };
+        match self.session.recorder_mut().take_screenshot(&file) {
+            Ok(()) => self.screenshot = Some((file, now)),
+            Err(reason) => log::warn!("no screenshot was taken: {reason}"),
+        }
+    }
+
+    /// Hears what came of the screenshot being taken, and gives it up when
+    /// it has taken too long.
+    fn follow_screenshot(&mut self, now: Duration) {
+        for shot in self.session.recorder_mut().shots() {
+            let (file, taken) = match shot {
+                Shot::Taken { file, silent } => (file, Ok(silent)),
+                Shot::Failed { file, reason } => (file, Err(reason)),
+            };
+            let awaited = self
+                .screenshot
+                .take_if(|(awaited, _)| *awaited == file)
+                .is_some();
+            let name = file.file_name().unwrap_or_default().to_owned();
+            match (taken, awaited) {
+                (Ok(silent), true) => {
+                    log::info!("screenshot saved as {name:?}");
+                    self.screenshots.push(Screenshot { file, silent });
+                }
+                // Given up before it came. The picture is whole, so it stays.
+                (Ok(_), false) => log::info!("the screenshot {name:?} came late"),
+                (Err(reason), _) => log::warn!("no screenshot was taken: {reason}"),
+            }
+        }
+        if self
+            .screenshot
+            .take_if(|(_, asked)| now.saturating_sub(*asked) > SCREENSHOT_WITHIN)
+            .is_some()
+        {
+            log::warn!(
+                "the screenshot took over {} s and was given up",
+                SCREENSHOT_WITHIN.as_secs()
+            );
+        }
+    }
+
+    /// Whether a screenshot was asked for and has neither come nor been
+    /// given up. The app steps the engine more often meanwhile, so the
+    /// answer is heard at once.
+    pub fn is_taking_screenshot(&self) -> bool {
+        self.screenshot.is_some()
+    }
+
+    /// The screenshots taken since the last call.
+    pub fn take_screenshots(&mut self) -> Vec<Screenshot> {
+        std::mem::take(&mut self.screenshots)
     }
 
     // Instant replay (#81).
@@ -890,6 +1030,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
     pub fn step(&mut self, now: Duration, wall: SystemTime) -> Status {
         self.session.recorder_mut().tick(now);
+        self.follow_screenshot(now);
         self.take_up_folder();
         self.check_switch(now);
         if now >= self.next_process_poll {
@@ -912,6 +1053,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             self.next_reserve_check = now;
         }
         self.keep_reserve(now);
+        self.watch_disk(now);
         self.session.tick(now);
         self.keep_marks();
         self.keep_replay(now);
@@ -920,23 +1062,64 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
         if self.cleanup_at.is_some_and(|at| now >= at) {
             self.cleanup_at = None;
-            if let Some(folder) = &self.folder
+            if let Some(folder) = self.folder.clone()
                 && self.settings.retention_rule == RetentionRule::SizeCap
+                && let Some(listed) = self.list_library(Path::new(&folder))
             {
                 let cap = retention::gib_to_bytes(self.settings.max_size_gb);
-                retention::enforce_size_cap(Path::new(folder), self.retention_scope(), cap);
+                retention::enforce_size_cap(
+                    Path::new(&folder),
+                    scope(&listed),
+                    cap,
+                    self.session.recording_since(),
+                );
             }
         }
         self.status()
     }
 
-    /// The videos the retention rule works on: across the games' folders
-    /// for a recorder that files recordings there, else the one folder.
-    fn retention_scope(&self) -> Scope {
-        if self.recorder().capabilities().game_folders {
-            Scope::GameFolders
-        } else {
-            Scope::Folder
+    /// The library's items for the retention rule to work on: `Some(None)`
+    /// for today's app, whose rule works on the one folder instead, and
+    /// `None` when the library cannot be listed now, so that nothing is
+    /// deleted.
+    fn list_library(&mut self, folder: &Path) -> Option<Option<Vec<Item>>> {
+        let Some(list) = self.library.as_mut() else {
+            // A recorder that files recordings by game shares its folder
+            // with the user's own videos: without the library to say which
+            // are the app's, no rule runs.
+            return (!self.recorder().capabilities().game_folders).then_some(None);
+        };
+        let listed = list(folder);
+        if listed.is_none() && !self.warned_library_unreadable {
+            log::warn!(
+                "the recordings folder could not be read; no recordings are deleted until it can be"
+            );
+        }
+        self.warned_library_unreadable = listed.is_none();
+        listed.map(Some)
+    }
+
+    /// Warns when the disk of a library's recordings folder is nearly
+    /// full, whatever the retention rule: a recording that does not fit is
+    /// lost.
+    fn watch_disk(&mut self, now: Duration) {
+        if self.library.is_none() || now < self.next_disk_watch {
+            return;
+        }
+        self.next_disk_watch = now + RESERVE_CHECK_INTERVAL;
+        let Some(folder) = self.folder.as_deref() else {
+            return;
+        };
+        let Some(space) = self.host.disk_space(Path::new(folder)) else {
+            return;
+        };
+        if self.low_disk.due(space.free, now) {
+            log::warn!(
+                "{} is nearly full: {} free. A recording that does not fit is lost, so free \
+                 some space or lower the retention rule's limit",
+                disk_name(folder),
+                crate::library::size_text(space.free)
+            );
         }
     }
 
@@ -981,7 +1164,11 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
 
         let manual = self.settings.manual_reserve_bytes(space.total);
-        let scope = self.retention_scope();
+        let Some(listed) = self.list_library(folder_path) else {
+            self.storage = None;
+            return;
+        };
+        let scope = scope(&listed);
         let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path, scope));
         let outcome = retention::keep_reserve(
             folder_path,
@@ -1059,10 +1246,12 @@ mod tests {
     use super::*;
     use crate::detector::deadlock;
     use crate::game::{DEADLOCK, GameIdentity};
+    use crate::library::{self, Index, Kind};
     use crate::recorder::testing::{Call, FakeRecorder};
     use crate::recorder::{ReplayLengths, ReplayState};
     use crate::recording_name;
     use crate::settings::GameChoice;
+    use crate::test_log;
     use crate::update;
 
     /// A disk of `total` bytes holding `other` bytes besides the recordings
@@ -1195,6 +1384,8 @@ mod tests {
         log: PathBuf,
         recordings: PathBuf,
         now: Duration,
+        /// The library's index, for a fixture with game folders.
+        index: Rc<RefCell<Index>>,
         _dir: tempfile::TempDir,
     }
 
@@ -1248,6 +1439,7 @@ mod tests {
                 log,
                 recordings,
                 now: Duration::ZERO,
+                index: Rc::new(RefCell::new(Index::in_memory())),
                 _dir: dir,
             }
         }
@@ -1257,7 +1449,23 @@ mod tests {
         fn with_game_folders() -> Self {
             let mut f = Self::new(true);
             f.engine.recorder_mut().capabilities.game_folders = true;
+            let index = f.index.clone();
+            f.engine
+                .manage_library(move |root| library::items(root, &mut index.borrow_mut()).ok());
             f
+        }
+
+        /// Writes a recording the app made, as the library's index knows
+        /// it, in a game's folder.
+        fn recording_of(&self, game: &str, name: &str, gib: u64, age_hours: u64) -> PathBuf {
+            let path = self.video_of(game, name, gib, age_hours);
+            self.index.borrow_mut().made(&path, Kind::Recording);
+            path
+        }
+
+        /// Marks a library item as kept, as the library page does.
+        fn keep(&self, file: &Path) {
+            self.index.borrow_mut().keep(file, true).unwrap();
         }
 
         /// Writes a video of `gib` GB in a game's folder, last modified
@@ -1408,34 +1616,81 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_size_cap_runs_over_every_games_folder_after_the_game_closes() {
-        let mut f = Fixture::with_game_folders();
-        f.run(1);
-        // The cap is 1 GB. The user's own video is no recording.
-        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
-        let new = f.video_of("Deadlock", "81038409.mp4", 1, 2);
-        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
-        let wedding = f.video("wedding.mp4", 1, 9);
-
+    /// Runs a game and closes it, then waits for the size cap to run.
+    fn play_and_close(f: &mut Fixture) {
         f.running.set(true);
         f.run(3);
         f.running.set(false);
         f.run(6 + CLEANUP_DELAY.as_secs());
+    }
+
+    #[test]
+    fn the_size_cap_runs_over_every_games_folder_after_the_game_closes() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        // The cap is 1 GB. The user's own videos are not the app's, even
+        // one named as today's app names a recording.
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
+        let theirs = f.video_of("Deadlock", "81038409.mp4", 1, 9);
+        let wedding = f.video("wedding.mp4", 1, 9);
+
+        play_and_close(&mut f);
 
         assert!(
             !old.exists(),
             "the oldest recording, in another game's folder"
         );
         assert!(new.exists());
-        assert!(own.exists() && wedding.exists());
+        assert!(own.exists() && theirs.exists() && wedding.exists());
+    }
+
+    #[test]
+    fn a_kept_item_is_neither_deleted_nor_counted_by_the_size_cap() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        // The cap is 1 GB.
+        let kept = f.recording_of("Deadlock", "Deadlock 2026-12-07 20-00-00.mp4", 5, 9);
+        let other = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        f.keep(&kept);
+
+        play_and_close(&mut f);
+
+        assert!(kept.exists());
+        assert!(other.exists(), "1 GB counts, which is not over the cap");
+    }
+
+    #[test]
+    fn each_deletion_by_a_rule_is_for_good_and_written_to_the_activity() {
+        let mut f = Fixture::with_game_folders();
+        f.run(1);
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 4);
+        let mid = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 3);
+        f.recording_of("Deadlock", "Deadlock 2026-12-10 20-00-00.mp4", 1, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+
+        assert!(!old.exists() && !mid.exists());
+        let deleted: Vec<_> = test_log::lines(log::Level::Info)
+            .into_iter()
+            .filter(|line| line.contains("deleted"))
+            .collect();
+        assert_eq!(
+            deleted,
+            [
+                r#"size cap: deleted "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#,
+                r#"size cap: deleted "Deadlock 2026-12-09 20-00-00.mp4" (1.00 GB)"#,
+            ]
+        );
     }
 
     #[test]
     fn fill_the_disk_works_across_every_games_folder() {
         let mut f = Fixture::with_game_folders();
-        let old = f.video_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
-        let new = f.video_of("Deadlock", "81038409.mp4", 2, 2);
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
         let own = f.video_of("Deadlock", "the pentakill.mp4", 1, 9);
         // 100 GB disk: 7 GB of videos and 90 of other things leave 3 free.
         f.fill_the_disk(2.0, 90);
@@ -1450,6 +1705,103 @@ mod tests {
         assert!(new.exists());
         assert!(own.exists());
         assert_eq!(storage.free_gb, 7);
+    }
+
+    #[test]
+    fn fill_the_disk_never_deletes_a_kept_item_or_another_programs_file() {
+        let mut f = Fixture::with_game_folders();
+        let kept = f.recording_of("Deadlock", "Deadlock 2026-12-07 20-00-00.mp4", 4, 9);
+        f.keep(&kept);
+        let own = f.video_of("Deadlock", "the pentakill.mp4", 4, 9);
+        let recording = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        // 9 GB of videos and 90 of other things leave 1 GB free of the 5
+        // asked for. Only 1 GB may be deleted, which is not enough.
+        f.fill_the_disk(5.0, 90);
+
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(storage.short);
+        assert!(kept.exists() && own.exists() && recording.exists());
+    }
+
+    #[test]
+    fn no_rule_deletes_while_the_library_cannot_be_listed() {
+        let mut f = Fixture::with_game_folders();
+        let recording = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 4, 2);
+        f.engine.manage_library(|_| None);
+        f.fill_the_disk(50.0, 90);
+        test_log::start();
+
+        assert_eq!(f.run(1).storage, None);
+        f.change_settings(|s| {
+            s.retention_rule = RetentionRule::SizeCap;
+            s.max_size_gb = 1.0;
+        });
+        play_and_close(&mut f);
+
+        assert!(recording.exists());
+        let warnings: Vec<_> = test_log::lines(log::Level::Warn)
+            .into_iter()
+            .filter(|line| line.contains("could not be read"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
+    }
+
+    #[test]
+    fn a_recorder_with_game_folders_and_no_library_runs_no_rule() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.game_folders = true;
+        f.run(1);
+        let video = f.video("wedding.mp4", 5, 9);
+
+        play_and_close(&mut f);
+        f.fill_the_disk(50.0, 90);
+        f.run(1);
+
+        assert!(video.exists());
+    }
+
+    /// The warnings about a nearly full disk logged since the capture
+    /// started.
+    fn low_disk_warnings() -> Vec<String> {
+        test_log::lines(log::Level::Warn)
+            .into_iter()
+            .filter(|line| line.contains("nearly full"))
+            .collect()
+    }
+
+    #[test]
+    fn a_nearly_full_disk_is_warned_about_at_most_every_six_hours() {
+        const SIX_HOURS: u64 = 6 * 60 * 60;
+        let mut f = Fixture::with_game_folders();
+        test_log::start();
+        // 100 GB disk with 80 GB taken: nothing to say.
+        f.set_other_gb(80);
+        f.run(120);
+        assert_eq!(low_disk_warnings(), [] as [&str; 0]);
+
+        // 9 GB free, under either retention rule.
+        f.set_other_gb(91);
+        f.run(60);
+        let warnings = low_disk_warnings();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("9.0 GB free"), "{warnings:?}");
+
+        f.run(SIX_HOURS - 120);
+        assert_eq!(low_disk_warnings().len(), 1, "not again inside six hours");
+        f.run(180);
+        assert_eq!(low_disk_warnings().len(), 2);
+    }
+
+    #[test]
+    fn todays_app_is_not_warned_about_a_nearly_full_disk() {
+        let mut f = Fixture::new(true);
+        test_log::start();
+        f.set_other_gb(99);
+
+        f.run(120);
+
+        assert_eq!(low_disk_warnings(), [] as [&str; 0]);
     }
 
     #[test]
@@ -2397,17 +2749,218 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_action_the_app_cannot_do_yet_changes_nothing() {
+    // Screenshots (#83).
+
+    /// An engine whose recorder takes screenshots and whose clock shows
+    /// 14:03:22 on 10 December 2026.
+    fn with_screenshots() -> Fixture {
         let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.screenshots = true;
+        f.engine.session_mut().clock = || platform::LocalTime {
+            year: 2026,
+            month: 12,
+            day: 10,
+            hour: 14,
+            minute: 3,
+            second: 22,
+        };
+        f
+    }
+
+    fn shoot(f: &mut Fixture) {
+        f.engine.act(Action::Screenshot, f.now, SystemTime::now());
+    }
+
+    fn names(f: &Fixture) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(&f.recordings)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_screenshot_is_a_png_in_the_recordings_folder_named_for_when_it_was_taken() {
+        let mut f = with_screenshots();
         f.run(2);
 
-        for action in [Action::Screenshot, Action::Mark] {
-            f.engine.act(action, f.now, SystemTime::now());
-        }
+        shoot(&mut f);
+        f.run(1);
 
+        let file = f.recordings.join("Screenshot 2026-12-10 14.03.22.png");
+        assert_eq!(
+            f.engine.take_screenshots(),
+            [Screenshot {
+                file,
+                silent: false
+            }]
+        );
+        assert_eq!(names(&f), ["Screenshot 2026-12-10 14.03.22.png"]);
+        assert_eq!(f.engine.take_screenshots(), [], "handed over once");
+        // Nothing was recording, and nothing was started for it.
         assert_eq!(f.calls(), []);
         assert_eq!(f.run(1).phase, Phase::Idle);
+    }
+
+    #[test]
+    fn a_screenshot_is_named_after_the_game_that_runs_as_a_recording_by_hand_is() {
+        let mut f = with_screenshots();
+        f.running.set(true);
+        f.run(4);
+
+        shoot(&mut f);
+        f.run(1);
+        // The same second again: the first one keeps its name.
+        shoot(&mut f);
+        f.run(1);
+
+        assert_eq!(
+            names(&f),
+            [
+                "Deadlock 2026-12-10 14.03.22 (2).png",
+                "Deadlock 2026-12-10 14.03.22.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_during_another_screenshot_is_ignored() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().answers_screenshots = false;
+        f.run(2);
+
+        shoot(&mut f);
+        assert!(f.engine.is_taking_screenshot());
+        shoot(&mut f);
+        f.now += Duration::from_millis(500);
+        f.engine.step(f.now, SystemTime::now());
+        shoot(&mut f);
+
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 1);
+
+        // Once it is there the next press takes another.
+        f.engine.recorder_mut().answer_screenshot();
+        f.run(1);
+        assert!(!f.engine.is_taking_screenshot());
+        shoot(&mut f);
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 2);
+    }
+
+    #[test]
+    fn a_screenshot_that_takes_over_two_seconds_is_given_up() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().answers_screenshots = false;
+        f.run(2);
+
+        shoot(&mut f);
+        f.run(1);
+        assert!(
+            f.engine.is_taking_screenshot(),
+            "one second is not too long"
+        );
+        f.run(1);
+        assert!(f.engine.is_taking_screenshot(), "nor are two");
+        f.now += Duration::from_millis(100);
+        f.engine.step(f.now, SystemTime::now());
+
+        assert!(!f.engine.is_taking_screenshot());
+        // Its answer, when it does come, is no screenshot taken: nothing
+        // plays a sound for it.
+        f.engine.recorder_mut().answer_screenshot();
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots(), []);
+        // And the key works again.
+        f.engine.recorder_mut().answers_screenshots = true;
+        shoot(&mut f);
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots().len(), 1);
+    }
+
+    #[test]
+    fn a_screenshot_that_fails_is_none_and_the_next_press_tries_again() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().screenshot_failure = Some("there is no picture".into());
+        f.run(2);
+
+        shoot(&mut f);
+        f.run(1);
+
+        assert_eq!(f.engine.take_screenshots(), []);
+        assert!(!f.engine.is_taking_screenshot());
+        assert_eq!(names(&f), [] as [&str; 0]);
+        f.engine.recorder_mut().screenshot_failure = None;
+        shoot(&mut f);
+        f.run(1);
+        assert_eq!(f.engine.take_screenshots().len(), 1);
+    }
+
+    #[test]
+    fn a_screenshot_during_a_recording_leaves_it_running_and_says_when_to_stay_silent() {
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().silent_screenshots = true;
+        f.engine.act(Action::Record, f.now, SystemTime::now());
+        f.run(3);
+
+        shoot(&mut f);
+        let status = f.run(1);
+
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(f.calls(), [Call::Start]);
+        assert!(f.engine.take_screenshots()[0].silent);
+    }
+
+    #[test]
+    fn no_screenshot_is_asked_for_without_a_recordings_folder_or_a_recorder_that_takes_them() {
+        let mut f = with_screenshots();
+        f.change_settings(|s| s.recordings_folder = None);
+        f.run(2);
+        shoot(&mut f);
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 0);
+
+        let mut f = Fixture::new(true);
+        f.run(2);
+        shoot(&mut f);
+        assert!(!f.engine.is_taking_screenshot());
+        assert_eq!(f.engine.recorder().screenshots_asked.len(), 0);
+    }
+
+    #[test]
+    fn with_a_folder_for_each_game_a_screenshot_goes_beside_the_game_s_recordings() {
+        use crate::recording_name::testing::eighth_of_december;
+        let mut f = with_screenshots();
+        f.engine.recorder_mut().capabilities.game_folders = true;
+        f.engine.session_mut().config.zone = jiff::tz::TimeZone::UTC;
+        f.running.set(true);
+        f.run(4);
+        let at = eighth_of_december();
+
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+        // The same second again: the first one keeps its name.
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+        // And one with no game running.
+        f.running.set(false);
+        f.run(10);
+        f.engine.act(Action::Screenshot, f.now, at);
+        f.run(1);
+
+        let taken: Vec<_> = f
+            .engine
+            .take_screenshots()
+            .into_iter()
+            .map(|shot| shot.file.strip_prefix(&f.recordings).unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                Path::new("Deadlock").join("Deadlock 2026-12-08 19-03-00.png"),
+                Path::new("Deadlock").join("Deadlock 2026-12-08 19-03-00 (2).png"),
+                Path::new("Desktop").join("Desktop 2026-12-08 19-03-00.png"),
+            ]
+        );
+        assert!(f.recordings.join(&taken[2]).exists());
     }
 
     // Instant replay (#81).

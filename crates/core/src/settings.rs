@@ -498,6 +498,9 @@ pub struct QualityDraft {
     pub frames_per_second: u32,
     pub custom_quality: String,
     pub custom_top_mbps: String,
+
+    // HDR recordings (#88).
+    pub hdr: bool,
 }
 
 impl QualityDraft {
@@ -509,6 +512,7 @@ impl QualityDraft {
             frames_per_second: quality.frames_per_second,
             custom_quality: quality.custom_quality.to_string(),
             custom_top_mbps: quality.custom_top_mbps.to_string(),
+            hdr: quality.hdr,
         }
     }
 
@@ -542,6 +546,7 @@ impl QualityDraft {
             frames_per_second: self.frames_per_second,
             custom_quality,
             custom_top_mbps,
+            hdr: self.hdr,
         }
     }
 }
@@ -707,6 +712,7 @@ mod tests {
                 frames_per_second: 120,
                 custom_quality: 18,
                 custom_top_mbps: 75,
+                hdr: true,
             },
             ..Settings::default()
         };

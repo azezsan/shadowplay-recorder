@@ -17,6 +17,7 @@
 mod decoder;
 mod facts;
 mod player;
+pub mod shutter;
 mod sound_out;
 #[cfg(feature = "test-support")]
 pub mod testing;
@@ -33,6 +34,10 @@ pub use decoder::{
 pub use facts::{Codec, Facts, FrameRate, PictureFacts, SoundTrack};
 pub use player::{Direction, Player, PlayerOptions, Readout, SoundFeed};
 pub use sound_out::SoundOut;
+
+// The renderer's side of decoding (#60).
+pub use decoder::HdrSignal;
+pub use player::PictureFinish;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]

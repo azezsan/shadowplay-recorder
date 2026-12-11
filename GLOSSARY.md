@@ -128,6 +128,22 @@ One way to make a recording: an encoder with a picture size, a frame rate, a qua
 Said of an encoder that failed and is not tried for a while: 30 minutes, doubling to a day, and a week once it failed in two runs of the app.
 _Avoid_: Blacklisted, disabled, banned
 
+**Falling behind**:
+Said of a recording when, for a minute, over a tenth of its pictures lagged or were skipped: the PC cannot both run the game and record it as asked.
+_Avoid_: Overloaded, dropping frames, lagging
+
+**Lighter step**:
+One way a game that makes recording fall behind is recorded with less work: lighter encoder settings, then 60 frames a second, then 1080p, then 30 frames a second, then the processor's encoder. Steps are taken one at a time, for that game only, and each takes effect at the game's next recording.
+_Avoid_: Downgrade, degrade, fallback (that is an encoder that did not start)
+
+**HDR recording**:
+A recording that keeps the game's brightness: HDR10, in ten bits, as HEVC or AV1. It is made only when HDR is chosen on the Quality page and the screen is in Windows HDR; any other recording is a normal one.
+_Avoid_: HDR video, 10-bit recording
+
+**Normal brightness**:
+The brightness of a recording that is not an HDR recording, and what an HDR recording is brought down to wherever the app shows it.
+_Avoid_: SDR, tone-mapped
+
 **Instant replay**:
 The last few minutes of play, always held while a game runs, so that a moment can be saved as a clip after it happened.
 _Avoid_: Replay buffer, buffer
@@ -147,6 +163,10 @@ _Avoid_: Toast, popup
 **Screenshot**:
 A still picture of the game, taken with a hotkey or saved from one frame of a video.
 _Avoid_: Capture, snapshot
+
+**Shutter sound**:
+The short click the app plays when a screenshot was taken. It is never in a recording.
+_Avoid_: Camera sound, beep
 
 **Look-back**:
 Watching the recording in progress in a small window over the game, without stopping the recording.
@@ -319,6 +339,14 @@ _Avoid_: Autosave, project
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
+
+**Renderer**:
+The one piece of code that draws every frame, on the graphics card: for the player, for the editor's preview and for an export.
+_Avoid_: Compositor, preview renderer, export renderer
+
+**Frame**:
+One picture of an edit as the renderer draws it, at the size asked for. A picture is what a video file holds; a frame is what is shown or exported.
+_Avoid_: Rendered image, output picture
 
 ### NVIDIA
 

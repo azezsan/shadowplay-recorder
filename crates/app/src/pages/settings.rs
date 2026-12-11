@@ -20,8 +20,10 @@ use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
 use recorder_core::engine::Status;
+use recorder_core::retention::{self, Limit, Usage};
 use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
 
+use crate::library::LibraryFiles;
 use crate::pages::sound::SoundPage;
 use crate::settings::{SaveError, SettingsStore};
 
@@ -52,6 +54,11 @@ pub const SAVE: &str = "save-settings";
 /// What the last save came to, beside the save button.
 pub const SAVE_MESSAGE: &str = "save-message";
 
+/// The library's size and how much of it is kept.
+pub const USAGE: &str = "library-usage";
+/// What the saved retention rule counts and where its limit is.
+pub const LIMIT: &str = "retention-limit";
+
 pub const NO_FOLDER: &str = "Not set. Nothing is recorded until one is chosen.";
 pub const NO_CONSOLE_LOG: &str = "Found through Steam.";
 pub const SAVED: &str = "Saved.";
@@ -78,6 +85,15 @@ pub struct SettingsPage {
     start_with_windows_error: Option<String>,
     /// The Audio section, which saves its own changes.
     sound: Entity<SoundPage>,
+    library: LibraryFiles,
+    /// How much the library under the saved recordings folder holds, as of
+    /// the last time it was measured. `None` before the first, and for a
+    /// folder that is not set or cannot be read.
+    usage: Option<Usage>,
+    /// The folder `usage` is of.
+    measured_folder: Option<String>,
+    /// Counts the measurings, so that only the newest one's answer is used.
+    measurings: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +101,7 @@ impl SettingsPage {
     pub fn new(
         store: Entity<SettingsStore>,
         status: Entity<Status>,
+        library: LibraryFiles,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -96,13 +113,22 @@ impl SettingsPage {
         let stop_delay_seconds = input(&draft.stop_delay_seconds);
         let sound = cx.new(|cx| SoundPage::new(store.clone(), window, cx));
         let _subscriptions = vec![
-            cx.observe(&store, |_, _, cx| cx.notify()),
+            cx.observe(&store, |this, store, cx| {
+                if store.read(cx).saved.recordings_folder != this.measured_folder {
+                    this.measure(cx);
+                }
+                cx.notify();
+            }),
             cx.observe(&status, |_, _, cx| cx.notify()),
             cx.subscribe(&max_size_gb, Self::on_typed),
             cx.subscribe(&reserve_gb, Self::on_typed),
             cx.subscribe(&stop_delay_seconds, Self::on_typed),
         ];
-        Self {
+        let mut page = Self {
+            library,
+            usage: None,
+            measured_folder: None,
+            measurings: 0,
             store,
             status,
             recordings_folder: draft.recordings_folder,
@@ -119,7 +145,59 @@ impl SettingsPage {
             start_with_windows_error: None,
             sound,
             _subscriptions,
-        }
+        };
+        page.measure(cx);
+        page
+    }
+
+    /// The page was brought forward: what it says of the library is
+    /// measured again.
+    pub fn opened(&mut self, cx: &mut Context<Self>) {
+        self.measure(cx);
+    }
+
+    /// Measures the library under the saved recordings folder, off the
+    /// main thread: it walks the folder.
+    fn measure(&mut self, cx: &mut Context<Self>) {
+        self.measurings += 1;
+        let turn = self.measurings;
+        self.measured_folder = self.store.read(cx).saved.recordings_folder.clone();
+        let Some(folder) = self.measured_folder.clone() else {
+            self.usage = None;
+            return;
+        };
+        let library = self.library.clone();
+        let measured = cx.background_spawn(async move {
+            let items = library.items(std::path::Path::new(&folder))?;
+            Some(Usage::of(&items))
+        });
+        cx.spawn(async move |this, cx| {
+            let usage = measured.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.measurings == turn {
+                    this.usage = usage;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What the saved retention rule counts of the library and where its
+    /// limit is, in words.
+    fn limit(&self, usage: &Usage, cx: &Context<Self>) -> String {
+        let saved = &self.store.read(cx).saved;
+        let status = self.status.read(cx);
+        let limit = match saved.retention_rule {
+            RetentionRule::SizeCap => Limit::SizeCap(retention::gib_to_bytes(saved.max_size_gb)),
+            RetentionRule::FillDisk => Limit::FillDisk {
+                disk: status
+                    .storage
+                    .as_ref()
+                    .map(|storage| (storage.disk.as_str(), storage.reserve_gb)),
+            },
+        };
+        retention::limit_text(usage, limit)
     }
 
     /// What the controls hold now.
@@ -445,7 +523,24 @@ impl Render for SettingsPage {
                         ),
                     )
                     .children(error(RESERVE_ERROR, self.refusal(Field::ReserveGb), cx))
-            });
+            })
+            // How much the library holds and where the saved rule's limit
+            // is (#46).
+            .children(self.usage.map(|usage| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Label::new(retention::usage_text(&usage))
+                            .id(USAGE)
+                            .text_sm(),
+                    )
+                    .child(
+                        Label::new(self.limit(&usage, cx))
+                            .id(LIMIT)
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+            }));
 
         let stop_delay = v_flex()
             .gap_2()
@@ -579,6 +674,7 @@ mod tests {
         engine: Receiver<EngineRequest>,
         events: async_channel::Sender<AppEvent>,
         windows: Rc<FakeStartWithWindows>,
+        library: LibraryFiles,
         dir: tempfile::TempDir,
     }
 
@@ -597,6 +693,8 @@ mod tests {
             saved.save(&path).unwrap();
             let (requests, engine) = mpsc::channel();
             let (events, received) = async_channel::unbounded();
+            let library = LibraryFiles::in_memory();
+            let files = library.clone();
             let store = SettingsStore {
                 saved,
                 path: Some(path.clone()),
@@ -617,7 +715,6 @@ mod tests {
                     },
                     None,
                 );
-                let library = LibraryFiles::in_memory();
                 app::start(
                     Status::idle(),
                     received,
@@ -635,6 +732,7 @@ mod tests {
                 engine,
                 events,
                 windows,
+                library: files,
                 dir,
             };
             fixture.in_window(cx, |window, cx| {
@@ -1035,5 +1133,122 @@ mod tests {
 
         assert_eq!(f.file().stop_delay_seconds, 45);
         assert_eq!(f.file().sound, saved.sound);
+    }
+
+    // The library's usage and the rule's limit (#46).
+
+    const MIB: u64 = 1024 * 1024;
+
+    /// Writes a file of `mib` MiB under `root`, making its folder.
+    fn video(root: &Path, name: &str, mib: u64) -> PathBuf {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::File::create(&path).unwrap().set_len(mib * MIB).unwrap();
+        path
+    }
+
+    /// A library of 16 MiB: 4 the app recorded, 2 it recorded and the user
+    /// kept, and 10 of the user's own.
+    fn library(saved: Settings, cx: &mut TestAppContext) -> (Fixture, tempfile::TempDir) {
+        use recorder_core::library::Kind;
+
+        let videos = tempfile::tempdir().unwrap();
+        let recording = video(
+            videos.path(),
+            "Deadlock/Deadlock 2026-12-09 20-00-00.mp4",
+            4,
+        );
+        let kept = video(
+            videos.path(),
+            "Deadlock/Deadlock 2026-12-08 20-00-00.mp4",
+            2,
+        );
+        video(videos.path(), "wedding.mp4", 10);
+        let saved = Settings {
+            recordings_folder: Some(text(videos.path())),
+            ..saved
+        };
+        let f = Fixture::new(saved, cx);
+        f.library.index(|index| {
+            index.made(&recording, Kind::Recording);
+            index.made(&kept, Kind::Recording);
+            index.keep(&kept, true).unwrap();
+        });
+        // Coming back to the page measures the library again.
+        f.in_window(cx, |window, cx| {
+            open_page(crate::pages::status::PAGE, window, cx);
+        });
+        f.in_window(cx, |window, cx| open_page(PAGE, window, cx));
+        (f, videos)
+    }
+
+    #[gpui_kit::test]
+    fn the_page_says_how_much_the_library_uses_and_where_the_size_cap_is(cx: &mut TestAppContext) {
+        let saved = Settings {
+            max_size_gb: 1.0,
+            ..Settings::default()
+        };
+        let (f, _videos) = library(saved, cx);
+
+        assert_eq!(
+            f.shown(USAGE, cx).unwrap(),
+            "The library uses 16.0 MB. 2.0 MB of that is kept."
+        );
+        assert_eq!(
+            f.shown(LIMIT, cx).unwrap(),
+            "The size cap counts 4.0 MB: what the app recorded and you have not kept. Past \
+             1.0 GB it deletes the oldest."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_page_says_when_fill_the_disk_starts_deleting(cx: &mut TestAppContext) {
+        let saved = Settings {
+            retention_rule: RetentionRule::FillDisk,
+            ..Settings::default()
+        };
+        let (f, _videos) = library(saved, cx);
+        let limit = "Fill the disk may delete 4.0 MB: what the app recorded and you have not kept. \
+                     It deletes the oldest when";
+        assert_eq!(
+            f.shown(LIMIT, cx).unwrap(),
+            format!("{limit} the disk runs short of its free-space reserve.")
+        );
+
+        let status = Status {
+            storage: Some(Storage {
+                disk: "D:".into(),
+                free_gb: 310,
+                total_gb: 1000,
+                reserve_gb: 42,
+                automatic: true,
+                short: false,
+            }),
+            ..Status::idle()
+        };
+        f.events.send_blocking(AppEvent::Status(status)).unwrap();
+        cx.run_until_parked();
+
+        assert_eq!(
+            f.shown(LIMIT, cx).unwrap(),
+            format!("{limit} D: has under 42 GB free.")
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_usage_follows_the_saved_recordings_folder(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        assert_eq!(f.shown(USAGE, cx), None, "no folder, no library");
+
+        let videos = f.dir.path().join("videos");
+        video(&videos, "Hollow Mole/session.mp4", 3);
+        f.choose(CHOOSE_FOLDER, &videos, cx);
+        assert_eq!(f.shown(USAGE, cx), None, "not saved yet");
+        f.save(cx);
+
+        assert_eq!(
+            f.shown(USAGE, cx).unwrap(),
+            "The library uses 3.0 MB. Nothing in it is kept."
+        );
     }
 }

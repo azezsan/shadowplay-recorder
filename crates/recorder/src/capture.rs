@@ -16,6 +16,8 @@
 //! [`Picture`] only tells it what Windows and OBS say and shows or hides
 //! what it asks for, a few times a second.
 //!
+//! A screenshot is one of those captures drawn once more, by itself and at
+//! its own size, and read back off the graphics card ([`still_of`]).
 //! Instant replay is OBS's replay buffer: an output that keeps the encoded
 //! packets of the last minutes in memory and writes them to a file when
 //! asked, without encoding them again. It is attached to the same video
@@ -36,8 +38,8 @@ use std::time::{Duration, Instant};
 use libobs_simple::sources::windows::monitor_capture::MonitorCaptureSource;
 use libobs_simple::sources::windows::{
     GameCaptureSource, GameCaptureSourceBuilder, MonitorCaptureSourceBuilder,
-    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsHookRate, ObsWindowCaptureMethod,
-    ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
+    ObsDisplayCaptureMethod, ObsGameCaptureMode, ObsGameCaptureRgbaSpace, ObsHookRate,
+    ObsWindowCaptureMethod, ObsWindowPriority, WindowCaptureSource, WindowCaptureSourceBuilder,
 };
 use libobs_wrapper::capabilities::{EncoderTypeInfo, ObsCapabilities};
 use libobs_wrapper::context::ObsContext;
@@ -46,10 +48,13 @@ use libobs_wrapper::data::object::ObsObjectTrait;
 use libobs_wrapper::data::output::{
     ObsOutputRef, ObsOutputStatisticsExt, ObsOutputTrait, ObsReplayBufferOutputRef,
 };
-use libobs_wrapper::data::video::ObsVideoInfoBuilder;
+use libobs_wrapper::data::video::{ObsSdrVideoInfo, ObsVideoInfoBuilder};
 use libobs_wrapper::data::{ObsData, ObsDataSetters, ObsObjectUpdater};
 use libobs_wrapper::encoders::video::ObsVideoEncoder;
-use libobs_wrapper::enums::{ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout};
+use libobs_wrapper::enums::{
+    ObsColorspace, ObsLogLevel, ObsSamplesPerSecond, ObsSpeakerLayout, ObsVideoFormat,
+    ObsVideoRange,
+};
 use libobs_wrapper::logger::ObsLogger;
 use libobs_wrapper::scenes::{ObsSceneItemRef, ObsSceneRef, SceneItemTrait};
 use libobs_wrapper::settings::PropertyValue;
@@ -60,7 +65,7 @@ use libobs_wrapper::{run_with_obs, sys};
 use recorder_core::encoders::{in_order, is_hardware};
 use recorder_core::platform;
 use recorder_core::recorder_process::protocol::{
-    Attempt, EngineKind, Event, FollowedGame, Kept, ReplayKeep, VideoSettings,
+    Attempt, EngineKind, Event, FollowedGame, FrameCounts, Kept, ReplayKeep, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
 
@@ -71,7 +76,7 @@ use crate::choice::{
     has_wrapper, reason, window_id,
 };
 use crate::encoder::{self, Value};
-use crate::{Engine, Started};
+use crate::{Engine, Started, screenshot};
 
 /// OBS's writer for the hybrid MP4.
 const OUTPUT: &str = "mp4_output";
@@ -101,6 +106,9 @@ pub struct Obs {
     /// The size and frame rate OBS is set to encode: (width, height, frames
     /// a second).
     encoded: (u32, u32, u32),
+    /// OBS's video is set up for HDR10 (#88): every picture it hands an
+    /// encoder is ten bits in BT.2020 with the PQ curve.
+    hdr: bool,
     /// The scene every recording is of.
     scene: ObsSceneRef,
     picture: Picture,
@@ -113,6 +121,8 @@ pub struct Obs {
     recording: Option<usize>,
     /// The encoders the last start tried in vain, each with its reason.
     failures: Vec<(String, String)>,
+    /// The recording being started asks for lighter encoder settings (#85).
+    lighter: bool,
     /// How many times the capture was built again. It goes into the names
     /// of the encoders and writers, so a rebuild's are new ones.
     rebuilds: u32,
@@ -187,7 +197,7 @@ impl Obs {
                 0,
                 false,
             ))
-            .set_video_info(video_info(encoded));
+            .set_video_info(video_info(encoded, None));
         let mut context = startup.start().map_err(explain("OBS did not start"))?;
 
         let mut scene = context
@@ -205,12 +215,14 @@ impl Obs {
             context,
             screen: size,
             encoded,
+            hdr: false,
             scene,
             picture,
             sound,
             pipelines: Vec::new(),
             recording: None,
             failures: Vec::new(),
+            lighter: false,
             rebuilds: 0,
             replay: None,
             paused: false,
@@ -278,7 +290,11 @@ impl Obs {
         let pipeline = &self.pipelines[index];
         let mut settings = pipeline.kind.default_settings_mut()?;
         let schema = pipeline.kind.settings_schema_for(&settings)?;
-        for (name, value) in encoder::settings(attempt) {
+        let mut wanted = encoder::settings(attempt);
+        if self.lighter {
+            wanted = encoder::lighter(wanted, &attempt.encoder);
+        }
+        for (name, value) in wanted {
             let value = match value {
                 Value::Text(text) => PropertyValue::String(text.into()),
                 Value::Number(number) => PropertyValue::Integer(number),
@@ -338,12 +354,13 @@ impl Obs {
             .ok_or_else(|| ObsError::InvalidOperation("OBS has no such encoder".into()))?;
         let (width, height) = encoder::output_size(self.screen.0, self.screen.1, attempt);
         let encoded = (width, height, attempt.frames_per_second);
-        if encoded != self.encoded {
-            self.context.reset_video(video_info(encoded))?;
-            self.encoded = encoded;
+        let hdr = encoder::records_hdr(attempt);
+        if encoded != self.encoded || hdr != self.hdr {
+            self.set_video(encoded, hdr)?;
             log::info!(
-                "recording at {width}×{height}, {} frames a second",
-                encoded.2
+                "recording at {width}×{height}, {} frames a second{}",
+                encoded.2,
+                if hdr { ", in HDR10" } else { "" }
             );
         }
         let index = self.pipeline(kind, capabilities)?;
@@ -446,6 +463,39 @@ impl Obs {
     }
 }
 
+// HDR recordings (#88).
+impl Obs {
+    /// Sets OBS's video up for this size and frame rate, as HDR10 or as a
+    /// normal picture. Only while nothing records: OBS refuses otherwise.
+    fn set_video(&mut self, encoded: (u32, u32, u32), hdr: bool) -> Result<(), ObsError> {
+        // How bright Windows draws normal white on the HDR screen now. It
+        // is where OBS puts whatever is not HDR itself: the desktop, a
+        // game that does not use HDR.
+        let white = hdr.then(|| {
+            platform::main_screen_hdr()
+                .map_or(platform::SDR_WHITE_NITS, |screen| screen.sdr_white_nits)
+        });
+        self.context.reset_video(video_info(encoded, white))?;
+        self.encoded = encoded;
+        self.hdr = hdr;
+        // The bindings set the levels only when OBS starts.
+        if let Some(white) = white {
+            log::info!(
+                "HDR10: normal white at {white} nits, the peak at {} nits",
+                encoder::HDR_PEAK_NITS
+            );
+            let levels = (white as f32, encoder::HDR_PEAK_NITS as f32);
+            run_with_obs!(self.context.runtime(), (levels), move || unsafe {
+                // SAFETY: two numbers, set on OBS's own thread after its
+                // video was set up.
+                sys::obs_set_video_levels(levels.0, levels.1);
+            })?;
+        }
+        self.picture.video_changed(hdr);
+        Ok(())
+    }
+}
+
 impl Obs {
     /// Gives `output`, the pipeline's file writer or one of its replay
     /// buffers, one sound track for the full mix and one for each sound
@@ -506,6 +556,8 @@ impl Engine for Obs {
             return Ok(Started {
                 hardware: is_hardware(&id),
                 encoder: id,
+                // As instant replay set OBS's video up.
+                hdr: self.hdr,
             });
         }
         let capabilities = self
@@ -513,6 +565,10 @@ impl Engine for Obs {
             .capabilities()
             .map_err(explain("could not list the encoders"))?;
         let found = capabilities.select_video_encoder().matches();
+        self.lighter = video.lighter;
+        if self.lighter {
+            log::info!("recording with lighter encoder settings");
+        }
         let attempts = self.ways(video, &found);
 
         let mut outcomes = Vec::new();
@@ -541,6 +597,7 @@ impl Engine for Obs {
                 Ok(Started {
                     hardware: is_hardware(&attempt.encoder),
                     encoder: attempt.encoder.clone(),
+                    hdr: encoder::records_hdr(attempt),
                 })
             }
             None if attempts.is_empty() => Err("OBS found no video encoder the app uses".into()),
@@ -592,6 +649,29 @@ impl Engine for Obs {
             .map(|status| status.total_output_frames)
     }
 
+    // Recording lighter (#85).
+    /// OBS's own counters, the ones its Stats window shows as "frames
+    /// missed due to rendering lag" and "skipped frames due to encoding
+    /// lag". They start from nothing whenever OBS's video is set up again.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        // SAFETY: each call only reads counters OBS keeps atomically for
+        // any thread to read, and OBS's video exists for as long as its
+        // context, which `self` holds.
+        let counts = unsafe {
+            let video = sys::obs_get_video();
+            if video.is_null() {
+                return None;
+            }
+            FrameCounts {
+                rendered: sys::obs_get_total_frames().into(),
+                lagged: sys::obs_get_lagged_frames().into(),
+                encoded: sys::video_output_get_total_frames(video).into(),
+                skipped: sys::video_output_get_skipped_frames(video).into(),
+            }
+        };
+        Some(counts)
+    }
+
     // Hotkeys (#80).
     /// OBS pauses the output: the encoders stop getting pictures and sound,
     /// and the file goes on from the same point when it is resumed.
@@ -619,8 +699,7 @@ impl Engine for Obs {
         self.paused = false;
         self.pipelines.clear();
         self.rebuilds += 1;
-        self.context
-            .reset_video(video_info(self.encoded))
+        self.set_video(self.encoded, self.hdr)
             .map_err(explain("OBS could not set its video up again"))
     }
 
@@ -647,6 +726,14 @@ impl Engine for Obs {
         self.picture.chooser.choose_apps(&apps);
     }
 
+    // Screenshots (#83).
+    fn picture(&mut self) -> Result<screenshot::Picture, String> {
+        self.picture.still()
+    }
+
+    fn hears_the_app(&self) -> bool {
+        self.sound.hears_the_app()
+    }
     // Instant replay (#81).
     /// Starts the replay buffers on the recording's encoders or, with no
     /// recording, on the first encoder that starts, set up as a recording
@@ -663,6 +750,7 @@ impl Engine for Obs {
             .capabilities()
             .map_err(explain("could not list the encoders"))?;
         let found = capabilities.select_video_encoder().matches();
+        self.lighter = keep.video.lighter;
         let mut failures = Vec::new();
         for attempt in &self.ways(&keep.video, &found) {
             let kept = self
@@ -833,6 +921,8 @@ struct Game {
     /// The process the capture is aimed at: its id and exe.
     aimed: Option<(u32, String)>,
     shown: bool,
+    /// It reads a ten-bit game as HDR10 (#88).
+    hdr: bool,
 }
 
 impl Picture {
@@ -862,6 +952,36 @@ impl Picture {
             look: None,
             weighed: None,
         })
+    }
+
+    // HDR recordings (#88).
+    /// OBS's video was set up again, as HDR10 or not. Frames have another
+    /// size or layout now, so looking starts over; and the game capture is
+    /// told how to read a game that draws in ten bits.
+    fn video_changed(&mut self, hdr: bool) {
+        self.looker = Looker::new();
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        if game.hdr == hdr {
+            return;
+        }
+        game.hdr = hdr;
+        // A ten-bit picture from a game on an HDR screen is HDR10; OBS
+        // takes it for a normal one unless told. A game drawing in sixteen
+        // bits is read rightly either way.
+        let space = match hdr {
+            true => ObsGameCaptureRgbaSpace::RGBA2100pq,
+            false => ObsGameCaptureRgbaSpace::SRgb,
+        };
+        let told = game
+            .item
+            .inner_source_mut()
+            .create_updater()
+            .and_then(|updater| updater.set_rgb10a2_space(space).update());
+        if let Err(e) = told {
+            log::warn!("the game capture was not told how to read ten-bit games: {e}");
+        }
     }
 
     /// Tells the chooser what there is to see and does what it asks.
@@ -1014,6 +1134,106 @@ impl Picture {
     }
 }
 
+// Screenshots (#83).
+impl Picture {
+    /// A still of whichever capture gives the picture just now, at that
+    /// capture's own size: the game as it draws itself, a chosen app's
+    /// window, or else the screen. Nothing is shown, hidden or aimed for
+    /// it, so a game is never attached to for a screenshot.
+    fn still(&self) -> Result<screenshot::Picture, String> {
+        if let Some(game) = &self.game
+            && game.shown
+            && game.has_the_game()
+        {
+            return still_of(game.item.inner_source());
+        }
+        if let Some(app) = &self.app
+            && app.has_a_picture()
+        {
+            return still_of(app.item.inner_source());
+        }
+        still_of(self.screen.inner_source())
+    }
+}
+
+/// One still of `source`, drawn by itself at its own size.
+fn still_of(source: &impl ObsSourceTrait) -> Result<screenshot::Picture, String> {
+    let handle = source.__native_handle();
+    let (rows, stride, width, height) = run_with_obs!(source.runtime(), (handle), move || unsafe {
+        // SAFETY: `handle` keeps the source alive through this call on
+        // OBS's own thread.
+        grab(handle.raw_ptr_unchecked())
+    })
+    .map_err(explain("OBS could not be asked for the picture"))??;
+    screenshot::Picture::from_rgbx(&rows, stride, width, height)
+        .ok_or_else(|| "the graphics card handed over less than the picture".into())
+}
+
+/// Draws `source` into a texture of its own size and copies that off the
+/// graphics card: the rows, the length of a row in bytes, and the size.
+/// Each pixel is four bytes, red, green, blue and one to ignore. This is
+/// what OBS Studio's own screenshot does, in one go.
+///
+/// # Safety
+/// `source` is a live source, and OBS's video is set up.
+unsafe fn grab(source: *mut sys::obs_source_t) -> Result<(Vec<u8>, usize, u32, u32), String> {
+    // SAFETY: `source` is live, as the caller promises.
+    let (width, height) = unsafe {
+        (
+            sys::obs_source_get_width(source),
+            sys::obs_source_get_height(source),
+        )
+    };
+    if width == 0 || height == 0 {
+        return Err("there is no picture to take".into());
+    }
+    let mut grabbed = Err("the graphics card would not draw the picture".to_string());
+    // SAFETY: every graphics call is made between entering and leaving
+    // OBS's graphics context, on objects made here and destroyed here.
+    // OBS's destroy functions accept null. The mapped rows are read only
+    // while mapped: `height - 1` whole rows and one of `width` pixels.
+    unsafe {
+        sys::obs_enter_graphics();
+        let render = sys::gs_texrender_create(
+            sys::gs_color_format_GS_RGBA,
+            sys::gs_zstencil_format_GS_ZS_NONE,
+        );
+        let stage = sys::gs_stagesurface_create(width, height, sys::gs_color_format_GS_RGBA);
+        if !render.is_null() && !stage.is_null() && sys::gs_texrender_begin(render, width, height) {
+            let black = std::mem::zeroed::<sys::vec4>();
+            sys::gs_clear(sys::GS_CLEAR_COLOR, &black, 0.0, 0);
+            sys::gs_ortho(0.0, width as f32, 0.0, height as f32, -100.0, 100.0);
+            sys::gs_blend_state_push();
+            sys::gs_blend_function(
+                sys::gs_blend_type_GS_BLEND_ONE,
+                sys::gs_blend_type_GS_BLEND_ZERO,
+            );
+            sys::obs_source_inc_showing(source);
+            sys::obs_source_video_render(source);
+            sys::obs_source_dec_showing(source);
+            sys::gs_blend_state_pop();
+            sys::gs_texrender_end(render);
+
+            sys::gs_stage_texture(stage, sys::gs_texrender_get_texture(render));
+            let (mut rows, mut stride) = (std::ptr::null_mut::<u8>(), 0u32);
+            // Waits for the graphics card to finish the copy.
+            if sys::gs_stagesurface_map(stage, &mut rows, &mut stride) {
+                let (stride, wide) = (stride as usize, width as usize * 4);
+                if !rows.is_null() && stride >= wide {
+                    let length = stride * (height as usize - 1) + wide;
+                    let rows = std::slice::from_raw_parts(rows, length).to_vec();
+                    grabbed = Ok((rows, stride, width, height));
+                }
+                sys::gs_stagesurface_unmap(stage);
+            }
+        }
+        sys::gs_stagesurface_destroy(stage);
+        sys::gs_texrender_destroy(render);
+        sys::obs_leave_graphics();
+    }
+    grabbed
+}
+
 impl AppCapture {
     /// Points the capture at `window`.
     fn aim(&mut self, window: &AppWindow) -> Result<(), ObsError> {
@@ -1109,6 +1329,7 @@ fn game_capture(context: &ObsContext, scene: &mut ObsSceneRef) -> Result<Game, O
         item,
         aimed: None,
         shown: false,
+        hdr: false,
     })
 }
 
@@ -1152,6 +1373,8 @@ struct Slot {
     /// first plane is brightness.
     width: usize,
     height: usize,
+    /// The brightness plane has two bytes a pixel, as HDR frames do (#88).
+    ten_bit: bool,
 }
 
 impl Looker {
@@ -1161,11 +1384,15 @@ impl Looker {
         // only then.
         let info =
             unsafe { sys::obs_get_video_info(info.as_mut_ptr()).then(|| info.assume_init()) };
+        let ten_bit = info
+            .as_ref()
+            .is_some_and(|info| info.output_format == sys::video_format_VIDEO_FORMAT_P010);
         let size = info
             .filter(|info| {
                 [
                     sys::video_format_VIDEO_FORMAT_NV12,
                     sys::video_format_VIDEO_FORMAT_I420,
+                    sys::video_format_VIDEO_FORMAT_P010,
                 ]
                 .contains(&info.output_format)
             })
@@ -1179,6 +1406,7 @@ impl Looker {
                 sample: Mutex::new(None),
                 width,
                 height,
+                ten_bit,
             }),
             missed: 0,
         }
@@ -1243,33 +1471,59 @@ unsafe extern "C" fn frame(slot: *mut c_void, frame: *mut sys::video_data) {
         return;
     };
     let (plane, stride) = (frame.data[0], frame.linesize[0] as usize);
-    if plane.is_null() || stride < slot.width || slot.height == 0 {
+    // Bytes in a row of pixels.
+    let row = slot.width * if slot.ten_bit { 2 } else { 1 };
+    if plane.is_null() || stride < row || slot.height == 0 {
         return;
     }
     let Ok(mut held) = slot.sample.try_lock() else {
         return;
     };
     if held.is_none() {
-        // SAFETY: the first plane of an NV12 or I420 frame is `height`
-        // rows of `stride` bytes.
-        let plane =
-            unsafe { std::slice::from_raw_parts(plane, stride * (slot.height - 1) + slot.width) };
-        *held = black::sample(plane, stride, slot.width, slot.height);
+        // SAFETY: the first plane of an NV12, I420 or P010 frame is
+        // `height` rows of `stride` bytes, the last at least `row` long.
+        let plane = unsafe { std::slice::from_raw_parts(plane, stride * (slot.height - 1) + row) };
+        *held = match slot.ten_bit {
+            true => black::sample_ten_bit(plane, stride, slot.width, slot.height),
+            false => black::sample(plane, stride, slot.width, slot.height),
+        };
     }
 }
 
 /// The main screen drawn at its own size and encoded at `width`×`height`,
-/// `frames_per_second` times a second.
+/// `frames_per_second` times a second. With `hdr_white`, as HDR10: ten
+/// bits, BT.2020 colours and the PQ curve, with normal white at that many
+/// nits. Without, as the normal picture OBS makes by default.
 fn video_info(
     (width, height, frames_per_second): (u32, u32, u32),
+    hdr_white: Option<u32>,
 ) -> libobs_wrapper::data::video::ObsVideoInfo {
     // The builder starts from the main screen's size in real pixels.
-    ObsVideoInfoBuilder::new()
+    let builder = ObsVideoInfoBuilder::new()
         .fps_num(frames_per_second)
         .fps_den(1)
         .output_width(width)
-        .output_height(height)
-        .build()
+        .output_height(height);
+    let picture = encoder::Picture::of(hdr_white.is_some());
+    let builder = match picture.ten_bit {
+        true => builder.output_format(ObsVideoFormat::P010),
+        false => builder.output_format(ObsVideoFormat::NV12),
+    };
+    let builder = match picture.colours {
+        encoder::Colours::Hdr10 => builder
+            .colorspace(ObsColorspace::CS2100PQ)
+            // HDR10 is always the narrow range.
+            .range(ObsVideoRange::Partial),
+        encoder::Colours::Normal => builder.colorspace(ObsColorspace::CS709),
+    };
+    match hdr_white {
+        Some(white) => builder.set_sdr_info(ObsSdrVideoInfo {
+            sdr_white_level: white as f32,
+            hdr_nominal_peak_level: encoder::HDR_PEAK_NITS as f32,
+        }),
+        None => builder,
+    }
+    .build()
 }
 
 /// The main screen's capture. `libobs-simple` always makes it with Windows

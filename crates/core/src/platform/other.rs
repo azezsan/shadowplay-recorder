@@ -182,6 +182,10 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
 
+pub fn main_screen_hdr() -> Option<super::HdrScreen> {
+    None
+}
+
 // Instant replay (#81).
 pub fn memory() -> Option<crate::instant_replay::Memory> {
     None
