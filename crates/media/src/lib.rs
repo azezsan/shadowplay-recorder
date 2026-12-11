@@ -12,6 +12,8 @@
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //! - [`copy`] makes the copies of a video that are shared: a part cut out
 //!   as it is, or re-encoded to fit a size.
+//! - [`Decoder::follow`] and [`Player::follow`] read a recording while it
+//!   is still being written (`growing`).
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
@@ -42,6 +44,9 @@ pub use sound_out::SoundOut;
 // The renderer's side of decoding (#60).
 pub use decoder::HdrSignal;
 pub use player::PictureFinish;
+
+// Look back (#89): a recording read while it is still being written.
+mod growing;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +93,12 @@ pub fn open(path: &Path) -> Result<Media, Error> {
 }
 
 pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
+    set_up_ffmpeg();
+    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
+}
+
+/// Makes FFmpeg ready, once.
+pub(crate) fn set_up_ffmpeg() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         // Registers nothing in a current FFmpeg, but is the library's
@@ -96,5 +107,4 @@ pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, 
         let _ = ffmpeg::init();
         ffmpeg::log::set_level(ffmpeg::log::Level::Fatal);
     });
-    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
 }

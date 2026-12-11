@@ -22,6 +22,7 @@
 
 use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -49,6 +50,9 @@ const UNKNOWN_FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const SPEEDS: std::ops::RangeInclusive<f32> = 0.1..=8.0;
 /// How far sound may be from where it is expected before it is moved.
 const SOUND_SLACK: Duration = Duration::from_millis(5);
+/// Look back (#89): how often a player that follows a recording in
+/// progress looks for what was written since.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerOptions {
@@ -117,7 +121,12 @@ struct Shared {
     state: Mutex<State>,
     /// Wakes the decoder thread: room in a queue, a seek, or the end.
     changed: Condvar,
-    length: Duration,
+    /// The video's length in microseconds. It only changes for a recording
+    /// in progress, which grows.
+    length: AtomicU64,
+    /// Look back (#89): the video is a recording in progress. Its end is
+    /// not the end of playback: the player waits there for more.
+    following: bool,
     has_picture: bool,
     /// How long one picture stays up; a step moves by it.
     frame_time: Duration,
@@ -227,6 +236,37 @@ impl Player {
             hardware: options.hardware,
             keep_hdr: options.keep_hdr,
         })?;
+        Self::over(decoder, facts, sound, finish, false)
+    }
+
+    /// Look back (#89): opens a recording that is still being written,
+    /// paused on its first picture. Its [`length`](Self::length) grows as
+    /// the recorder writes, and playback that reaches the end of what is
+    /// written waits there for more instead of ending. The file is only
+    /// read. Fails for a video that is not written in pieces.
+    pub fn follow(path: &Path, options: PlayerOptions, finish: PictureFinish) -> Result<Self, Error> {
+        let mut decoder = Decoder::follow(
+            path,
+            DecodeOptions {
+                max_width: options.max_width,
+                sound: options.sound,
+                sound_track: 0,
+                hardware: options.hardware,
+                keep_hdr: options.keep_hdr,
+            },
+        )?;
+        let facts = decoder.facts();
+        let sound = options.sound.filter(|_| !facts.sound_tracks.is_empty());
+        Self::over(decoder, facts, sound, finish, true)
+    }
+
+    fn over(
+        decoder: Decoder,
+        facts: Facts,
+        sound: Option<SoundFormat>,
+        finish: PictureFinish,
+        following: bool,
+    ) -> Result<Self, Error> {
         let has_picture = facts.picture.is_some();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -253,7 +293,8 @@ impl Player {
                 sound_phase: 0.0,
             }),
             changed: Condvar::new(),
-            length: facts.length,
+            length: AtomicU64::new(micros(facts.length)),
+            following,
             has_picture,
             frame_time: facts
                 .picture
@@ -279,6 +320,18 @@ impl Player {
 
     pub fn facts(&self) -> &Facts {
         &self.facts
+    }
+
+    /// How long the video is. For a recording in progress, how much of it
+    /// is written by now.
+    pub fn length(&self) -> Duration {
+        self.shared.length()
+    }
+
+    /// Whether this plays a recording in progress
+    /// ([`follow`](Self::follow)).
+    pub fn is_following(&self) -> bool {
+        self.shared.following
     }
 
     /// Starts or resumes. After the end it starts over.
@@ -613,10 +666,22 @@ impl Shared {
             state.first_due = false;
         }
         self.run_clock(&mut state, now);
+        let length = self.length();
+        // A recording in progress that is played up to what is written:
+        // the clock waits there for the recorder.
+        if self.following
+            && !drained
+            && state.playing
+            && state.pictures.is_empty()
+            && state.sound.is_empty()
+            && state.clock.position(now) >= length
+        {
+            state.clock = Clock::still(length);
+        }
         if state.playing
             && drained
             && state.sound.is_empty()
-            && state.clock.position(now) >= self.length
+            && state.clock.position(now) >= length
         {
             if state.looping {
                 // Starts over and plays on.
@@ -625,7 +690,7 @@ impl Shared {
             }
             state.playing = false;
             state.ended = true;
-            state.clock = Clock::still(self.length);
+            state.clock = Clock::still(length);
         }
         state
     }
@@ -650,11 +715,15 @@ impl Shared {
     }
 
     fn position(&self, state: &State, now: Instant) -> Duration {
-        state.clock.position(now).min(self.length)
+        state.clock.position(now).min(self.length())
+    }
+
+    fn length(&self) -> Duration {
+        Duration::from_micros(self.length.load(Ordering::Relaxed))
     }
 
     fn seek(&self, state: &mut State, to: Duration) {
-        let to = to.min(self.length);
+        let to = to.min(self.length());
         state.generation += 1;
         state.seek = Some(to);
         state.pictures.clear();
@@ -716,6 +785,17 @@ impl Shared {
                     && state.seek.is_none()
                     && (state.decoded_to_the_end || self.full(&state))
                 {
+                    if self.following {
+                        // Resting, it still learns how much is written.
+                        let (waited, _) = self
+                            .changed
+                            .wait_timeout(state, LOOK_EVERY)
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        drop(waited);
+                        self.length.store(micros(decoder.written()), Ordering::Relaxed);
+                        state = self.lock();
+                        continue;
+                    }
                     state = self
                         .changed
                         .wait(state)
@@ -771,6 +851,27 @@ impl Shared {
                         }
                         continue;
                     }
+                    if self.following {
+                        // The end of what is written: more may come.
+                        drop(state);
+                        match decoder.grown() {
+                            Ok(grown) => {
+                                self.length.store(micros(decoder.written()), Ordering::Relaxed);
+                                if !grown {
+                                    let state = self.lock();
+                                    if !state.stop && state.seek.is_none() {
+                                        drop(
+                                            self.changed
+                                                .wait_timeout(state, LOOK_EVERY)
+                                                .unwrap_or_else(std::sync::PoisonError::into_inner),
+                                        );
+                                    }
+                                }
+                            }
+                            Err(e) => self.fail(generation, e),
+                        }
+                        continue;
+                    }
                     state.decoded_to_the_end = true;
                 }
                 Err(e) => {
@@ -813,6 +914,10 @@ impl Shared {
         }
         state.sound.extend(sound.samples);
     }
+}
+
+fn micros(time: Duration) -> u64 {
+    u64::try_from(time.as_micros()).unwrap_or(u64::MAX)
 }
 
 fn frames_time(frames: usize, sample_rate: u32) -> Duration {
