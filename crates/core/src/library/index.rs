@@ -23,6 +23,7 @@
 //! | `made_as`  | What the app made the file as: a [`Kind`]'s word, or NULL. |
 //! | `kept`     | 1 while the item is kept, see [`Index::keep`].             |
 //! | `match_id` | The match the file is a recording of, or NULL.             |
+//! | `marks`    | The moments marked in a recording, see [`Index::mark`].    |
 //!
 //! `size` and `modified` say which file the cached columns describe. When
 //! the file on disk differs, `read`, `length`, `width` and `height` are
@@ -74,6 +75,8 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE items ADD COLUMN match_id TEXT",
     // #58: the temporary links, a table of their own.
     links::TABLE,
+    // The marked moments: a JSON list of seconds, earliest first.
+    "ALTER TABLE items ADD COLUMN marks TEXT",
 ];
 
 pub struct Index {
@@ -287,12 +290,7 @@ impl Index {
     /// export. Call it once the file is whole and has its final name: a
     /// row whose file a scan cannot find is deleted.
     pub fn made(&mut self, file: &Path, kind: Kind) {
-        let (size, modified) = fs::metadata(file)
-            .map(|facts| {
-                let modified = facts.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                (facts.len() as i64, millis(modified))
-            })
-            .unwrap_or_default();
+        let (size, modified) = on_disk(file);
         let stored = self.db.execute(
             "INSERT INTO items (path, size, modified, made_as) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (path) DO UPDATE SET made_as = ?4",
@@ -353,12 +351,7 @@ impl Index {
     /// Notes that `file` is a recording of the match `match_id`. Call it
     /// as [`Self::made`] is called: once the file has its final name.
     pub fn of_match(&mut self, file: &Path, match_id: &str) {
-        let (size, modified) = fs::metadata(file)
-            .map(|facts| {
-                let modified = facts.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                (facts.len() as i64, millis(modified))
-            })
-            .unwrap_or_default();
+        let (size, modified) = on_disk(file);
         let stored = self.db.execute(
             "INSERT INTO items (path, size, modified, match_id) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (path) DO UPDATE SET match_id = ?4",
@@ -378,6 +371,72 @@ impl Index {
         );
         held.optional().ok().flatten().flatten()
     }
+
+    // The marked moments.
+
+    /// Adds `marks`, each how far into the video a moment the player
+    /// marked is, to those of `file`. Call it as [`Self::made`] is
+    /// called: once the file has its final name. Like everything the
+    /// index holds about a file, they go with it when it is renamed and
+    /// are forgotten once it is gone.
+    pub fn mark(&mut self, file: &Path, marks: &[Duration]) {
+        if marks.is_empty() {
+            return;
+        }
+        let mut all = self.marks(file);
+        all.extend_from_slice(marks);
+        all.sort();
+        let seconds: Vec<f64> = all.iter().map(Duration::as_secs_f64).collect();
+        let (size, modified) = on_disk(file);
+        let stored = serde_json::to_string(&seconds)
+            .map_err(|e| e.to_string())
+            .and_then(|marks| {
+                self.db
+                    .execute(
+                        "INSERT INTO items (path, size, modified, marks) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (path) DO UPDATE SET marks = ?4",
+                        params![row_path(file), size, modified, marks],
+                    )
+                    .map_err(|e| e.to_string())
+            });
+        if let Err(e) = stored {
+            log::warn!("the library's index could not be written: {e}");
+        }
+    }
+
+    /// The marked moments of `file`, earliest first.
+    pub fn marks(&self, file: &Path) -> Vec<Duration> {
+        let held: Option<String> = self
+            .db
+            .query_row(
+                "SELECT marks FROM items WHERE path = ?1",
+                [row_path(file)],
+                |row| row.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten();
+        let seconds: Vec<f64> = held
+            .and_then(|held| serde_json::from_str(&held).ok())
+            .unwrap_or_default();
+        seconds
+            .into_iter()
+            .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+            .map(Duration::from_secs_f64)
+            .collect()
+    }
+}
+
+/// The size and modified time of `file` as a row holds them; zeros for a
+/// file that cannot be read, which the next scan corrects.
+fn on_disk(file: &Path) -> (i64, i64) {
+    fs::metadata(file)
+        .map(|facts| {
+            let modified = facts.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            (facts.len() as i64, millis(modified))
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -656,6 +715,34 @@ mod tests {
         f.put("a.mp4", b"a longer file");
 
         assert!(f.item("a.mp4").kept);
+    }
+
+    #[test]
+    fn marks_are_kept_by_file_until_the_file_is_gone() {
+        let mut f = Fixture::new();
+        let (first, second) = (f.put("1.mp4", b"1"), f.put("2.mp4", b"2"));
+        let secs = Duration::from_secs_f64;
+
+        f.index.mark(&first, &[secs(80.0), secs(12.5)]);
+        f.index.mark(&second, &[secs(3.0)]);
+        f.index.mark(&first, &[secs(40.0)]);
+        f.index.mark(&second, &[]);
+
+        assert_eq!(f.index.marks(&first), [secs(12.5), secs(40.0), secs(80.0)]);
+        assert_eq!(f.index.marks(&second), [secs(3.0)]);
+        assert_eq!(f.index.marks(&f.root().join("3.mp4")), []);
+
+        // They outlive a change to the file and the next launch.
+        f.put("1.mp4", b"a longer file");
+        f.list();
+        f.reopen();
+        assert_eq!(f.index.marks(&first).len(), 3);
+
+        // A file that is deleted takes its marks with it.
+        fs::remove_file(&first).unwrap();
+        f.list();
+        f.put("1.mp4", b"1");
+        assert_eq!(f.index.marks(&first), []);
     }
 
     #[test]

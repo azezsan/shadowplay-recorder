@@ -44,7 +44,7 @@ use crate::retention::{GIB, LowDisk, ReserveOutcome, Scope};
 use crate::session::{GameWindow, NO_GAME, Phase, Saved, Session, SessionConfig};
 use crate::settings::{RetentionRule, Settings};
 use crate::test_recording::{self, TestRecordingError};
-use crate::{marks, platform, recording_name, retention, setup};
+use crate::{platform, recording_name, retention, setup};
 
 // Look back (#89).
 mod look_back;
@@ -348,8 +348,6 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     /// Fill the disk's last check.
     storage: Option<Storage>,
     warned_disk_unreadable: bool,
-    /// Where marked moments are kept; `None` keeps none.
-    marks_file: Option<PathBuf>,
     /// The recordings saved since `take_saved_recordings` was last called.
     saved: Vec<Saved>,
     /// The screenshot being taken: its file and when it was asked for.
@@ -415,7 +413,6 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             next_reserve_check: Duration::ZERO,
             storage: None,
             warned_disk_unreadable: false,
-            marks_file: None,
             saved: Vec::new(),
             screenshot: None,
             screenshots: Vec::new(),
@@ -565,11 +562,6 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         status
     }
 
-    /// Keeps marked moments in this file from now on (see `marks`).
-    pub fn keep_marks_in(&mut self, file: PathBuf) {
-        self.marks_file = Some(file);
-    }
-
     /// Does what a hotkey or the tray asked for, between two steps. `now`
     /// and `wall` are as for `step`.
     pub fn act(&mut self, action: Action, now: Duration, wall: SystemTime) {
@@ -596,7 +588,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             // Look back (#89).
             Action::LookBack => self.toggle_look_back(now),
         }
-        self.keep_marks();
+        self.collect_saved();
     }
 
     /// Asks the recorder for a screenshot, unless one is being taken.
@@ -833,16 +825,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
     }
 
-    /// Writes down the marks of the recordings saved since the last call.
-    fn keep_marks(&mut self) {
-        for saved in self.session.take_saved() {
-            if let Some(file) = &self.marks_file
-                && let Err(e) = marks::add(file, &saved.file, &saved.marks)
-            {
-                log::warn!("could not keep the recording's marked moments: {e}");
-            }
-            self.saved.push(saved);
-        }
+    /// Takes the recordings the session saved since the last call, with
+    /// their marks, for the app to note in the library's index.
+    fn collect_saved(&mut self) {
+        self.saved.extend(self.session.take_saved());
     }
 
     /// Runs the setup checklist's test recording and returns the path of the
@@ -908,7 +894,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             log::info!("quitting: saving what is in progress");
         }
         self.session.end_now();
-        self.keep_marks();
+        self.collect_saved();
         // Look back (#89).
         self.end_look_back();
         // A clip being written is waited for, then instant replay ends.
@@ -1124,7 +1110,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.keep_reserve(now);
         self.watch_disk(now);
         self.session.tick(now);
-        self.keep_marks();
+        self.collect_saved();
         // Look back (#89): before instant replay is told anything.
         self.follow_look_back();
         self.keep_replay(now);
@@ -1200,7 +1186,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     /// The recordings saved and named since the last call, each with what
     /// it is of, for the app to note in the library's index.
     pub fn take_saved_recordings(&mut self) -> Vec<Saved> {
-        self.keep_marks();
+        self.collect_saved();
         std::mem::take(&mut self.saved)
     }
 
@@ -2801,10 +2787,8 @@ mod tests {
     }
 
     #[test]
-    fn a_marked_moment_is_stored_for_the_recording_once_it_is_saved() {
+    fn a_marked_moment_is_handed_over_with_the_recording_once_it_is_saved() {
         let mut f = Fixture::new(true);
-        let marks_file = f.recordings.parent().unwrap().join(marks::FILE);
-        f.engine.keep_marks_in(marks_file.clone());
         f.engine.act(Action::Record, f.now, SystemTime::now());
         // The fake recorder's recording runs from the second step on.
         f.run(12);
@@ -2813,15 +2797,16 @@ mod tests {
         f.run(5);
         f.engine.act(Action::Record, f.now, SystemTime::now());
 
-        let saved = fs::read_dir(&f.recordings)
+        let file = fs::read_dir(&f.recordings)
             .unwrap()
             .next()
             .unwrap()
-            .unwrap();
-        assert_eq!(
-            marks::of(&marks_file, &saved.path()),
-            [Duration::from_secs(10)]
-        );
+            .unwrap()
+            .path();
+        let saved = f.engine.take_saved_recordings();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].file, file);
+        assert_eq!(saved[0].marks, [Duration::from_secs(10)]);
     }
 
     // Screenshots (#83).

@@ -13,7 +13,9 @@ use recorder_media::testing::{TestCodec, TestVideo};
 use super::tests::{in_window, is_shown, name, paused_on_a_long_video, play, press, time, until};
 use super::*;
 use crate::app::AppEvent;
-use crate::app::tests::{click, send, shown, start_app, try_shown};
+use crate::app::tests::{click, send, shown, start_app, start_app_with, try_shown};
+use crate::library::LibraryFiles;
+use crate::settings::SettingsStore;
 
 /// Opens the menu of sound tracks and chooses the entry `choice`.
 fn choose_sound(choice: &str, cx: &mut TestAppContext) {
@@ -102,17 +104,16 @@ fn the_pointer_over_the_seek_bar_shows_the_time_and_a_picture_from_there(cx: &mu
 
 #[gpui_kit::test]
 fn marked_moments_are_ticks_on_the_seek_bar(cx: &mut TestAppContext) {
-    let events = start_app(false, cx);
     let file = TestVideo {
         seconds: 12,
         ..TestVideo::new(TestCodec::H264)
     }
     .make();
-    let data = tempfile::tempdir().unwrap();
-    let marks_file = data.path().join(recorder_core::marks::FILE);
+    let library = LibraryFiles::in_memory();
     let marked = [Duration::from_secs(3), Duration::from_secs(9)];
-    recorder_core::marks::add(&marks_file, file.path(), &marked).unwrap();
-    cx.update(|cx| marks::keep_in(marks_file, cx));
+    library.index(|index| index.mark(file.path(), &marked));
+    let settings = SettingsStore::detached(Default::default());
+    let events = start_app_with(settings, library, None, false, cx);
 
     play(&file, &events, cx);
     press("space", cx);

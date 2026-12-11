@@ -182,13 +182,16 @@ fn main() -> ExitCode {
             }
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
-            let marks_file = dirs::data_local_dir()
-                .map(|folder| folder.join(DATA_FOLDER).join(recorder_core::marks::FILE));
+            // Marks are in the library's index; an earlier version kept
+            // them in a file of their own.
+            if let Some(folder) = dirs::data_local_dir() {
+                let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
+                library.index(|index| recorder_core::marks::move_into(&marks_file, index));
+            }
             let engine = engine::spawn(
                 settings.clone(),
                 told_file,
                 encoder_memory,
-                marks_file,
                 dirs::data_local_dir()
                     .map(|folder| folder.join(DATA_FOLDER).join(LOOK_BACK_FOLDER)),
                 library.clone(),
@@ -247,10 +250,6 @@ fn main() -> ExitCode {
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
                 share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
-                // The seek bar's ticks (#41) are read from the file the
-                // engine writes marks to.
-                let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
-                player::marks::keep_in(marks_file, cx);
                 // Posting (#53): what it remembers and the copies it makes.
                 // Before the window, which holds on to it.
                 posting::init(&folder.join(DATA_FOLDER), cx);

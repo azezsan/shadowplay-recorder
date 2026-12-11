@@ -77,15 +77,13 @@ pub enum EngineRequest {
 
 /// Starts the engine thread. It sends a status only when it differs from
 /// the last one sent, starting from [`Status::idle`]. `told_file` is where
-/// it remembers which other recorders the user was told about. Marked
-/// moments are kept in `marks_file`.
+/// it remembers which other recorders the user was told about.
 pub fn spawn(
     settings: Settings,
     told_file: Option<PathBuf>,
     // Where the recorder keeps what it learns about video encoders that
     // fail; without one that is forgotten at exit.
     encoder_memory: Option<PathBuf>,
-    marks_file: Option<PathBuf>,
     // Look back (#89): where what instant replay holds is fetched to.
     look_back_folder: Option<PathBuf>,
     library: LibraryFiles,
@@ -99,7 +97,6 @@ pub fn spawn(
                 settings,
                 told_file.as_deref(),
                 encoder_memory,
-                marks_file,
                 look_back_folder,
                 &library,
                 &events,
@@ -110,14 +107,10 @@ pub fn spawn(
     requests
 }
 
-// One more than Clippy likes since the look-back folder (#89); each is a
-// file or folder of the app's that the thread alone uses.
-#[allow(clippy::too_many_arguments)]
 fn run(
     mut settings: Settings,
     told_file: Option<&Path>,
     encoder_memory: Option<PathBuf>,
-    marks_file: Option<PathBuf>,
     look_back_folder: Option<PathBuf>,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
@@ -140,9 +133,6 @@ fn run(
     engine.apply_settings(settings.clone());
     if let Some(folder) = &data_folder {
         engine.keep_replay_journal_in(crate::replay_disk::journal(folder));
-    }
-    if let Some(file) = marks_file {
-        engine.keep_marks_in(file);
     }
     // The retention rule works on what the library's index says the app
     // made and the user has not kept.
@@ -293,10 +283,19 @@ fn note_saved<R: Recorder, W: GameWindow, H: Host>(
     settings: &Settings,
 ) {
     for saved in engine.take_saved_recordings() {
-        library.index(|index| index.made(&saved.file, Kind::Recording));
-        note_match(&saved, library);
+        note_recording(&saved, library);
         free_up(settings, library, &saved.file);
     }
+}
+
+/// Notes in the library's index that the app made `saved`, with its marks
+/// and the match it is of.
+fn note_recording(saved: &Saved, library: &LibraryFiles) {
+    library.index(|index| {
+        index.made(&saved.file, Kind::Recording);
+        index.mark(&saved.file, &saved.marks);
+    });
+    note_match(saved, library);
 }
 
 /// "Free up space" for a file the app has just saved (#47): in a OneDrive
@@ -376,6 +375,31 @@ mod tests {
             Some("81038409")
         );
         assert_eq!(noted("by hand.mp4"), None);
+    }
+
+    #[test]
+    fn a_saved_recording_is_noted_with_its_marks() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Deadlock 2026-12-10 21-03-11.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let marks = vec![Duration::from_secs(10), Duration::from_secs(95)];
+
+        note_recording(
+            &Saved {
+                file: file.clone(),
+                marks: marks.clone(),
+                game: Some("Deadlock".into()),
+                started: SystemTime::now(),
+                match_id: None,
+            },
+            &library,
+        );
+
+        library.index(|index| {
+            assert_eq!(index.made_as(&file), Some(Kind::Recording));
+            assert_eq!(index.marks(&file), marks);
+        });
     }
 
     // Cloud folders (#47).

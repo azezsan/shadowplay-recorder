@@ -474,6 +474,8 @@ mod tests {
         let file = f.put("Deadlock/Deadlock 2026-12-10 21-03-11.mp4");
         f.index.made(&file, Kind::Clip);
         f.index.keep(&file, true).unwrap();
+        let marks = [Duration::from_secs(12), Duration::from_secs(80)];
+        f.index.mark(&file, &marks);
 
         let renamed = rename(&mut f.index, &file, "ace").unwrap();
 
@@ -482,6 +484,8 @@ mod tests {
         assert_eq!(items[0].path, renamed);
         assert!(items[0].kept);
         assert_eq!(items[0].kind, Kind::Clip);
+        assert_eq!(f.index.marks(&renamed), marks);
+        assert_eq!(f.index.marks(&file), []);
     }
 
     #[test]
