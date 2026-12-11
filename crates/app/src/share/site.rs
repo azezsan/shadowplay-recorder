@@ -172,7 +172,7 @@ impl ShareView {
         let busy = posting.read(cx).busy();
         let can_post = self.open.as_ref().is_some_and(|open| open.source.is_some());
 
-        let tiles = sites::ALL.iter().copied().map(|listed| {
+        let tiles = sites::ALL.iter().copied().enumerate().map(|(place, listed)| {
             let is_chosen = chosen.is_some_and(|chosen| chosen.name == listed.name);
             div()
                 .id(site_id(listed.name))
@@ -181,7 +181,7 @@ impl ShareView {
                 .aria_selected(is_chosen)
                 .test_support()
                 .child(
-                    Button::new(("share-site-button", listed.name.len()))
+                    Button::new(("share-site-button", place))
                         .small()
                         .label(listed.label)
                         .selected(is_chosen)

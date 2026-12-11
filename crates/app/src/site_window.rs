@@ -145,6 +145,9 @@ async fn run_window(name: String, profile_folder: PathBuf, todo: Receiver<Job>, 
                 }
                 Job::Place(placement) => show_at(placement, window),
                 Job::Serve(requests) => {
+                    // The page closes the channel when its window goes,
+                    // which is how the driver learns of it.
+                    let _ = page.update(cx, |page, _| page.served.push(requests.clone()));
                     let page = page.clone();
                     window
                         .spawn(cx, async move |cx| serve(requests, page, cx).await)
@@ -198,11 +201,17 @@ struct SitePage {
     /// The window's jobs, closed with the window so that [`open`] knows to
     /// open a new one.
     jobs: Receiver<Job>,
+    /// The drivers' requests, closed with the window so that each driver
+    /// knows its window is gone.
+    served: Vec<Receiver<Request>>,
 }
 
 impl Drop for SitePage {
     fn drop(&mut self) {
         self.jobs.close();
+        for requests in &self.served {
+            requests.close();
+        }
     }
 }
 
@@ -211,7 +220,11 @@ impl SitePage {
         let view = SiteView::open(window, profile_folder, viewport(window))
             .inspect_err(|error| log::error!("could not open a site's page: {error}"))
             .ok();
-        Self { view, jobs }
+        Self {
+            view,
+            jobs,
+            served: Vec::new(),
+        }
     }
 
     fn load(&self, address: &str) {
