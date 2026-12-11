@@ -1,6 +1,11 @@
 //! What Windows knows about sound: the recording devices, the apps that
 //! play sound, and the apps that have a window. None of it has side
 //! effects; each call asks Windows afresh.
+//!
+//! Listing devices and apps for the settings is the core's, here in
+//! `platform`, beside the rest of what the core asks Windows. Playing
+//! sound stays in `recorder-media` and capturing it in the recorder
+//! process: nothing here opens a device.
 
 use std::collections::HashSet;
 
