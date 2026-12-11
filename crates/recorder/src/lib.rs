@@ -18,6 +18,9 @@
 //! - `sound` holds the rules for recording sound: which capture feeds
 //!   which sound row and track, and what stands in for one that fails.
 //! - `screenshot` writes a still of the picture as a PNG.
+//! - `ring` keeps instant replay's ring file (#82) for either engine:
+//!   its key, the file and the thread that writes it. `capture`'s
+//!   `ring_output` is the OBS output that feeds it.
 //!
 //! Instant replay is kept by the engine too. [`serve`] sees to it that one
 //! is kept at a time, that one clip is written at a time, that a clip being

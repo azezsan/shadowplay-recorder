@@ -113,3 +113,9 @@ Not taken from Kairos: its name, its logo, its artwork, its sounds and its trans
 - **What**: draws every frame the new app shows from a video on the graphics card.
 - **Source**: <https://github.com/gfx-rs/wgpu> at 31.0, with `naga` for its shaders.
 - **Licence**: MIT or Apache License 2.0.
+
+## aes-gcm
+
+- **What**: the cipher instant replay's ring file is encrypted with, AES-256-GCM.
+- **Source**: <https://github.com/RustCrypto/AEADs> at 0.10, with RustCrypto's `aes`, `ghash`, `polyval`, `ctr`, `cipher`, `aead`, `universal-hash`, `crypto-common`, `inout`, `subtle` and `zeroize` for its parts.
+- **Licence**: MIT or Apache License 2.0; BSD 3-Clause (`subtle`).
