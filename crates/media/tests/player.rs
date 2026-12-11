@@ -474,3 +474,30 @@ fn a_muted_video_is_silent_and_still_plays() {
     let clock = player.position();
     assert!(clock >= Duration::from_millis(100), "{clock:?}");
 }
+
+// The renderer's place in playback (#60).
+
+#[test]
+fn every_picture_passes_through_the_finish_and_keeps_its_time() {
+    let file = TestVideo::new(TestCodec::H264).make();
+    // Stands in for the renderer: every picture comes out blue, and with
+    // a time that is not its own.
+    let finish = |mut picture: Picture| {
+        for pixel in picture.bgra.chunks_exact_mut(4) {
+            pixel.copy_from_slice(&[255, 0, 0, 255]);
+        }
+        picture.at = Duration::from_secs(99);
+        picture
+    };
+    let player =
+        Player::open_through(file.path(), PlayerOptions::default(), Box::new(finish)).unwrap();
+
+    let first = next_picture(&player);
+    player.seek(Duration::from_millis(1500));
+    let later = next_picture(&player);
+
+    assert_eq!(colour(&first), [0, 0, 255]);
+    assert_eq!(first.at, Duration::ZERO);
+    assert_eq!(colour(&later), [0, 0, 255]);
+    assert_eq!(later.at, Duration::from_millis(1500));
+}

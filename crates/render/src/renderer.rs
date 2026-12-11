@@ -1,0 +1,196 @@
+//! The graphics card as the renderer uses it: one device, found once.
+
+use std::sync::Arc;
+
+use recorder_media::HdrSignal;
+
+use crate::{Canvas, Error};
+
+/// The format of every frame drawn: what the window shows and what leaves
+/// as BGRA bytes.
+pub(crate) const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+/// The graphics card. Cheap to clone; every clone is the same card, and
+/// they may be used from different threads at once.
+#[derive(Clone)]
+pub struct Renderer(pub(crate) Arc<Card>);
+
+pub(crate) struct Card {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub layout: wgpu::BindGroupLayout,
+    pub sampler: wgpu::Sampler,
+    /// One way of drawing for each kind of picture.
+    pub normal: wgpu::RenderPipeline,
+    pub pq: wgpu::RenderPipeline,
+    pub hlg: wgpu::RenderPipeline,
+    pub name: String,
+    pub software: bool,
+    /// The longest side a picture or a frame may have.
+    pub longest_side: u32,
+}
+
+impl Renderer {
+    /// Finds the graphics card: the system's own choice, or, on a machine
+    /// without one, the system's software stand-in (Windows has one built
+    /// in). Fails where there is neither.
+    pub fn new() -> Result<Self, Error> {
+        block_on(Self::find())
+    }
+
+    async fn find() -> Result<Self, Error> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut adapter = None;
+        for force_fallback_adapter in [false, true] {
+            let options = wgpu::RequestAdapterOptions {
+                force_fallback_adapter,
+                ..Default::default()
+            };
+            match instance.request_adapter(&options).await {
+                Ok(found) => {
+                    adapter = Some(found);
+                    break;
+                }
+                Err(e) => log::debug!("no graphics card (software {force_fallback_adapter}): {e}"),
+            }
+        }
+        let adapter =
+            adapter.ok_or_else(|| Error::new("could not draw", "no graphics card was found"))?;
+        let info = adapter.get_info();
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("renderer"),
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| Error::new("could not use the graphics card", e))?;
+        // Without this wgpu panics on an error nobody asked about. A frame
+        // that could not be drawn is reported by the draw that made it.
+        device.on_uncaptured_error(Arc::new(|error| {
+            log::error!("the graphics card refused something: {error}");
+        }));
+
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("picture"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("picture"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = |entry_point: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("corner"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry_point),
+                    compilation_options: Default::default(),
+                    targets: &[Some(FRAME_FORMAT.into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        // Between pixels a picture is read as a blend of its neighbours,
+        // and at its edge as the edge.
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("picture"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Ok(Self(Arc::new(Card {
+            normal: pipeline("normal"),
+            pq: pipeline("pq"),
+            hlg: pipeline("hlg"),
+            layout,
+            sampler,
+            name: format!("{} ({})", info.name, info.backend),
+            software: info.device_type == wgpu::DeviceType::Cpu,
+            longest_side: device.limits().max_texture_dimension_2d,
+            device,
+            queue,
+        })))
+    }
+
+    /// The graphics card's name and the system interface it is used
+    /// through, for the readout and the activity.
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// Whether frames are drawn by the processor standing in for a
+    /// graphics card.
+    pub fn is_software(&self) -> bool {
+        self.0.software
+    }
+
+    /// Something to draw frames with. Each user of the renderer has its
+    /// own, since a canvas keeps what it needs between frames.
+    pub fn canvas(&self) -> Canvas {
+        Canvas::new(self.clone())
+    }
+}
+
+impl Card {
+    pub(crate) fn pipeline(&self, hdr: Option<HdrSignal>) -> &wgpu::RenderPipeline {
+        match hdr {
+            None => &self.normal,
+            Some(HdrSignal::Pq) => &self.pq,
+            Some(HdrSignal::Hlg) => &self.hlg,
+        }
+    }
+}
+
+/// Runs a future that never waits on anything but the graphics card's own
+/// answer, which wgpu gives without being polled again off the web.
+pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
+    use std::task::{Context, Poll, Wake, Waker};
+    use std::thread::Thread;
+
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
