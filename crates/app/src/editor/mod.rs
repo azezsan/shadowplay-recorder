@@ -22,6 +22,8 @@
 mod export;
 #[cfg(test)]
 mod tests;
+// Zoom (#66).
+pub mod zoom;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -44,7 +46,7 @@ use recorder_core::edit::{self, Edit, History};
 use recorder_core::library::Kind;
 use recorder_core::share::time_text;
 use recorder_media::Direction;
-use recorder_render::Exported;
+use recorder_render::{Exported, ShownEdit};
 
 use crate::library::LibraryFiles;
 use crate::player::Playback;
@@ -150,6 +152,13 @@ struct Open {
     /// The export being made.
     job: Option<Job>,
     said: Option<Said>,
+
+    // ---- Zoom (#66) ----
+    /// The edit as the preview draws it, shared with the preview's
+    /// renderer: see `zoom`.
+    shown: ShownEdit,
+    /// The zoom sheet, while it is open.
+    zoom: Option<zoom::Sheet>,
 }
 
 /// What became of the last export.
@@ -183,7 +192,8 @@ impl Open {
             old.close(cx);
         }
         self.footage = self.history.edit().footage();
-        match Playback::open_parts(&self.video, self.footage.clone(), cx) {
+        self.shown.set(self.edit_to_show());
+        match Playback::open_parts(&self.video, self.footage.clone(), &self.shown, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -233,6 +243,8 @@ impl EditorView {
             seeking: false,
             _subscriptions: subscriptions,
         };
+        #[cfg(test)]
+        zoom::note_editor(cx);
         view.take_asked(&asked, cx);
         view
     }
@@ -264,8 +276,11 @@ impl EditorView {
                 (Duration::ZERO, Some(e))
             }
         };
+        let edit = Edit::of(&video, length);
         let mut open = Open {
-            history: History::new(Edit::of(&video, length)),
+            shown: ShownEdit::new(edit.clone()),
+            zoom: None,
+            history: History::new(edit),
             video,
             title,
             error,
@@ -327,7 +342,21 @@ impl EditorView {
             }
             Request::Undo => return self.change(History::undo, cx),
             Request::Redo => return self.change(History::redo, cx),
-            Request::StepBack => return open.chosen.clear(),
+            Request::StepBack => {
+                // Out of the zoom sheet first (#66), then out of the choice.
+                if !self.zoom_steps_back(cx)
+                    && let Some(open) = &mut self.open
+                {
+                    open.chosen.clear();
+                }
+                return;
+            }
+            // Zoom (#66).
+            Request::ZoomSheet => return self.zoom_sheet(cx),
+            Request::DrawZoom => return self.draw_zoom(cx),
+            Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
+            Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
+            Request::RemoveZoom => return self.zoom_to(None, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -357,6 +386,12 @@ impl EditorView {
             | Request::Undo
             | Request::Redo
             | Request::StepBack => {}
+            // Zoom (#66).
+            Request::ZoomSheet
+            | Request::ZoomBy(_)
+            | Request::DrawZoom
+            | Request::ZoomTo(_)
+            | Request::RemoveZoom => {}
         }
     }
 
@@ -372,13 +407,18 @@ impl EditorView {
         if !change(&mut open.history) {
             return;
         }
-        // The places are those of other parts now.
-        open.chosen.clear();
+        let after = open.history.edit().clone();
+        if after.parts.len() != before.parts.len() {
+            // The places are those of other parts now.
+            open.chosen.clear();
+        }
         open.said = None;
-        let after = open.history.edit();
         if after.footage() != open.footage {
             let to = after.edit_time(before.source_time(at));
             open.preview(edit::time(to), cx);
+        } else if after != before {
+            // Zoom (#66): the same footage, drawn another way.
+            open.show();
         }
         cx.notify();
     }
@@ -529,10 +569,12 @@ impl EditorView {
         let cards = edit.parts.iter().enumerate().map(|(place, part)| {
             let chosen = open.chosen.contains(&place);
             let text = time_text(edit::time(part.length()));
+            // Zoom (#66).
+            let zoomed = zoom::card_note(part);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
-                .aria_label(format!("Part {} of {count}, {text}", place + 1))
+                .aria_label(format!("Part {} of {count}, {text}{zoomed}", place + 1))
                 .aria_selected(chosen)
                 .test_support()
                 .w(relative((part.length() / length) as f32))
@@ -546,6 +588,10 @@ impl EditorView {
                 .cursor_pointer()
                 .p_1()
                 .child(Label::new(text).text_xs())
+                .children(
+                    (!zoomed.is_empty())
+                        .then(|| Label::new(zoomed.trim_start_matches(", ").to_string()).text_xs()),
+                )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let modifiers = event.modifiers();
                     this.choose(place, modifiers.control || modifiers.shift, cx);
@@ -681,10 +727,25 @@ impl Render for EditorView {
             .overflow_hidden()
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // Zoom (#66): the end of a drag that drew an area.
+                if this.zoom_took_the_click() {
+                    return;
+                }
                 this.ask(Request::PlayOrPause, cx);
             }))
             .children(picture)
             .children(error);
+        // Zoom (#66): an area drawn over the picture, and the sheet
+        // beside it.
+        let preview = self.zoom_over(preview, open, cx);
+        let preview = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(preview.min_w_0())
+            .children(self.zoom_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -735,7 +796,9 @@ impl Render for EditorView {
                             || open.chosen.len() >= open.history.edit().parts.len(),
                     )
                     .on_click(ask(Request::Delete)),
-            );
+            )
+            // Zoom (#66).
+            .child(self.zoom_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()

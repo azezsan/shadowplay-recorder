@@ -103,6 +103,16 @@ impl Area {
     }
 }
 
+/// How a zoom of `times` is written: `2×`, `1.5×`, `3.3×`.
+pub fn times_text(times: f64) -> String {
+    let tenths = (times * 10.0).round() / 10.0;
+    if tenths.fract() == 0.0 {
+        format!("{tenths:.0}×")
+    } else {
+        format!("{tenths:.1}×")
+    }
+}
+
 /// How far a zoom has come in, from 0 to 1, when `share` of its ease has
 /// passed: slow at both ends.
 fn eased(share: f64) -> f64 {
@@ -220,6 +230,15 @@ mod tests {
         assert!(same(Area::times(3.0), area(1. / 3., 1. / 3., 1. / 3., 1. / 3.)));
         assert_eq!(TIMES, [1.5, 2.0, 3.0]);
         assert!((Area::times(3.0).enlarged() - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_zoom_is_written_as_its_times() {
+        assert_eq!(times_text(2.0), "2×");
+        assert_eq!(times_text(1.5), "1.5×");
+        assert_eq!(times_text(Area::times(3.0).enlarged()), "3×");
+        assert_eq!(times_text(1.0 / 0.3), "3.3×");
+        assert_eq!(times_text(10.0), "10×");
     }
 
     #[test]
