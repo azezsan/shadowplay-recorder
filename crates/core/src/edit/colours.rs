@@ -272,7 +272,7 @@ impl Colours {
     }
 
     /// Every number brought into the range it may have.
-    fn within_range(mut self) -> Self {
+    pub(crate) fn within_range(mut self) -> Self {
         let fit = |value: f64, low: f64| {
             if value.is_nan() {
                 0.0

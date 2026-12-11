@@ -6,18 +6,19 @@
 
 use super::Edit;
 
-/// An edit and every step that led to it.
+/// An edit and every step that led to it. A video's [`Edit`] by default;
+/// a screenshot's edit (#72, `picture`) has the same history.
 #[derive(Clone, Debug, PartialEq)]
-pub struct History {
-    edit: Edit,
+pub struct History<E = Edit> {
+    edit: E,
     /// The edit before each change, oldest first.
-    before: Vec<Edit>,
+    before: Vec<E>,
     /// The edit after each change that was undone, the last undone on top.
-    undone: Vec<Edit>,
+    undone: Vec<E>,
 }
 
-impl History {
-    pub fn new(edit: Edit) -> Self {
+impl<E: Clone + PartialEq> History<E> {
+    pub fn new(edit: E) -> Self {
         Self {
             edit,
             before: Vec::new(),
@@ -26,14 +27,14 @@ impl History {
     }
 
     /// The edit as it is now.
-    pub fn edit(&self) -> &Edit {
+    pub fn edit(&self) -> &E {
         &self.edit
     }
 
     /// Changes the edit with `change`, as one undo step. A change that
     /// leaves the edit as it was is no step. Returns whether it was one.
     /// What had been undone can no longer be redone after a change.
-    pub fn change(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+    pub fn change(&mut self, change: impl FnOnce(&mut E)) -> bool {
         let before = self.edit.clone();
         change(&mut self.edit);
         if self.edit == before {
@@ -49,7 +50,7 @@ impl History {
     /// a slider does while it is dragged, so that the whole drag is one
     /// undo step. With no step before it, this is a step of its own.
     /// Returns whether the edit changed.
-    pub fn change_on(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+    pub fn change_on(&mut self, change: impl FnOnce(&mut E)) -> bool {
         if self.before.is_empty() {
             return self.change(change);
         }
@@ -87,12 +88,12 @@ impl History {
 }
 
 // Colours (#68): a slider drag is one step.
-impl History {
+impl<E: Clone + PartialEq> History<E> {
     /// Goes on with a change that began when the edit was `from`: changes
     /// the edit with `change`, and keeps everything done since `from` as
     /// one undo step, however many times this is called. A drag that ends
     /// where it began leaves no step. Returns whether the edit changed.
-    pub fn go_on(&mut self, from: &Edit, change: impl FnOnce(&mut Edit)) -> bool {
+    pub fn go_on(&mut self, from: &E, change: impl FnOnce(&mut E)) -> bool {
         let before = self.edit.clone();
         change(&mut self.edit);
         let stepped = self.before.last() == Some(from);
@@ -108,13 +109,13 @@ impl History {
 
 // ---- A change made little by little (#65) ----
 
-impl History {
+impl<E: Clone + PartialEq> History<E> {
     /// Changes the edit as more of the change made last: no new undo
     /// step, so one undo takes back the whole of it. For what is done in
     /// many small moves that are one thing to the user: a word being
     /// typed, a slider or a chip being dragged. With no change before it,
     /// it is a change like any other. Returns whether the edit changed.
-    pub fn amend(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+    pub fn amend(&mut self, change: impl FnOnce(&mut E)) -> bool {
         if self.before.is_empty() {
             return self.change(change);
         }

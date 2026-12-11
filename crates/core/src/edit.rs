@@ -54,6 +54,9 @@ pub mod export_options;
 // Transitions (#71).
 pub mod transition;
 
+// A screenshot's edit (#72).
+pub mod picture;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
