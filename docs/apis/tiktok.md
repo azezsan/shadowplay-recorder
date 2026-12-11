@@ -28,17 +28,17 @@ Vertical 9:16, which the reference has on for TikTok, is ticket #67's.
 
 ## The page flow
 
-| Step                    | What the app does                                                                              | What it relies on                                                                   |
-| ----------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| open the upload page    | Goes to `https://www.tiktok.com/tiktokstudio/upload`                                           | TikTok Studio's upload page                                                         |
-| attach the video        | Attaches the file to `input[type="file"]`, trying for up to a minute while the page loads      | The file input behind "Select video". It is hidden, so nothing is waited for first  |
-| video taken             | Waits for `[contenteditable="true"]`                                                           | The caption editor shows once TikTok has a file                                     |
-| dismiss the split offer | Presses a `button` that says "Not now", if there is one within 5 seconds. Tried twice          | TikTok's offer to split a long video into parts                                     |
-| dismiss the news        | Presses a `button` that says "Got it", if there is one within 5 seconds. Tried twice           | TikTok's notes about new features of its editor                                     |
-| caption                 | Clicks the editor, selects all and types the caption as keyboard input                         | The editor is filled with the file's name, and ignores text set by script           |
-| upload                  | Waits up to 15 minutes for an element whose class contains `info-status` to say "Uploaded"     | The status beside the file's name: "Uploading" with a percentage, then "Uploaded"   |
-| press Post              | Clicks `[data-e2e="post_video_button"]` when it is not disabled                                | The Post button                                                                     |
-| confirm the post        | Presses a `button` that says "Post now", if there is one within 5 seconds                      | "Continue to post?", asked when TikTok has not finished checking the video          |
+| Step                    | What the app does                                                                               | What it relies on                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| open the upload page    | Goes to `https://www.tiktok.com/tiktokstudio/upload`                                            | TikTok Studio's upload page                                                          |
+| attach the video        | Attaches the file to `input[type="file"]`, trying for up to a minute while the page loads       | The file input behind "Select video". It is hidden, so nothing is waited for first   |
+| video taken             | Waits for `[contenteditable="true"]`                                                            | The caption editor shows once TikTok has a file                                      |
+| dismiss the split offer | Presses a `button` that says "Not now", if there is one within 5 seconds. Tried twice           | TikTok's offer to split a long video into parts                                      |
+| dismiss the news        | Presses a `button` that says "Got it", if there is one within 5 seconds. Tried twice            | TikTok's notes about new features of its editor                                      |
+| caption                 | Clicks the editor, selects all and types the caption as keyboard input                          | The editor is filled with the file's name, and ignores text set by script            |
+| upload                  | Waits up to 15 minutes for an element whose class contains `info-status` to say "Uploaded"      | The status beside the file's name: "Uploading" with a percentage, then "Uploaded"    |
+| press Post              | Clicks `[data-e2e="post_video_button"]` when it is not disabled                                 | The Post button                                                                      |
+| confirm the post        | Presses a `button` that says "Post now", if there is one within 5 seconds                       | "Continue to post?", asked when TikTok has not finished checking the video           |
 | posted                  | Waits up to a minute for the address to contain `/tiktokstudio/content`, or "has been uploaded" | After a post TikTok goes to the account's posts, or says the video has been uploaded |
 
 - **Nothing is the user's to press.** No step puts the window on screen. It comes up only for a sign-in, a captcha or a hand-over.
