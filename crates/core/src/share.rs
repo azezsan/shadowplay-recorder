@@ -530,6 +530,9 @@ impl Remembered {
 
 pub mod phone;
 
+// #58: the temporary link.
+pub mod link;
+
 #[cfg(test)]
 mod tests {
     use super::*;
