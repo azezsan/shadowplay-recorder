@@ -79,7 +79,11 @@ fn dismiss(name: &'static str, button: &str) -> Step {
 pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
     // Twice over: one prompt may lie under another, and a press on a
     // covered button lands on what covers it.
-    let prompts = || PROMPTS.into_iter().map(|(name, button)| dismiss(name, button));
+    let prompts = || {
+        PROMPTS
+            .into_iter()
+            .map(|(name, button)| dismiss(name, button))
+    };
     let mut steps = vec![
         Step::go_to(
             "open the upload page",
@@ -399,7 +403,10 @@ mod tests {
         let posts = server.requests("/post");
         assert_eq!(posts.len(), 1);
         let report: Value = serde_json::from_slice(&posts[0].body).unwrap();
-        assert_eq!(report["dismissed"], serde_json::json!(["news", "split", "sure"]));
+        assert_eq!(
+            report["dismissed"],
+            serde_json::json!(["news", "split", "sure"])
+        );
         assert_eq!(report["caption"], caption);
         assert_eq!(report["uploaded"], true);
         assert!(host.window.is_empty(), "the user was never needed");

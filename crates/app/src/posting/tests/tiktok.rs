@@ -263,14 +263,21 @@ fn a_video_is_posted_to_tiktok_out_of_sight_once_tiktok_has_all_of_it(cx: &mut T
     until_line(IN_PANEL, POSTED, cx);
 
     let page = tiktok.page();
-    assert_eq!(page.posted, [true], "Post was pressed once, after the upload");
+    assert_eq!(
+        page.posted,
+        [true],
+        "Post was pressed once, after the upload"
+    );
     // The window was never in front of the user.
     assert_eq!(page.opened, [(None, Placement::OffScreen)]);
     assert!(page.placed.is_empty());
     assert!(page.closed);
     assert_eq!(page.cache_emptied, 1);
     drop(page);
-    assert_eq!(f.remembered().accounts.get("tiktok"), Some(&Kept::Connected));
+    assert_eq!(
+        f.remembered().accounts.get("tiktok"),
+        Some(&Kept::Connected)
+    );
 }
 
 #[gpui_kit::test]
@@ -323,7 +330,12 @@ fn tiktoks_real_step_list_is_what_the_page_of_these_tests_answers() {
         caption: "",
     };
     let steps = format!("{:?}", (tiktok::TIKTOK.steps)(&post));
-    for mark in ["contenteditable", "info-status", "Uploaded", "post_video_button"] {
+    for mark in [
+        "contenteditable",
+        "info-status",
+        "Uploaded",
+        "post_video_button",
+    ] {
         assert!(steps.contains(mark), "{mark}");
     }
 }
