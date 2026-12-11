@@ -245,6 +245,15 @@ pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
     None
 }
 
+// Sharing: a file dragged into another app (#50).
+
+pub fn drag_file_out(_file: &std::path::Path) -> std::io::Result<bool> {
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "a file can be dragged into another app only on Windows",
+    ))
+}
+
 // Instant replay (#81).
 pub fn memory() -> Option<crate::instant_replay::Memory> {
     None
