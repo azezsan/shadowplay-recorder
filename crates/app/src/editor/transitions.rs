@@ -197,7 +197,10 @@ impl EditorView {
         let cut = open.transition_cut();
         let now = open.transition_now();
         let whose = match cut {
-            Some(cut) => format!("On the cut at {}", time_text(edit::time(edit.starts()[cut]))),
+            Some(cut) => format!(
+                "On the cut at {}",
+                time_text(edit::time(edit.starts()[cut]))
+            ),
             None => "Split the video to make a cut".to_string(),
         };
         let kinds = picks().enumerate().map(|(pick, kind)| {

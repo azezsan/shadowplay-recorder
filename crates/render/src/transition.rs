@@ -439,9 +439,8 @@ impl Sized {
             })
         };
         let (ending, starting) = (texture("ending"), texture("starting"));
-        let view = |texture: &wgpu::Texture| {
-            texture.create_view(&wgpu::TextureViewDescriptor::default())
-        };
+        let view =
+            |texture: &wgpu::Texture| texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("transition"),
             layout,

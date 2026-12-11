@@ -283,7 +283,8 @@ fn the_preview_shows_the_transition_around_the_cut(cx: &mut TestAppContext) {
     press("right", cx);
     click(SPLIT, cx);
     press("shift-left", cx);
-    let colours = |cx: &mut TestAppContext| (preview_colour(0.1, 0.5, cx), preview_colour(0.9, 0.5, cx));
+    let colours =
+        |cx: &mut TestAppContext| (preview_colour(0.1, 0.5, cx), preview_colour(0.9, 0.5, cx));
     until("showed the green second", cx, |cx| {
         colours(cx) == (Some(GREEN), Some(GREEN))
     });

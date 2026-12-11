@@ -304,12 +304,70 @@ fn an_export_holds_the_transitions_the_preview_showed() {
         let written = Edit::of(&file, length);
         looks_like_once_encoded(&decoded(&written, BEFORE), &stored(kind, "before"));
         looks_like_once_encoded(&decoded(&written, AFTER), &stored(kind, "after"));
-        shows(&decoded(&written, Duration::from_millis(500)), 0.5, 0.5, RED);
+        shows(
+            &decoded(&written, Duration::from_millis(500)),
+            0.5,
+            0.5,
+            RED,
+        );
         shows(
             &decoded(&written, Duration::from_millis(1500)),
             0.5,
             0.5,
             BLUE,
         );
+    }
+}
+
+/// How much there is to read in the top left corner of a frame of 320 by
+/// 240, where a test video of words has its clock: the mean step in
+/// brightness from each pixel to the next one along its row.
+fn detail_of_the_clock(frame: &Picture) -> f64 {
+    let light = |x, y| {
+        let [r, g, b] = colour_at(frame, x, y);
+        (u32::from(r) + u32::from(g) + u32::from(b)) as f64 / 3.0
+    };
+    let (mut sum, mut steps) = (0.0, 0.0);
+    for y in 4..36 {
+        for x in 4..99 {
+            sum += (light(x, y) - light(x + 1, y)).abs();
+            steps += 1.0;
+        }
+    }
+    sum / steps
+}
+
+#[test]
+fn a_still_hides_what_its_blur_hides() {
+    let file = TestVideo {
+        shows: TestPicture::Words,
+        seconds: 2,
+        sound_tracks: 0,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let length = recorder_media::open(file.path()).unwrap().facts().length;
+    let mut edit = Edit::of(file.path(), length);
+    assert!(edit.split(1.0));
+    edit.transit(&[1], Some(Transition::new(Kind::Fade)));
+    let mut unblurred = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+    // The clock, over both parts.
+    let clock = recorder_core::edit::Area {
+        left: 0.0,
+        top: 0.0,
+        width: 0.34,
+        height: 0.17,
+    };
+    assert!(edit.add_blur(0.0, clock).is_some());
+    let mut blurred = EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+    let size = blurred.size();
+
+    // A third of the way through, the first picture of the part that
+    // starts stands in for it; on either side of the cut.
+    for at in [BEFORE, AFTER] {
+        let seen = detail_of_the_clock(&unblurred.frame(at, size).unwrap());
+        let hidden = detail_of_the_clock(&blurred.frame(at, size).unwrap());
+        assert!(seen > 5.0, "the clock can be read without a blur: {seen}");
+        assert!(hidden < 1.5, "the clock is hidden under its blur: {hidden}");
     }
 }
