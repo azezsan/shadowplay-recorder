@@ -82,6 +82,7 @@ impl MainWindow {
             SettingsPage::new(settings.clone(), status.clone(), library_files.clone(), window, cx)
         });
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
+        let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
         // here.
         let pages = vec![
@@ -89,7 +90,7 @@ impl MainWindow {
             Page::new(
                 status::PAGE,
                 IconName::Gauge,
-                cx.new(|cx| StatusPage::new(status.clone(), cx)),
+                cx.new(|cx| StatusPage::new(status.clone(), status_settings, cx)),
             ),
             Page::new(
                 setup::PAGE,

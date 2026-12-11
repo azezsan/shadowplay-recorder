@@ -53,6 +53,11 @@ pub fn when_text(made: SystemTime, heading: Heading, zone: &TimeZone) -> String 
     zone.to_datetime(made).strftime(format).to_string()
 }
 
+/// How a match id reads on a card and in the player: `Match 81038409`.
+pub fn match_text(match_id: &str) -> String {
+    format!("Match {match_id}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
