@@ -185,3 +185,7 @@ pub fn pressed_hotkeys() -> Vec<i32> {
 pub fn main_screen_hdr() -> Option<super::HdrScreen> {
     None
 }
+
+pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
+    None
+}

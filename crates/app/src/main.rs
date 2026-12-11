@@ -174,7 +174,13 @@ fn main() -> ExitCode {
                 library.clone(),
                 events.clone(),
             );
-            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
+            hotkeys::start(
+                settings.hotkeys.clone(),
+                settings.controller_buttons.clone(),
+                engine.clone(),
+                events.clone(),
+                cx,
+            );
             pages::test_recording::install(engine.clone(), cx);
             pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);

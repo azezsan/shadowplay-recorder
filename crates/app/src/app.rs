@@ -51,6 +51,11 @@ pub enum AppEvent {
     /// The capture notice changed: why the screen is recorded in place of
     /// the chosen apps, or `None` when it no longer is.
     CaptureNotice(Option<String>),
+
+    // Controller buttons (#87).
+    /// A combination was pressed on a controller while a box of the Hotkeys
+    /// page waited.
+    ControllerButtons(recorder_core::controller::Combination),
 }
 
 struct Shell {
@@ -181,6 +186,9 @@ fn handle(event: AppEvent, cx: &mut App) {
         AppEvent::Notice(notice) => crate::pages::status::ShownNotice::set(notice, cx),
         AppEvent::CaptureNotice(notice) => {
             cx.set_global(crate::pages::capture::CaptureNotice(notice));
+        }
+        AppEvent::ControllerButtons(combination) => {
+            cx.set_global(crate::pages::hotkeys::PressedButtons(Some(combination)));
         }
     }
 }

@@ -6,7 +6,8 @@
 //! command with
 //! administrator rights, the command Windows runs at login, listing the
 //! windows that are open, the time of day where the PC is, the keys that
-//! are down with the hotkeys Windows reports, and what Windows knows about
+//! are down with the hotkeys Windows reports, the controller buttons that
+//! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
 //! a window.
 //!
@@ -400,5 +401,21 @@ mod hdr_tests {
         assert_eq!(sdr_white_nits(0), 80);
         assert_eq!(sdr_white_nits(500), 80);
         assert_eq!(sdr_white_nits(90_000), 480);
+    }
+}
+
+/// The real controllers, for hearing the controller combinations: the four
+/// places XInput has. Off Windows there is never a controller.
+#[derive(Default)]
+pub struct Controllers;
+
+impl crate::controller::Pads for Controllers {
+    fn buttons(&mut self, slot: usize) -> Option<crate::controller::Buttons> {
+        let (buttons, left_trigger, right_trigger) = imp::controller_state(slot)?;
+        Some(crate::controller::Buttons::from_xinput(
+            buttons,
+            left_trigger,
+            right_trigger,
+        ))
     }
 }
