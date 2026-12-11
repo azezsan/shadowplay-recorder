@@ -117,6 +117,10 @@ pub struct Step {
     /// The site window is on screen while this step waits, for a step the
     /// user does.
     pub shown: bool,
+    /// Buttons of prompts the site may put over the page while this step
+    /// waits. Any that shows is pressed on the next look, and costs no
+    /// wait when it does not.
+    pub dismissing: Vec<Target>,
 }
 
 impl Step {
@@ -127,6 +131,7 @@ impl Step {
             wait,
             optional: false,
             shown: false,
+            dismissing: Vec::new(),
         }
     }
 
@@ -192,6 +197,12 @@ impl Step {
     /// Puts the site window on screen while this step waits.
     pub fn shown(mut self) -> Self {
         self.shown = true;
+        self
+    }
+
+    /// Presses any of `prompts` that shows while this step waits.
+    pub fn dismissing(mut self, prompts: impl IntoIterator<Item = Target>) -> Self {
+        self.dismissing.extend(prompts);
         self
     }
 }

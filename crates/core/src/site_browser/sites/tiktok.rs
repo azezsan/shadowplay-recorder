@@ -67,9 +67,14 @@ const PROMPTS: [(&str, &str); 2] = [
 /// pressed before it has finished checking the video.
 const POST_NOW: &str = "Post now";
 
+/// A prompt's button.
+fn prompt(button: &str) -> Target {
+    Target::css("button").with_text(button)
+}
+
 /// A step that presses a prompt's button if the prompt is there.
 fn dismiss(name: &'static str, button: &str) -> Step {
-    Step::click(name, Target::css("button").with_text(button))
+    Step::click(name, prompt(button))
         .within(Wait::Prompt)
         .optional()
 }
@@ -100,7 +105,10 @@ pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
         Step::type_text("caption", Target::css(CAPTION), post.caption),
         // The Post button is live long before this; only TikTok's own
         // word says the video is all there.
-        Step::wait_for(UPLOAD, Target::css(UPLOAD_STATUS).with_text(UPLOADED)).within(Wait::Upload),
+        // TikTok may put its prompts over the page while it uploads too.
+        Step::wait_for(UPLOAD, Target::css(UPLOAD_STATUS).with_text(UPLOADED))
+            .within(Wait::Upload)
+            .dismissing(PROMPTS.map(|(_, button)| prompt(button))),
         Step::click(PRESS_POST, Target::css(POST)),
         dismiss("confirm the post", POST_NOW),
         posted().within(Wait::PageLoad),
@@ -152,11 +160,13 @@ mod tests {
     /// - the status beside the file's name says "Uploading" and then
     ///   "Uploaded".
     ///
-    /// The server replaces two words: `UPLOAD_ENDS` by whether the upload
-    /// ever ends, and `PROMPTS` by whether TikTok shows its prompts on the
+    /// The server replaces three words: `UPLOAD_ENDS` by whether the upload
+    /// ever ends, `PROMPTS` by whether TikTok shows its prompts on the
     /// way: two that cover the page once the file is chosen ("Not now" and
     /// "Got it", the second over the first), and "Post now" in place of
-    /// posting at once.
+    /// posting at once, and `LATE_NEWS` by whether "Got it" covers the
+    /// page later, once the caption is being typed and while the upload
+    /// runs.
     ///
     /// What is posted is reported with how it got there, so the test can
     /// tell the driver's keys and mouse from a script's.
@@ -201,11 +211,19 @@ mod tests {
       modal('news').style.display = 'block';
     }
     await fetch('/file?name=' + encodeURIComponent(file.name), { method: 'POST', body: file });
-    if (UPLOAD_ENDS) setTimeout(() => {
-      status.className = 'info-status success';
-      status.textContent = 'Uploaded (1.2MB)';
-      uploaded = true;
-    }, 1500);
+    if (UPLOAD_ENDS && !LATE_NEWS) setTimeout(finish, 1500);
+  });
+  const finish = () => {
+    status.className = 'info-status success';
+    status.textContent = 'Uploaded (1.2MB)';
+    uploaded = true;
+  };
+  let typing = false;
+  caption.addEventListener('keydown', () => {
+    if (!LATE_NEWS || typing) return;
+    typing = true;
+    setTimeout(() => { modal('news').style.display = 'block'; }, 300);
+    if (UPLOAD_ENDS) setTimeout(finish, 1500);
   });
   for (const id of ['split', 'news']) {
     modal(id).querySelector('button').addEventListener('click', (e) => {
@@ -223,6 +241,9 @@ mod tests {
   };
   post.addEventListener('click', (e) => {
     if (post.getAttribute('data-disabled')) return;
+    // A press on a covered button lands on what covers it.
+    const covers = document.elementFromPoint(e.clientX, e.clientY);
+    if (e.isTrusted && covers !== post && !post.contains(covers)) return;
     if (e.isTrusted) trustedClicks += 1;
     if (PROMPTS) modal('sure').style.display = 'block'; else send();
   });
@@ -242,11 +263,13 @@ mod tests {
     struct Mimic {
         upload_ends: bool,
         prompts: bool,
+        late_news: bool,
     }
 
     const PLAIN: Mimic = Mimic {
         upload_ends: true,
         prompts: false,
+        late_news: false,
     };
 
     fn mimic(how: Mimic) -> Server {
@@ -256,7 +279,8 @@ mod tests {
                 ("GET", "/tiktokstudio/upload") => Reply::html(
                     &UPLOAD_PAGE
                         .replace("UPLOAD_ENDS", &how.upload_ends.to_string())
-                        .replace("PROMPTS", &how.prompts.to_string()),
+                        .replace("PROMPTS", &how.prompts.to_string())
+                        .replace("LATE_NEWS", &how.late_news.to_string()),
                 ),
                 ("GET", "/tiktokstudio/content") => Reply::html(CONTENT_PAGE),
                 ("POST", "/file") | ("POST", "/post") => Reply::empty(),
@@ -410,6 +434,30 @@ mod tests {
         assert_eq!(report["caption"], caption);
         assert_eq!(report["uploaded"], true);
         assert!(host.window.is_empty(), "the user was never needed");
+    }
+
+    #[test]
+    fn a_prompt_that_covers_the_page_while_the_upload_runs_is_dismissed() {
+        let server = mimic(Mimic {
+            late_news: true,
+            ..PLAIN
+        });
+        let folder = tempfile::tempdir().unwrap();
+        let video = test_video(folder.path());
+        let browser = HeadlessBrowser::launch();
+        let mut page = CdpPage::new(browser.page());
+        let mut host = host();
+        let site = Site::new("tiktok", &server.host());
+
+        let steps = steps_at(&server.address(""), &post(&video, "gg"));
+        let outcome = run(&site, &steps, &mut page, &mut host);
+
+        assert_eq!(outcome, Outcome::Posted { link: None });
+        let posts = server.requests("/post");
+        assert_eq!(posts.len(), 1);
+        let report: Value = serde_json::from_slice(&posts[0].body).unwrap();
+        assert_eq!(report["dismissed"], serde_json::json!(["news"]));
+        assert_eq!(report["uploaded"], true);
     }
 
     #[test]
