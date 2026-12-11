@@ -1,5 +1,6 @@
 //! The status line: one line that follows the post there is, with what
-//! can be done about it. The main window draws one under its pages, and
+//! can be done about it. A post everywhere (#57) has one line over a row
+//! for each site, each row with the one action that fits it. The main window draws one under its pages, and
 //! the share panel draws one of its own, so a post is followed whether
 //! the panel is open or not.
 
@@ -7,14 +8,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, MouseButton, MouseDownEvent, Subscription, Window, div,
 };
 use recorder_core::posting::stage::{NotPosted, Stage};
 
-use super::{Posting, posting};
+use super::{Posting, Rows, posting};
 use crate::share::drag::{Press, follow_mouse};
 
 /// The prefix of the element ids of the main window's line.
@@ -36,6 +37,20 @@ pub const OPEN: &str = "open";
 pub const COPY_LINK: &str = "copy-link";
 /// Takes a post that is over off the line.
 pub const CLOSE: &str = "close";
+
+// #57: what a site's row of a post everywhere shows.
+/// How far the site is, in a word or two.
+pub const ROW_STATE: &str = "state";
+/// What the user is needed for, or why the video was not posted.
+pub const ROW_DETAIL: &str = "detail";
+/// The one thing to do about the row: Open, Show, Finish or Try again.
+pub const ROW_ACTION: &str = "action";
+
+/// The element id of `part` of the row of the site called `name`, in the
+/// line with this prefix.
+pub fn row_id(prefix: &str, name: &str, part: &str) -> ElementId {
+    ElementId::Name(format!("{prefix}-row-{name}-{part}").into())
+}
 
 /// The element id of `part` of the line with this prefix.
 pub fn id(prefix: &str, part: &str) -> ElementId {
@@ -110,8 +125,83 @@ impl PostLine {
     }
 }
 
+impl PostLine {
+    /// #57: a post everywhere: one line over a row for each site.
+    fn rows(&self, rows: Rows, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let colour = |stage: &Stage| match stage {
+            Stage::Posted { .. } => cx.theme().success,
+            Stage::NotPosted(_) => cx.theme().danger,
+            _ if stage.needs_you() => cx.theme().warning,
+            Stage::Waiting | Stage::Cancelled => cx.theme().muted_foreground,
+            _ => cx.theme().foreground,
+        };
+        let site_rows = rows.rows.into_iter().map(|row| {
+            let action = row.action.map(|action| {
+                let (posting, name) = (self.posting.clone(), row.name);
+                Button::new(row_id(self.prefix, row.name, ROW_ACTION))
+                    .small()
+                    .label(action.label())
+                    .on_click(move |_, _, cx: &mut App| {
+                        posting.update(cx, |posting, cx| posting.act(name, cx));
+                    })
+            });
+            h_flex()
+                .w_full()
+                .gap_2()
+                .items_center()
+                .child(Label::new(row.label).w_24().flex_shrink_0().text_sm())
+                .child(
+                    Label::new(row.state)
+                        .id(row_id(self.prefix, row.name, ROW_STATE))
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(colour(&row.stage)),
+                )
+                .child(div().flex_1().min_w_0().children(row.detail.map(|detail| {
+                    Label::new(detail)
+                        .id(row_id(self.prefix, row.name, ROW_DETAIL))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                })))
+                .children(action)
+        });
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .gap_1()
+            .px_3()
+            .py_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        Label::new(rows.text)
+                            .id(id(self.prefix, TEXT))
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm(),
+                    )
+                    .child(if rows.over {
+                        self.button(CLOSE, "Close", Posting::dismiss)
+                    } else {
+                        self.button(CANCEL, "Cancel", Posting::cancel)
+                    }),
+            )
+            .children(site_rows)
+            .into_any_element()
+    }
+}
+
 impl Render for PostLine {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(rows) = self.posting.read(cx).rows(cx) {
+            return self.rows(rows, cx);
+        }
         let Some(line) = self.posting.read(cx).line(cx) else {
             return div().into_any_element();
         };

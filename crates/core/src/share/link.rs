@@ -142,6 +142,9 @@ pub fn text(stage: &Stage, copied: bool, held_back: bool) -> String {
             return format!("Preparing the video for the link: {percent}%");
         }
         Stage::Step { name } => return format!("Uploading to {SITE}: {name}"),
+        // #57: an upload for a link is one file, made at once; it never
+        // waits for another.
+        Stage::Waiting => return "Waiting to prepare the video for the link.".to_string(),
         Stage::Posted { .. } if copied => return COPIED.to_string(),
         Stage::Posted { .. } => return READY.to_string(),
         Stage::Cancelled => return "The link was cancelled.".to_string(),

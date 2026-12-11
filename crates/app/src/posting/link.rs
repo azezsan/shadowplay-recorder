@@ -135,7 +135,7 @@ impl Posting {
     /// How far the upload for a link to `cut` of `video` is, if the post
     /// there is, running or over, is that upload.
     pub fn link_stage(&self, video: &Path, cut: Cut) -> Option<&Stage> {
-        let post = self.post.as_ref()?;
+        let post = self.posts.first()?;
         let upload = post.link.as_ref()?;
         (upload.video == video && upload.cut == cut).then_some(&post.stage)
     }
@@ -162,7 +162,7 @@ impl Posting {
 
     /// The finished link was put on the clipboard by hand.
     pub(super) fn link_was_copied(&mut self, cx: &mut Context<Self>) {
-        if let Some(upload) = self.post.as_mut().and_then(|post| post.link.as_mut()) {
+        if let Some(upload) = self.posts.first_mut().and_then(|post| post.link.as_mut()) {
             upload.copied = true;
             cx.notify();
         }

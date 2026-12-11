@@ -45,6 +45,11 @@ pub enum Stage {
     },
     NotPosted(NotPosted),
     Cancelled,
+
+    // #57.
+    /// The file for the site is not being made yet: another one is first.
+    /// Only a post to several sites at once waits.
+    Waiting,
 }
 
 impl Stage {
@@ -98,6 +103,7 @@ impl Stage {
             Self::Step { name } => return format!("Posting to {site}: {name}"),
             Self::Posted { .. } => return format!("Posted to {site}."),
             Self::Cancelled => return format!("Posting to {site} was cancelled."),
+            Self::Waiting => return format!("Waiting to prepare the video for {site}."),
             Self::NotPosted(why) => {
                 return match why {
                     NotPosted::NotSignedIn => {
@@ -136,7 +142,7 @@ impl Stage {
     /// worth a line.
     pub fn log(&self, site: &str) -> Option<String> {
         Some(match self {
-            Self::Preparing { .. } => return None,
+            Self::Preparing { .. } | Self::Waiting => return None,
             Self::Step { name } => format!("{site}: step {name}"),
             Self::Wants(why) => format!(
                 "{site}: waiting for the user, {}",

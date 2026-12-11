@@ -10,6 +10,8 @@
 //!   signing out.
 //! - `stage`: how far a post is, in the words the status line shows and in
 //!   the words a log may hold.
+//! - `everywhere`: a post to X, TikTok and Instagram together: the part
+//!   they all take, the files to make and each site's row (#57).
 //! - [`Remembered`]: the saved hashtags and which sites were signed in to,
 //!   in a small file of its own in the app's data folder.
 //!
@@ -20,6 +22,8 @@ pub mod accounts;
 pub mod caption;
 pub mod copy;
 pub mod stage;
+// #57.
+pub mod everywhere;
 
 use std::collections::BTreeMap;
 use std::fs;
