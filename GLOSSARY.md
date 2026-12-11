@@ -367,6 +367,22 @@ _Avoid_: Segment, clip
 An edit the app saved by itself for one video, offered again when that video is reopened.
 _Avoid_: Autosave, project
 
+**Cut**:
+A place in an edit where one part ends and the next begins. Split makes one at the playhead.
+_Avoid_: Split point, marker
+
+**Playhead**:
+The time in the edit that the editor's preview shows, and where Split cuts.
+_Avoid_: Cursor, scrubber
+
+**Footage**:
+The stretches of the source video an edit keeps, in order, with parts that follow each other in the source joined. Two edits with the same footage show the same pictures.
+_Avoid_: Ranges, content
+
+**Key frame**:
+A picture in a video file that can be decoded by itself. A copy without re-encoding can only begin on one.
+_Avoid_: I-frame, sync point
+
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
