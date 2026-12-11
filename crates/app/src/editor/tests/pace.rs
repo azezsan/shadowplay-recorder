@@ -298,6 +298,7 @@ fn an_export_is_as_long_as_the_edit_plays(cx: &mut TestAppContext) {
     assert_eq!(shown(TIME, cx).split(" / ").last(), Some("0:05.0"));
 
     click(EXPORT, cx);
+    click(export_panel::START, cx);
 
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
     assert_eq!(shown(EXPORT_STATE, cx), "Saved as a (edited).mp4");
