@@ -58,6 +58,15 @@
 //!   business: the graphics card's encoder did not fail.
 //! - Choosing a quality again has every game recorded as chosen again.
 //!
+//! - Instant replay is kept by the recorder process too, in memory, and
+//!   shares the recording's encode. It is asked for when the engine wants
+//!   it and the process is ready, counts as kept once encoded pictures go
+//!   into it, and is asked for again 15 s after it ended by itself. With
+//!   no recording running, 10 s without a picture is a stall like a
+//!   recording's. Its memory is capped by `instant_replay::memory_cap`.
+//! - A clip is written by the recorder process, one at a time, and given
+//!   up after 2 minutes.
+//!
 //! The file is written under a working name in the recordings folder; the
 //! session names it. OBS writes it in fragments and makes a normal MP4 of
 //! it at a clean stop, so a file from a recorder process that died is still
@@ -70,12 +79,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::encoders::{self, LeftOut, LeftOutFor, PcFacts, Remembered};
 use crate::game::GameIdentity;
+use crate::instant_replay::{self, Memory};
 use crate::lighter::{self, Games, Machine, Outcome, Watch};
 use crate::platform::{self, DiskSpace};
 use crate::quality::{Quality, Screen};
-use crate::recorder::{Capabilities, Recorder, RecorderCheck, Shot, StartState};
+use crate::recorder::{
+    Capabilities, Recorder, RecorderCheck, ReplayLengths, ReplayState, Shot, StartState,
+};
 use crate::recorder_process::protocol::{
-    Capture, Command, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
+    Capture, Command, EngineKind, Event, FollowedGame, FrameCounts, Kept, ReplayKeep, VideoSettings,
 };
 use crate::recorder_process::{Notice, RecorderProcess, ShortRecording};
 use crate::retention::GIB;
@@ -140,6 +152,29 @@ const TEST_LENGTH: Duration = Duration::from_secs(5);
 /// The file beside the encoder memory that keeps each game's steps towards
 /// a lighter recording.
 const LIGHTER_FILE: &str = "lighter.json";
+// Instant replay (#81).
+/// The most a plan's encoders may be asked for, in kilobits a second. The
+/// plan's ways differ; memory is set aside for the largest.
+fn top_kbps(video: &VideoSettings) -> u32 {
+    video
+        .attempts
+        .iter()
+        .map(|attempt| attempt.top_kbps)
+        .max()
+        .unwrap_or(UNPLANNED_KBPS)
+}
+
+/// What a plan with no way listed is taken to need: the recorder process
+/// then plans a new install's quality itself.
+const UNPLANNED_KBPS: u32 = 24_357;
+
+// Instant replay (#81).
+/// How long after instant replay ended by itself it is asked for again.
+const REPLAY_AGAIN_AFTER: Duration = Duration::from_secs(15);
+/// Instant replay with no new picture for this long is behind.
+const BEHIND_AFTER: Duration = Duration::from_secs(3);
+/// How long the recorder process may take to write a clip.
+const CLIP_WITHIN: Duration = Duration::from_secs(120);
 
 /// The recorder process, as far as the built-in recorder needs it. A fake
 /// stands in for it in tests, saying what OBS's engine would.
@@ -206,6 +241,10 @@ pub trait Pc {
     fn wall(&self) -> u64;
     /// Whether the PC woke from sleep since this was last asked.
     fn woke(&mut self) -> bool;
+    /// The PC's memory; `None` if it cannot be read.
+    fn memory(&self) -> Option<Memory> {
+        None
+    }
 
     // HDR recordings (#88).
     /// Whether the main screen is in Windows HDR now.
@@ -252,6 +291,10 @@ impl Pc for ThisPc {
 
     fn screen_in_hdr(&self) -> bool {
         platform::main_screen_hdr().is_some()
+    }
+
+    fn memory(&self) -> Option<Memory> {
+        platform::memory()
     }
 }
 
@@ -314,6 +357,32 @@ enum Attempt {
     Asked { at: Duration, file: PathBuf },
     /// The engine started at `since`; no encoded picture was seen yet.
     Unconfirmed { since: Duration, file: PathBuf },
+}
+
+// Instant replay (#81).
+/// How far instant replay has got in the recorder process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Replay {
+    /// Not kept. Asked for at `ask_at` if it is wanted.
+    Idle { ask_at: Duration },
+    /// Asked for at `at`; not answered.
+    Asked { at: Duration },
+    /// The engine keeps it since `since`; no encoded picture was seen.
+    Unconfirmed { since: Duration },
+    /// Encoded pictures are going into it.
+    Keeping {
+        /// When the first picture was seen.
+        since: Duration,
+        frames: u64,
+        /// When `frames` last grew.
+        last_picture_at: Duration,
+    },
+}
+
+/// A clip the recorder process is writing.
+struct Clip {
+    file: PathBuf,
+    asked: Instant,
 }
 
 /// A recording the session stopped, until it asks for the file.
@@ -416,6 +485,19 @@ pub struct BuiltInRecorder<L: ProcessLink, P: Pc> {
     /// Why recordings are made without HDR though HDR is chosen, while
     /// that is so (#88). Set while a start is planned.
     no_hdr: std::cell::Cell<Option<notices::NoHdr>>,
+    // Instant replay (#81).
+    /// What instant replay is to keep; `None` while it is not wanted.
+    replay_wanted: Option<ReplayLengths>,
+    replay: Replay,
+    /// How many times the process was told to stop instant replay and has
+    /// not said it did.
+    replay_stops_awaited: u32,
+    clip: Option<Clip>,
+    /// How the last clip went, until the engine asks.
+    clip_done: Option<Result<PathBuf, String>>,
+    /// The bitrate instant replay was last asked for at its most, in
+    /// kilobits a second: what a clip's size is estimated from.
+    replay_kbps: u32,
 }
 
 impl BuiltInRecorder<RecorderProcess, ThisPc> {
@@ -508,6 +590,14 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             processor_by_step: false,
 
             no_hdr: std::cell::Cell::new(None),
+            replay_wanted: None,
+            replay: Replay::Idle {
+                ask_at: Duration::ZERO,
+            },
+            replay_stops_awaited: 0,
+            clip: None,
+            clip_done: None,
+            replay_kbps: 0,
         }
     }
 
@@ -829,6 +919,147 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         self.rebuild_after_a_wake();
         self.advance_start();
         self.watch_recording();
+        self.keep_replay_going();
+    }
+
+    // Instant replay (#81).
+    /// What the recorder process is asked to keep for `lengths`, with the
+    /// memory each may take on this PC.
+    fn replay_keep(&self, lengths: ReplayLengths, video: VideoSettings) -> ReplayKeep {
+        let kbps = top_kbps(&video);
+        let memory = self.pc.memory();
+        let kept = |seconds: u32| {
+            let cap = instant_replay::memory_cap(kbps, seconds, memory);
+            if let Some(fit) = instant_replay::shortened_to(cap, kbps, seconds) {
+                log::warn!(
+                    "this PC's memory holds about {fit} s of instant replay, not the {seconds} s \
+                     asked for"
+                );
+            }
+            Kept {
+                seconds,
+                megabytes: u32::try_from(cap / (1024 * 1024))
+                    .unwrap_or(u32::MAX)
+                    .max(1),
+            }
+        };
+        ReplayKeep {
+            full: kept(lengths.seconds),
+            quick: lengths.quick_seconds.map(kept),
+            video,
+        }
+    }
+
+    /// Asks the recorder process for instant replay when it is wanted and
+    /// not kept, and watches that pictures keep going into it.
+    fn keep_replay_going(&mut self) {
+        let now = self.now;
+        let Some(lengths) = self.replay_wanted else {
+            return;
+        };
+        let recording = !matches!(self.recording, Recording::Idle | Recording::Ended { .. });
+        match self.replay {
+            Replay::Idle { ask_at } => {
+                if now < ask_at
+                    || !matches!(self.process, Process::Ready { .. })
+                    || self.cannot_record().is_some()
+                    || self.rebuilding.is_some()
+                    || self.error_until.is_some_and(|until| now < until)
+                {
+                    return;
+                }
+                let video = self.video();
+                self.replay_kbps = top_kbps(&video);
+                let keep = Some(self.replay_keep(lengths, video));
+                // One that cannot be sent means the process is going; its
+                // exit is heard next.
+                if self.link.send(&Command::Replay { keep }).is_ok() {
+                    self.replay = Replay::Asked { at: now };
+                }
+            }
+            Replay::Asked { at } if now.saturating_sub(at) >= STARTED_WITHIN => {
+                log::warn!(
+                    "the recorder process did not answer about instant replay within {} s",
+                    STARTED_WITHIN.as_secs()
+                );
+                self.replay = Replay::Idle {
+                    ask_at: now + REPLAY_AGAIN_AFTER,
+                };
+            }
+            Replay::Asked { .. } => {}
+            // A recording that shares the encode watches for the stall.
+            Replay::Unconfirmed { .. } | Replay::Keeping { .. } if recording || self.paused => {
+                match &mut self.replay {
+                    Replay::Unconfirmed { since } => *since = now,
+                    Replay::Keeping {
+                        last_picture_at, ..
+                    } if self.paused => *last_picture_at = now,
+                    _ => {}
+                }
+                self.ask_progress();
+            }
+            Replay::Unconfirmed { since: at }
+            | Replay::Keeping {
+                last_picture_at: at,
+                ..
+            } if now.saturating_sub(at) >= NO_PICTURE_FOR => {
+                self.replay = Replay::Idle { ask_at: now };
+                self.stalled(&format!(
+                    "instant replay got no new picture for {} s",
+                    NO_PICTURE_FOR.as_secs()
+                ));
+            }
+            Replay::Unconfirmed { .. } | Replay::Keeping { .. } => self.ask_progress(),
+        }
+    }
+
+    /// Instant replay is not kept any more, whatever the reason: it is
+    /// asked for again at `ask_at`.
+    fn replay_ended(&mut self, ask_at: Duration) {
+        self.replay = Replay::Idle { ask_at };
+    }
+
+    /// The recorder process is gone, and with it what it kept and the clip
+    /// it was writing.
+    fn replay_lost_its_process(&mut self) {
+        self.replay_ended(Duration::ZERO);
+        self.replay_stops_awaited = 0;
+        if self.clip.take().is_some() {
+            self.clip_done = Some(Err(
+                "The recorder process ended while the clip was saved.".into()
+            ));
+        }
+    }
+
+    fn hear_replay_progress(&mut self, frames: Option<u64>) {
+        let now = self.now;
+        match &mut self.replay {
+            // An engine that cannot count is taken at its word.
+            Replay::Unconfirmed { .. } if frames != Some(0) => {
+                if let Some(lengths) = self.replay_wanted {
+                    log::info!("instant replay keeps the last {} s", lengths.seconds);
+                }
+                self.replay = Replay::Keeping {
+                    since: now,
+                    frames: frames.unwrap_or(0),
+                    last_picture_at: now,
+                };
+            }
+            Replay::Keeping {
+                since,
+                frames: seen,
+                last_picture_at,
+            } if frames.is_none_or(|frames| frames > *seen) => {
+                *seen = frames.unwrap_or(*seen);
+                *last_picture_at = now;
+                let healthy = now.saturating_sub(*since) >= HEALTHY_AFTER;
+                if healthy && matches!(self.recording, Recording::Idle) {
+                    self.stalls = 0;
+                    self.error_until = None;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The app was not looking for a while, so nothing can be held against
@@ -849,6 +1080,15 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
         }
         if let Some(asked) = &mut self.rebuilding {
             *asked = now;
+        }
+        match &mut self.replay {
+            Replay::Asked { at: since }
+            | Replay::Unconfirmed { since }
+            | Replay::Keeping {
+                last_picture_at: since,
+                ..
+            } => *since = now,
+            Replay::Idle { .. } => {}
         }
     }
 
@@ -1183,6 +1423,35 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             }
             // Recording lighter (#85).
             Notice::Event(Event::FrameCounts { counts }) => self.hear_counts(counts),
+            // Instant replay (#81).
+            Notice::Event(Event::ReplayStarted) => {
+                if matches!(self.replay, Replay::Asked { .. }) {
+                    self.replay = Replay::Unconfirmed { since: now };
+                }
+            }
+            Notice::Event(Event::ReplayEnded { reason }) => {
+                if self.replay_stops_awaited > 0 {
+                    // The answer to a stop this recorder asked for.
+                    self.replay_stops_awaited -= 1;
+                } else if !matches!(self.replay, Replay::Idle { .. }) {
+                    log::warn!("instant replay ended: {reason}");
+                    self.replay_ended(now + REPLAY_AGAIN_AFTER);
+                }
+            }
+            Notice::Event(Event::ReplayProgress { frames }) => self.hear_replay_progress(frames),
+            Notice::Event(Event::ReplaySaved { file }) => {
+                if self.clip.take().is_some() {
+                    self.clip_done = Some(Ok(file));
+                }
+            }
+            Notice::Event(Event::ReplaySaveFailed { reason }) => {
+                if self.clip.take().is_some() {
+                    self.clip_done = Some(Err(format!(
+                        "The recorder could not save the clip: {}.",
+                        reason.trim_end_matches('.')
+                    )));
+                }
+            }
         }
     }
 
@@ -1374,6 +1643,7 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
 
     /// The recorder process is gone: whatever it was recording is over.
     fn recording_lost_its_process(&mut self) {
+        self.replay_lost_its_process();
         match &mut self.recording {
             Recording::Starting { attempt, .. } => {
                 if let Attempt::Asked { file, .. } | Attempt::Unconfirmed { file, .. } = attempt {
@@ -1560,15 +1830,105 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
 }
 
 impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
-    /// Instant replay comes with later work.
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             pause: true,
             play_sessions: true,
             game_folders: true,
             screenshots: true,
-            ..Capabilities::default()
+            instant_replay: true,
         }
+    }
+
+    // Instant replay (#81).
+    fn keep_replay(&mut self, lengths: Option<ReplayLengths>, now: Duration) {
+        if lengths == self.replay_wanted {
+            return;
+        }
+        self.now = now;
+        self.replay_wanted = lengths;
+        match (lengths, self.replay) {
+            (_, Replay::Idle { .. }) => self.replay_ended(Duration::ZERO),
+            // Other lengths: the process starts afresh with them.
+            (Some(lengths), _) => {
+                let video = self.video();
+                self.replay_kbps = top_kbps(&video);
+                let keep = Some(self.replay_keep(lengths, video));
+                self.replay = match self.link.send(&Command::Replay { keep }) {
+                    Ok(()) => Replay::Asked { at: now },
+                    Err(_) => Replay::Idle { ask_at: now },
+                };
+            }
+            (None, _) => {
+                if self.link.send(&Command::Replay { keep: None }).is_ok() {
+                    self.replay_stops_awaited += 1;
+                }
+                self.replay_ended(Duration::ZERO);
+            }
+        }
+        self.keep_replay_going();
+    }
+
+    fn replay_state(&self) -> ReplayState {
+        if self.replay_wanted.is_none() {
+            return ReplayState::Off;
+        }
+        match self.replay {
+            Replay::Keeping {
+                last_picture_at, ..
+            } if !self.paused && self.now.saturating_sub(last_picture_at) >= BEHIND_AFTER => {
+                ReplayState::Behind
+            }
+            Replay::Keeping { since, .. } => ReplayState::Keeping {
+                since,
+                kbps: self.replay_kbps,
+            },
+            _ => ReplayState::Starting,
+        }
+    }
+
+    fn save_replay(&mut self, file: &Path, quick: bool) -> Result<(), String> {
+        if !matches!(self.replay, Replay::Keeping { .. }) {
+            return Err("Instant replay is still starting.".into());
+        }
+        if self.clip.is_some() {
+            return Err("Still saving the previous clip.".into());
+        }
+        let save = Command::SaveReplay {
+            file: file.to_path_buf(),
+            quick,
+        };
+        self.link
+            .send(&save)
+            .map_err(|_| "The recorder process is not running.".to_string())?;
+        self.clip_done = None;
+        self.clip = Some(Clip {
+            file: file.to_path_buf(),
+            asked: Instant::now(),
+        });
+        Ok(())
+    }
+
+    /// Hears the recorder process first, so that a clip is also finished
+    /// while the engine is not stepping, as when the app quits.
+    fn saved_replay(&mut self) -> Option<Result<PathBuf, String>> {
+        while self.clip.is_some()
+            && let Some(notice) = self.link.next(Duration::ZERO)
+        {
+            self.hear(notice);
+        }
+        if let Some(clip) = self
+            .clip
+            .take_if(|clip| clip.asked.elapsed() >= CLIP_WITHIN)
+        {
+            // What there is of it is not a clip.
+            let _ = std::fs::remove_file(&clip.file);
+            self.clip_done = Some(Err(format!(
+                "The recorder did not finish the clip within {} s.",
+                CLIP_WITHIN.as_secs()
+            )));
+        }
+        self.clip_done.take()
     }
 
     fn set_paused(&mut self, paused: bool) -> bool {
@@ -1739,10 +2099,15 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
             .map_or(0, |since| since.as_secs());
         let file = std::env::temp_dir().join(format!("test-recording-{stamp}.mp4"));
         log::info!("test recording: starting");
-        let recording = self
-            .link
-            // As chosen: the test is of the PC, not of a game.
-            .record_for(file, self.video_for(lighter::Game::default()), TEST_LENGTH)
+        // As chosen: the test is of the PC, not of a game.
+        let video = self.video_for(lighter::Game::default());
+        let recording = self.link.record_for(file, video, TEST_LENGTH);
+        // Instant replay (#81): what the process said about it meanwhile
+        // was not heard, so it is asked for again.
+        if !matches!(self.replay, Replay::Idle { .. }) {
+            self.replay_lost_its_process();
+        }
+        let recording = recording
             .inspect_err(|reason| log::warn!("test recording: failed: {reason}"))
             .map_err(failed)?;
         log::info!("test recording: passed, recorded {:?}", recording.file);
@@ -1805,6 +2170,22 @@ mod tests {
         counts: Option<FrameCounts>,
         /// No encoder will record HDR.
         no_hdr: bool,
+        /// What the process keeps for instant replay.
+        keeping: Option<ReplayKeep>,
+        answers_replay: bool,
+        /// What it answers about instant replay's pictures when asked for
+        /// progress while it keeps one.
+        replay_frames: Option<u64>,
+        on_save: OnSave,
+    }
+
+    /// What the fake recorder process does when told to save a clip.
+    #[derive(Clone, PartialEq)]
+    enum OnSave {
+        /// Writes the clip and says so.
+        Saves,
+        Fails(&'static str),
+        Silent,
     }
 
     #[derive(Clone)]
@@ -1838,6 +2219,7 @@ mod tests {
                 wire.running = true;
                 wire.started += 1;
                 wire.recording = None;
+                wire.keeping = None;
                 if let Some(ready) = wire.ready.clone() {
                     wire.notices.push_back(Notice::Event(ready));
                 }
@@ -1909,8 +2291,36 @@ mod tests {
                     let frames = wire.frames;
                     wire.notices
                         .extend(frames.map(|frames| Notice::Event(Event::Progress { frames })));
-                    wire.counts.map(|counts| Event::FrameCounts { counts })
+                    let counts = wire.counts.map(|counts| Event::FrameCounts { counts });
+                    if wire.keeping.is_some() {
+                        // After the recording's, as the process sends them.
+                        wire.notices.extend(counts.map(Notice::Event));
+                        let frames = wire.replay_frames;
+                        Some(Event::ReplayProgress { frames })
+                    } else {
+                        counts
+                    }
                 }
+                Command::Replay { .. } if !wire.answers_replay => None,
+                Command::Replay { keep } => {
+                    wire.keeping = keep.clone();
+                    Some(match keep {
+                        Some(_) => Event::ReplayStarted,
+                        None => Event::ReplayEnded {
+                            reason: "stopped".into(),
+                        },
+                    })
+                }
+                Command::SaveReplay { file, .. } => match wire.on_save.clone() {
+                    OnSave::Saves => {
+                        fs::write(file, normal(30, 2048)).unwrap();
+                        Some(Event::ReplaySaved { file: file.clone() })
+                    }
+                    OnSave::Fails(reason) => Some(Event::ReplaySaveFailed {
+                        reason: reason.into(),
+                    }),
+                    OnSave::Silent => None,
+                },
                 Command::Stop if !wire.answers_stop => None,
                 Command::Stop => Some(match wire.recording.take() {
                     Some(file) => {
@@ -1930,6 +2340,11 @@ mod tests {
                         fs::write(&file, normal(60, 4096)).unwrap();
                         wire.notices
                             .push_back(Notice::Event(Event::Stopped { file }));
+                    }
+                    if wire.keeping.take().is_some() {
+                        wire.notices.push_back(Notice::Event(Event::ReplayEnded {
+                            reason: "the capture is built again".into(),
+                        }));
                     }
                     Some(Event::Rebuilt)
                 }
@@ -2001,6 +2416,7 @@ mod tests {
         in_hdr: bool,
         /// How many times the screen was asked whether it is in HDR.
         asked_hdr: u32,
+        memory: Option<Memory>,
     }
 
     #[derive(Clone)]
@@ -2043,6 +2459,10 @@ mod tests {
             disk.asked_hdr += 1;
             disk.in_hdr
         }
+
+        fn memory(&self) -> Option<Memory> {
+            self.0.borrow().memory
+        }
     }
 
     struct Fixture {
@@ -2084,6 +2504,10 @@ mod tests {
                 short_video: None,
                 counts: None,
                 no_hdr: false,
+                keeping: None,
+                answers_replay: true,
+                replay_frames: Some(0),
+                on_save: OnSave::Saves,
             }));
             let disk = Rc::new(RefCell::new(Disk {
                 free: Some(200 * GIB),
@@ -2098,6 +2522,7 @@ mod tests {
                 later: 0,
                 in_hdr: false,
                 asked_hdr: 0,
+                memory: None,
             }));
             let folder = tempfile::tempdir().unwrap();
             let mut recorder = BuiltInRecorder::new(FakeLink(wire.clone()), FakePc(disk.clone()));
@@ -4113,5 +4538,371 @@ mod tests {
 
         assert_eq!(f.disk.borrow().asked_hdr, 0);
         assert!(hdr_asked(&f).iter().all(|(_, hdr)| !hdr));
+    }
+
+    // Instant replay (#81).
+
+    const FIVE_MINUTES: ReplayLengths = ReplayLengths {
+        seconds: 300,
+        quick_seconds: None,
+    };
+
+    impl Fixture {
+        /// Instant replay asked for and kept, with pictures going into it.
+        fn replaying() -> Self {
+            let mut f = Self::new();
+            f.run(1);
+            f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+            f.run_replay(3);
+            assert!(matches!(
+                f.recorder.replay_state(),
+                ReplayState::Keeping { .. }
+            ));
+            f
+        }
+
+        /// Pictures keep going into instant replay for `seconds`.
+        fn run_replay(&mut self, seconds: u64) {
+            for _ in 0..seconds {
+                {
+                    let mut wire = self.wire.borrow_mut();
+                    wire.replay_frames = Some(wire.replay_frames.unwrap_or(0) + 60);
+                }
+                self.run(1);
+            }
+        }
+
+        /// What the recorder process was told about instant replay.
+        fn replay_commands(&self) -> Vec<Option<ReplayKeep>> {
+            let wire = self.wire.borrow();
+            wire.sent
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Replay { keep } => Some(keep.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn clip(&self) -> PathBuf {
+            self.folder.path().join(".clip.mp4")
+        }
+    }
+
+    #[test]
+    fn instant_replay_is_asked_for_with_its_length_and_the_memory_it_may_take() {
+        let mut f = Fixture::new();
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+        assert_eq!(f.replay_commands(), []);
+
+        // The process comes up, and is asked.
+        f.run(2);
+
+        // A new install's plan tops out at 24 357 kbps, and sound takes
+        // 192: 920.6 million bytes at the worst, a quarter more, and 64 MB.
+        let asked = f.replay_commands();
+        let [Some(keep)] = asked.as_slice() else {
+            panic!("asked {asked:?}");
+        };
+        assert_eq!(
+            keep.full,
+            Kept {
+                seconds: 300,
+                megabytes: 1161,
+            }
+        );
+        assert_eq!(keep.quick, None);
+        // The ways to encode are a recording's.
+        let ways: Vec<_> = keep
+            .video
+            .attempts
+            .iter()
+            .map(|attempt| (attempt.encoder.as_str(), attempt.b_frames))
+            .collect();
+        assert_eq!(
+            ways,
+            [
+                ("obs_nvenc_h264_tex", 2),
+                ("obs_nvenc_h264_tex", 0),
+                ("obs_x264", 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn instant_replay_is_kept_once_pictures_go_into_it() {
+        let mut f = Fixture::new();
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+
+        // The engine says it keeps, and no picture has been encoded.
+        f.run(4);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+
+        f.wire.borrow_mut().replay_frames = Some(30);
+        f.run(1);
+        assert_eq!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping {
+                since: f.now,
+                kbps: 24_357,
+            }
+        );
+    }
+
+    #[test]
+    fn instant_replay_takes_at_most_a_quarter_of_the_pc_s_memory() {
+        let mut f = Fixture::new();
+        f.disk.borrow_mut().memory = Some(Memory {
+            total: 2 * GIB,
+            free: 2 * GIB,
+        });
+
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run(2);
+
+        let kept = f.replay_commands()[0].clone().unwrap();
+        assert_eq!(kept.full.megabytes, 512);
+    }
+
+    #[test]
+    fn the_shorter_save_is_kept_beside_the_long_one() {
+        let mut f = Fixture::new();
+        let lengths = ReplayLengths {
+            seconds: 300,
+            quick_seconds: Some(30),
+        };
+
+        f.recorder.keep_replay(Some(lengths), f.now);
+        f.run(2);
+
+        // 92.06 million bytes at the worst, a quarter more, and 64 MB:
+        // 182 182 301 bytes.
+        let kept = f.replay_commands()[0].clone().unwrap();
+        assert_eq!(
+            kept.quick,
+            Some(Kept {
+                seconds: 30,
+                megabytes: 173,
+            })
+        );
+    }
+
+    #[test]
+    fn a_clip_is_written_by_the_recorder_process() {
+        let mut f = Fixture::replaying();
+        let clip = f.clip();
+
+        assert_eq!(f.recorder.save_replay(&clip, false), Ok(()));
+
+        assert_eq!(
+            f.sent(&Command::SaveReplay {
+                file: clip.clone(),
+                quick: false,
+            }),
+            1
+        );
+        assert_eq!(f.recorder.saved_replay(), Some(Ok(clip.clone())));
+        assert!(clip.exists());
+        // Told once.
+        assert_eq!(f.recorder.saved_replay(), None);
+    }
+
+    #[test]
+    fn a_clip_the_recorder_process_cannot_write_says_why() {
+        let mut f = Fixture::replaying();
+        f.wire.borrow_mut().on_save = OnSave::Fails("the muxer would not start");
+
+        f.recorder.save_replay(&f.clip(), false).unwrap();
+
+        assert_eq!(
+            f.recorder.saved_replay(),
+            Some(Err(
+                "The recorder could not save the clip: the muxer would not start.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn nothing_is_saved_before_instant_replay_is_kept() {
+        let mut f = Fixture::new();
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run(3);
+
+        let refused = f.recorder.save_replay(&f.clip(), false);
+
+        assert_eq!(refused, Err("Instant replay is still starting.".into()));
+        assert_eq!(f.recorder.saved_replay(), None);
+    }
+
+    #[test]
+    fn one_clip_is_written_at_a_time() {
+        let mut f = Fixture::replaying();
+        f.wire.borrow_mut().on_save = OnSave::Silent;
+        f.recorder.save_replay(&f.clip(), false).unwrap();
+
+        let second = f.recorder.save_replay(&f.clip(), true);
+
+        assert_eq!(second, Err("Still saving the previous clip.".into()));
+        assert_eq!(f.recorder.saved_replay(), None);
+    }
+
+    #[test]
+    fn a_clip_being_written_when_the_recorder_process_dies_is_a_failed_save() {
+        let mut f = Fixture::replaying();
+        f.wire.borrow_mut().on_save = OnSave::Silent;
+        f.recorder.save_replay(&f.clip(), false).unwrap();
+
+        f.process_dies();
+        f.run(1);
+
+        assert_eq!(
+            f.recorder.saved_replay(),
+            Some(Err(
+                "The recorder process ended while the clip was saved.".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_new_recorder_process_is_asked_for_instant_replay_again() {
+        let mut f = Fixture::replaying();
+
+        f.process_dies();
+        f.run(1);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+        // The new one is up 3 s later.
+        f.run(5);
+
+        assert_eq!(f.replay_commands().len(), 2);
+    }
+
+    #[test]
+    fn instant_replay_that_ends_by_itself_is_asked_for_again_after_fifteen_seconds() {
+        let mut f = Fixture::replaying();
+        {
+            let mut wire = f.wire.borrow_mut();
+            wire.keeping = None;
+            wire.notices.push_back(Notice::Event(Event::ReplayEnded {
+                reason: "the encoder gave up".into(),
+            }));
+        }
+
+        f.run(14);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+        assert_eq!(f.replay_commands().len(), 1);
+        f.run(3);
+
+        assert_eq!(f.replay_commands().len(), 2);
+    }
+
+    #[test]
+    fn instant_replay_no_longer_wanted_is_dropped() {
+        let mut f = Fixture::replaying();
+
+        f.recorder.keep_replay(None, f.now);
+        f.run(20);
+
+        assert_eq!(f.recorder.replay_state(), ReplayState::Off);
+        assert_eq!(f.replay_commands().len(), 2);
+        assert_eq!(f.replay_commands()[1], None);
+    }
+
+    #[test]
+    fn instant_replay_dropped_and_wanted_again_at_once_starts_afresh() {
+        let mut f = Fixture::replaying();
+
+        f.recorder.keep_replay(None, f.now);
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run_replay(3);
+
+        assert_eq!(f.replay_commands().len(), 3);
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+    }
+
+    #[test]
+    fn another_length_starts_instant_replay_afresh() {
+        let mut f = Fixture::replaying();
+        let longer = ReplayLengths {
+            seconds: 600,
+            quick_seconds: None,
+        };
+
+        f.recorder.keep_replay(Some(longer), f.now);
+
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
+        assert_eq!(f.replay_commands()[1].clone().unwrap().full.seconds, 600);
+    }
+
+    #[test]
+    fn instant_replay_with_no_new_picture_is_behind_and_then_built_again() {
+        let mut f = Fixture::replaying();
+
+        // The count stops growing.
+        f.run(3);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Behind);
+        assert_eq!(f.sent(&Command::Rebuild), 0);
+        f.run(7);
+
+        assert_eq!(f.sent(&Command::Rebuild), 1);
+        // And asked for again once the capture is built.
+        f.run(2);
+        assert_eq!(f.replay_commands().len(), 2);
+    }
+
+    #[test]
+    fn a_recording_starts_and_stops_beside_instant_replay() {
+        let mut f = Fixture::replaying();
+
+        f.start();
+        f.wire.borrow_mut().frames = Some(Some(30));
+        f.run_replay(2);
+        assert_eq!(f.recorder.start_state(f.now), StartState::Started);
+        assert!(f.recorder.stop());
+        assert!(f.recorder.finished_file().is_some());
+        f.run_replay(2);
+
+        // Asked once, and never told to stop.
+        assert_eq!(f.replay_commands().len(), 1);
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+    }
+
+    #[test]
+    fn a_paused_recording_does_not_make_instant_replay_behind() {
+        let mut f = Fixture::replaying();
+        f.start();
+        f.wire.borrow_mut().frames = Some(Some(30));
+        f.run_replay(2);
+
+        assert!(f.recorder.set_paused(true));
+        f.run(30);
+
+        assert!(matches!(
+            f.recorder.replay_state(),
+            ReplayState::Keeping { .. }
+        ));
+        assert_eq!(f.sent(&Command::Rebuild), 0);
+    }
+
+    #[test]
+    fn the_stand_in_recorder_is_never_asked_for_instant_replay() {
+        let mut f = Fixture::new();
+        f.wire.borrow_mut().ready = Some(Event::Ready {
+            engine: EngineKind::StandIn,
+            version: "0.1.0".into(),
+            encoders: Vec::new(),
+        });
+
+        f.recorder.keep_replay(Some(FIVE_MINUTES), f.now);
+        f.run(30);
+
+        assert_eq!(f.replay_commands(), []);
+        assert_eq!(f.recorder.replay_state(), ReplayState::Starting);
     }
 }

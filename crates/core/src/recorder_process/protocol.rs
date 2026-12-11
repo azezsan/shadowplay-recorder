@@ -70,6 +70,39 @@ pub enum Command {
     /// about what is captured. Answered by [`Event::Screenshot`] or
     /// [`Event::ScreenshotFailed`].
     Screenshot { file: PathBuf },
+    // Instant replay (#81).
+    /// Keep the last minutes of encoded video and sound in memory from now
+    /// on, or with `None` stop keeping them and drop what was kept. A new
+    /// `keep` while one is kept starts afresh. Answered by
+    /// [`Event::ReplayStarted`] or [`Event::ReplayEnded`]. A recording
+    /// started meanwhile shares the encode, and the other way round.
+    Replay { keep: Option<ReplayKeep> },
+    /// Write what instant replay holds into `file`, which must not exist
+    /// yet and must end in `.mp4`, without encoding it again: all of it, or
+    /// with `quick` what the shorter save keeps. Answered, once the file is
+    /// whole, by [`Event::ReplaySaved`], or by [`Event::ReplaySaveFailed`].
+    SaveReplay { file: PathBuf, quick: bool },
+}
+
+/// What instant replay is to keep.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayKeep {
+    /// What a save holds.
+    pub full: Kept,
+    /// What the shorter save holds; `None` keeps none.
+    pub quick: Option<Kept>,
+    /// The picture to encode, unless a recording is running: then its
+    /// encode is the one shared.
+    pub video: VideoSettings,
+}
+
+/// How much of the past is kept for one kind of save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub seconds: u32,
+    /// The most memory those seconds may take, in megabytes. With less,
+    /// fewer seconds are kept.
+    pub megabytes: u32,
 }
 
 /// How many apps can be chosen to record instead of the full screen.
@@ -182,6 +215,27 @@ pub enum Event {
     /// Sent before the start's own answer, once per encoder that failed.
     EncoderFailed {
         encoder: String,
+        reason: String,
+    },
+    // Instant replay (#81).
+    /// Instant replay keeps from now on.
+    ReplayStarted,
+    /// Instant replay keeps nothing any more: it was told to stop, could
+    /// not start, or was dropped for a rebuild. `reason` says which.
+    ReplayEnded {
+        reason: String,
+    },
+    /// Sent after [`Event::Progress`] while instant replay is kept: how
+    /// many encoded pictures it took so far, `None` when the engine cannot
+    /// tell.
+    ReplayProgress {
+        frames: Option<u64>,
+    },
+    /// The clip is whole, at `file`.
+    ReplaySaved {
+        file: PathBuf,
+    },
+    ReplaySaveFailed {
         reason: String,
     },
 
@@ -489,6 +543,53 @@ mod tests {
         assert!(line.starts_with("{\"command\":\"sound\",\"sound\":{\"rows\":["));
         assert!(line.ends_with(",\"game\":\"deadlock.exe\"}\n"));
         assert_eq!(decode::<Command>(&line), Some(sound));
+    }
+
+    #[test]
+    fn instant_replay_is_asked_for_by_its_lengths_and_its_memory() {
+        let keep = Command::Replay {
+            keep: Some(ReplayKeep {
+                full: Kept {
+                    seconds: 300,
+                    megabytes: 823,
+                },
+                quick: None,
+                video: VideoSettings::default(),
+            }),
+        };
+
+        assert_eq!(
+            encode(&keep),
+            "{\"command\":\"replay\",\"keep\":{\"full\":{\"seconds\":300,\"megabytes\":823},\
+             \"quick\":null,\
+             \"video\":{\"attempts\":[]}}}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&keep)), Some(keep));
+        assert_eq!(
+            encode(&Command::Replay { keep: None }),
+            "{\"command\":\"replay\",\"keep\":null}\n"
+        );
+    }
+
+    #[test]
+    fn a_save_of_instant_replay_names_its_file_and_is_answered_with_it() {
+        assert_eq!(
+            encode(&Command::SaveReplay {
+                file: "C:/Videos/.clip.mp4".into(),
+                quick: true,
+            }),
+            "{\"command\":\"save_replay\",\"file\":\"C:/Videos/.clip.mp4\",\"quick\":true}\n"
+        );
+        assert_eq!(
+            encode(&Event::ReplaySaved {
+                file: "C:/Videos/.clip.mp4".into()
+            }),
+            "{\"event\":\"replay_saved\",\"file\":\"C:/Videos/.clip.mp4\"}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"replay_progress\",\"frames\":90}"),
+            Some(Event::ReplayProgress { frames: Some(90) })
+        );
     }
 
     #[test]
