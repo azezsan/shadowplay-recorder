@@ -8,8 +8,8 @@
 
 use gpui_kit::{App, Context};
 use recorder_core::edit::vertical::Vertical;
-use recorder_core::posting::copy;
-use recorder_core::share::{Plan, Source};
+use recorder_core::posting::{copy, everywhere};
+use recorder_core::share::{Cut, Plan, Source};
 use recorder_core::site_browser::sites::{Limits, Listed, youtube};
 
 use super::{Posting, limits, posting};
@@ -61,6 +61,71 @@ impl Posting {
         };
         (Some(vertical), plan, caption)
     }
+}
+
+impl Posting {
+    /// The files "everywhere" posts to `sites`, whose `limits` these are,
+    /// each with its name and its form: the sites in their own shape
+    /// share files by picture as #57 has it, and the sites made upright
+    /// share one 9:16 file per form, held to the least they take. Every
+    /// file holds the same cut: what the strictest site takes.
+    pub(super) fn everywhere_files(
+        &self,
+        sites: &[&'static Listed],
+        source: &Source,
+        plays_everywhere: bool,
+        cut: Cut,
+        limits: &[Limits],
+    ) -> Vec<(everywhere::File, String, Option<Vertical>)> {
+        let cut = cut.last(everywhere::longest(limits));
+        let forms: Vec<Option<Vertical>> = sites.iter().map(|site| self.vertical(site)).collect();
+        let mut files = Vec::new();
+
+        let own: Vec<usize> = (0..sites.len()).filter(|at| forms[*at].is_none()).collect();
+        if !own.is_empty() {
+            let own_limits: Vec<Limits> = own.iter().map(|at| limits[*at]).collect();
+            for mut file in everywhere::files(source, plays_everywhere, cut, &own_limits) {
+                file.sites = file.sites.iter().map(|at| own[*at]).collect();
+                let name = file.name(source);
+                files.push((file, name, None));
+            }
+        }
+
+        let mut upright: Vec<Vertical> = Vec::new();
+        for form in forms.iter().flatten() {
+            if !upright.contains(form) {
+                upright.push(*form);
+            }
+        }
+        for form in upright {
+            let theirs: Vec<usize> = (0..sites.len())
+                .filter(|at| forms[*at] == Some(form))
+                .collect();
+            let least = theirs
+                .iter()
+                .map(|at| upright_limits(sites[*at], limits[*at]))
+                .reduce(|one, other| Limits {
+                    longest: one.longest.min(other.longest),
+                    largest: one.largest.min(other.largest),
+                    short_side: one.short_side.min(other.short_side),
+                    frames_per_second: one.frames_per_second.min(other.frames_per_second),
+                })
+                .expect("a form some site has");
+            let file = everywhere::File {
+                plan: copy::vertical_plan(source, cut, &least),
+                largest: least.largest,
+                sites: theirs,
+            };
+            let name = file.name(source);
+            files.push((file, name, Some(form)));
+        }
+        files
+    }
+}
+
+/// What `listed` takes of a 9:16 video: on YouTube, a Short's length.
+fn upright_limits(listed: &Listed, limits: Limits) -> Limits {
+    upright(listed, limits)
 }
 
 /// What `listed` takes of a 9:16 video: on YouTube, a Short's length.

@@ -506,11 +506,17 @@ fn a_file_that_is_no_video_says_so_and_can_be_left(cx: &mut TestAppContext) {
 
 // Drafts (#62).
 mod drafts;
+// Speed, reverse and hold (#64).
+mod pace;
 // Export options (#63).
 mod export_options;
 // Zoom (#66).
 mod zoom;
 // Blur (#69).
 mod blur;
+// Colours (#68).
+mod colours;
+// Transitions (#71).
+mod transitions;
 // Vertical 9:16 (#67).
 mod vertical;

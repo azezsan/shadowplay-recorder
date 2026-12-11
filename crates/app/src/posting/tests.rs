@@ -1138,6 +1138,9 @@ fn the_accounts_page_signs_in_to_instagram_under_x(cx: &mut TestAppContext) {
 // #56: YouTube, with a page of its own.
 mod youtube;
 
+// #57: everywhere, with a page for each site.
+mod everywhere;
+
 /// The file last shown in its folder: GPUI's test platform cannot show
 /// one and keeps no record of the call (#56).
 pub(super) struct Revealed(pub PathBuf);

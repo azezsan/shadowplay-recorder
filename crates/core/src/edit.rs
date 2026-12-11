@@ -16,9 +16,13 @@
 //! - `keys` is what each key asks of the editor.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
+//! - `colours` is how the video or a part is made to look: a look at a
+//!   strength and the manual sliders, and the numbers the renderer applies.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
 //! - `blur` is the boxes that hide what is under them, each for a while.
+//! - `transition` is a cut's transition: how one part gives way to the
+//!   next, and what a frame around the cut is mixed from.
 //! - `vertical` is the 9:16 frame: a crop of the picture, or the picture
 //!   over a blurred copy of itself.
 //!
@@ -32,14 +36,20 @@ mod history;
 pub mod keys;
 // Drafts (#62).
 pub mod drafts;
+// Speed, reverse and hold (#64).
+pub mod pace;
 // Zoom (#66).
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 
 // Export options (#63).
 pub mod export_options;
 
+// Transitions (#71).
+pub mod transition;
 // Vertical 9:16 (#67).
 pub mod vertical;
 
@@ -51,6 +61,8 @@ use serde::{Deserialize, Serialize};
 
 pub use history::History;
 pub use zoom::Area;
+// Transitions (#71).
+pub use transition::Transition;
 
 /// A cut this close to another cut, in seconds, is ignored.
 pub const CUTS_APART: f64 = 1.0 / 60.0;
@@ -70,6 +82,10 @@ pub struct Edit {
     /// The boxes that hide what is under them. See `blur`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<blur::Blur>,
+    // Colours (#68).
+    /// How the whole video is made to look.
+    #[serde(default, skip_serializing_if = "colours::unset")]
+    pub colours: colours::Colours,
 
     // ---- Vertical 9:16 (#67) ----
     /// How the edit is made vertical. `None` leaves the picture's own
@@ -87,14 +103,56 @@ pub struct Part {
     /// this time is not part of it.
     pub end: f64,
 
+    // Speed, reverse and hold (#64). The rules are in `pace`.
+    /// How many times as fast as the source it plays: 1 is as recorded.
+    #[serde(default = "pace::normal", skip_serializing_if = "pace::is_normal")]
+    pub speed: f64,
+    /// Whether it plays backwards, from its end to its start, in silence.
+    #[serde(default, skip_serializing_if = "pace::is_off")]
+    pub reversed: bool,
+    /// For a hold, how long its one picture stays, in seconds: the picture
+    /// the source shows at `start`. Nothing for a part that plays.
+    #[serde(default, skip_serializing_if = "pace::is_nothing")]
+    pub hold: f64,
+    /// Whether its speed eases into a neighbour's that plays at another.
+    #[serde(default, skip_serializing_if = "pace::is_off")]
+    pub smooth: bool,
     // ---- Zoom (#66) ----
     /// The area of the picture the part shows, filling the frame. `None`
     /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<Area>,
+    // Colours (#68).
+    /// How this part is made to look, when not as the whole video is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colours: Option<colours::Colours>,
+
+    // ---- Transitions (#71) ----
+    /// The transition on the cut this part starts at. The first part
+    /// starts at no cut, so its own is never used. Set with
+    /// [`Edit::transit`]; see `transition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 }
 
 impl Part {
+    /// The stretch of the source from `start` to `end`, played as recorded.
+    pub fn new(start: f64, end: f64) -> Self {
+        Self {
+            start,
+            end,
+            speed: pace::NORMAL,
+            reversed: false,
+            hold: 0.0,
+            smooth: false,
+            zoom: None,
+            colours: None,
+            transition: None,
+        }
+    }
+
+    /// How much of the source it holds, in seconds. How long it plays for
+    /// is [`Edit::lengths`]: that depends on its speed.
     pub fn length(&self) -> f64 {
         self.end - self.start
     }
@@ -115,29 +173,26 @@ impl Edit {
     pub fn of(source: &Path, length: Duration) -> Self {
         Self {
             source: source.to_path_buf(),
-            parts: vec![Part {
-                start: 0.0,
-                end: length.as_secs_f64(),
-                zoom: None,
-            }],
+            parts: vec![Part::new(0.0, length.as_secs_f64())],
             blurs: Vec::new(),
+            colours: colours::Colours::default(),
             vertical: None,
         }
     }
 
     /// How long the result runs, in seconds.
     pub fn length(&self) -> f64 {
-        self.parts.iter().map(Part::length).sum()
+        self.lengths().iter().sum()
     }
 
     /// The edit time at which each part starts.
     pub fn starts(&self) -> Vec<f64> {
         let mut at = 0.0;
-        self.parts
+        self.lengths()
             .iter()
-            .map(|part| {
+            .map(|length| {
                 let start = at;
-                at += part.length();
+                at += length;
                 start
             })
             .collect()
@@ -152,44 +207,46 @@ impl Edit {
 
     /// The time in the source that plays at the edit time `at`.
     pub fn source_time(&self, at: f64) -> f64 {
-        let place = self.part_at(at);
-        let part = self.parts[place];
-        (part.start + (at - self.starts()[place]).max(0.0)).min(part.end)
+        pace::source_time(self, at)
     }
 
     /// The edit time at which the source's time `source` plays. A time
     /// that was cut out gives the start of the next part that is kept, and
     /// one after the last part the end of the edit.
     pub fn edit_time(&self, source: f64) -> f64 {
-        let mut at = 0.0;
-        for part in &self.parts {
-            if source < part.end {
-                return at + (source - part.start).max(0.0);
-            }
-            at += part.length();
-        }
-        at
+        pace::edit_time(self, source)
     }
 
     /// Cuts the part playing at the edit time `at` in two there. Returns
     /// whether it did: a cut within [`CUTS_APART`] of another, or one that
-    /// would leave a part shorter than [`SHORTEST_PART`], is ignored.
+    /// would leave a part shorter than [`SHORTEST_PART`], is ignored, and
+    /// so is one in a hold or in a part that plays backwards.
     pub fn split(&mut self, at: f64) -> bool {
-        let starts = self.starts();
+        let (starts, lengths) = (self.starts(), self.lengths());
         let cuts = starts.iter().copied().chain([self.length()]);
         if cuts.into_iter().any(|cut| (cut - at).abs() < CUTS_APART) {
             return false;
         }
         let place = self.part_at(at);
         let part = self.parts[place];
-        let cut = part.start + (at - starts[place]);
+        if part.is_hold() || part.reversed {
+            return false;
+        }
+        let cut = self.source_time(at);
         // A hair under the shortest part is rounding, not a short part.
         let long_enough = |length: f64| length > SHORTEST_PART - 1e-9;
-        if !(long_enough(cut - part.start) && long_enough(part.end - cut)) {
+        let before = at - starts[place];
+        if !(long_enough(before) && long_enough(lengths[place] - before)) {
             return false;
         }
         self.parts[place].end = cut;
         let after = Part { start: cut, ..part };
+        // Transitions (#71): the new cut has none; the part's own stays
+        // on the cut it starts at.
+        let after = Part {
+            transition: None,
+            ..after
+        };
         self.parts.insert(place + 1, after);
         true
     }

@@ -128,3 +128,38 @@ fn a_vertical_post_goes_up_as_1080_by_1920_drawn_by_the_editors_renderer(
         assert!(apart <= 24, "at {x}, {y}: {a:?} against {b:?}");
     }
 }
+
+#[test]
+fn everywhere_makes_a_file_in_its_own_shape_for_x_and_one_upright_for_the_others() {
+    use recorder_core::posting::everywhere;
+    use recorder_core::share::{Cut, Source, Work};
+
+    let posting = Posting::new(None, PathBuf::from("copies"));
+    let sites = everywhere::sites();
+    let limits: Vec<Limits> = sites.iter().map(|site| site.limits).collect();
+    let source = Source {
+        bytes: 80 * 1024 * 1024,
+        length: Duration::from_secs(600),
+        width: 1920,
+        height: 1080,
+        frames_per_second: 60.,
+        sound: None,
+    };
+
+    let files = posting.everywhere_files(&sites, &source, true, Cut::whole(source.length), &limits);
+
+    let names: Vec<&str> = sites.iter().map(|site| site.name).collect();
+    let goes_to = |at: usize| -> Vec<&str> { files[at].0.sites.iter().map(|s| names[*s]).collect() };
+    assert_eq!(files.len(), 2);
+    assert_eq!(goes_to(0), ["x"]);
+    assert_eq!(files[0].2, None);
+    assert_eq!(goes_to(1), ["tiktok", "instagram"]);
+    assert_eq!(files[1].2, Some(Vertical::Blurred));
+    let Work::Encode(upright) = files[1].0.plan.work else {
+        panic!("an upright file is drawn");
+    };
+    assert_eq!((upright.width, upright.height), (1080, 1920));
+    // One cut for all: what X takes.
+    assert_eq!(files[0].0.plan.cut, files[1].0.plan.cut);
+    assert_eq!(files[1].0.plan.cut.length(), x::LIMITS.longest);
+}

@@ -3,6 +3,7 @@
 use std::sync::mpsc;
 
 use recorder_core::edit::Area;
+use recorder_core::edit::colours::{Colours, Matrix};
 use recorder_core::edit::vertical::{BACKGROUND_SQUARE, Framed};
 use recorder_media::{HdrSignal, Picture};
 
@@ -18,6 +19,8 @@ pub struct Canvas {
     frame: Option<Frame>,
     /// The area of the picture that is shown, as the shader reads it.
     shown: wgpu::Buffer,
+    // Colours (#68).
+    colours: ColoursOnCard,
     /// Vertical 9:16 (#67): the same for what is drawn behind it.
     behind: wgpu::Buffer,
 }
@@ -36,14 +39,15 @@ struct Source {
 }
 
 /// The frame drawn into, and the memory it is read back through.
-struct Frame {
-    size: Size,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    read_back: wgpu::Buffer,
+// Transitions (#71) mix into one of their own: hence `pub(crate)`.
+pub(crate) struct Frame {
+    pub(crate) size: Size,
+    pub(crate) texture: wgpu::Texture,
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) read_back: wgpu::Buffer,
     /// Bytes from one row's start to the next in `read_back`, which the
     /// graphics card wants rounded up.
-    row_step: u32,
+    pub(crate) row_step: u32,
 }
 
 impl Canvas {
@@ -58,6 +62,7 @@ impl Canvas {
         };
         let (shown, behind) = (buffer("shown area"), buffer("behind"));
         Self {
+            colours: ColoursOnCard::new(&renderer),
             renderer,
             source: None,
             frame: None,
@@ -102,24 +107,55 @@ impl Canvas {
         blurs: &[Area],
         size: Size,
     ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, area, blurs, &Colours::default(), size)
+    }
+
+    // Colours (#68).
+    /// Draws all of `picture` as [`draw`](Self::draw) does, in `colours`.
+    pub fn draw_with_colours(
+        &mut self,
+        picture: &Picture,
+        size: Size,
+        colours: &Colours,
+    ) -> Result<Picture, Error> {
+        self.draw_dressed(picture, Area::WHOLE, &[], colours, size)
+    }
+
+    // Colours (#68).
+    /// Draws `area` of `picture` with `blurs` as
+    /// [`draw_blurred`](Self::draw_blurred) does, in `colours`: a look and
+    /// the manual sliders, applied last, to the picture once it is at
+    /// normal brightness. Every other draw is this one with something
+    /// left out, and this is the one place colours are applied, for a
+    /// preview and an export alike.
+    pub fn draw_dressed(
+        &mut self,
+        picture: &Picture,
+        area: Area,
+        blurs: &[Area],
+        colours: &Colours,
+        size: Size,
+    ) -> Result<Picture, Error> {
         let shape = f64::from(picture.width.max(1)) / f64::from(picture.height.max(1));
         let framed = Framed {
             area,
             shape,
             background: None,
         };
-        self.draw_framed(picture, framed, blurs, size)
+        self.draw_framed(picture, framed, blurs, colours, size)
     }
 
     /// Draws `picture` into a frame of `size` as `framed` says (#67): its
     /// area at its shape, as large as fits and in the middle, over its
-    /// background, which fills the frame mirrored and blurred. With no
-    /// background it is [`draw_blurred`](Self::draw_blurred).
+    /// background, which fills the frame mirrored and blurred, all in
+    /// `colours`. With no background it is
+    /// [`draw_dressed`](Self::draw_dressed).
     pub fn draw_framed(
         &mut self,
         picture: &Picture,
         framed: Framed,
         blurs: &[Area],
+        colours: &Colours,
         size: Size,
     ) -> Result<Picture, Error> {
         let area = framed.area;
@@ -180,6 +216,7 @@ impl Canvas {
 
         let shown = crate::blur::shown_bytes(area, blurs);
         card.queue.write_buffer(&self.shown, 0, &shown);
+        self.colours.set(&self.renderer, colours);
         if let Some(background) = framed.background {
             let behind = crate::blur::behind_bytes(background, &[], Some(BACKGROUND_SQUARE));
             card.queue.write_buffer(&self.behind, 0, &behind);
@@ -219,6 +256,7 @@ impl Canvas {
                 pass.set_viewport(0.0, 0.0, size.width as f32, size.height as f32, 0.0, 1.0);
                 pass.set_pipeline(card.pipeline(picture.hdr));
                 pass.set_bind_group(0, &source.behind_group, &[]);
+                pass.set_bind_group(1, &self.colours.bind_group, &[]);
                 pass.draw(0..3, 0..1);
             }
             pass.set_viewport(
@@ -231,6 +269,7 @@ impl Canvas {
             );
             pass.set_pipeline(card.pipeline(picture.hdr));
             pass.set_bind_group(0, &source.bind_group, &[]);
+            pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
         encoder.copy_texture_to_buffer(
@@ -323,7 +362,7 @@ impl Source {
 }
 
 impl Frame {
-    fn new(renderer: &Renderer, size: Size) -> Self {
+    pub(crate) fn new(renderer: &Renderer, size: Size) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame"),
@@ -354,7 +393,7 @@ impl Frame {
     }
 
     /// Waits for the frame just drawn and copies it into memory.
-    fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
+    pub(crate) fn read(&self, renderer: &Renderer) -> Result<Vec<u8>, Error> {
         let failed = |e: &dyn std::fmt::Display| Error::new("could not read the frame back", e);
         let card = &*renderer.0;
         let (sender, receiver) = mpsc::channel();
@@ -396,10 +435,65 @@ fn fitted_shape(shape: f64, room: Size) -> (u32, u32) {
     }
 }
 
-fn extent(size: Size) -> wgpu::Extent3d {
+pub(crate) fn extent(size: Size) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width: size.width,
         height: size.height,
         depth_or_array_layers: 1,
+    }
+}
+
+// Colours (#68).
+/// A canvas's colours where the shader reads them: the twelve numbers of
+/// a [`Matrix`].
+struct ColoursOnCard {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// What the buffer holds, so that it is written only on a change.
+    held: Option<Matrix>,
+}
+
+impl ColoursOnCard {
+    fn new(renderer: &Renderer) -> Self {
+        let card = &*renderer.0;
+        let buffer = card.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("colours"),
+            // Three rows of four numbers.
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = card.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("colours"),
+            layout: &card.colours_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        });
+        Self {
+            buffer,
+            bind_group,
+            held: None,
+        }
+    }
+
+    fn set(&mut self, renderer: &Renderer, colours: &Colours) {
+        let matrix = if colours.changes_nothing() {
+            Matrix::SAME
+        } else {
+            colours.matrix()
+        };
+        if self.held == Some(matrix) {
+            return;
+        }
+        let bytes: Vec<u8> = matrix
+            .0
+            .iter()
+            .flatten()
+            .flat_map(|number| number.to_ne_bytes())
+            .collect();
+        renderer.0.queue.write_buffer(&self.buffer, 0, &bytes);
+        self.held = Some(matrix);
     }
 }

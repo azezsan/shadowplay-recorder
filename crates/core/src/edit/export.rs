@@ -46,12 +46,21 @@ pub fn plan(
     source_length: f64,
     key_frame_before: impl Fn(f64) -> Option<f64>,
 ) -> Plan {
+    // Speed, reverse and hold (#64): a part that does not play as it was
+    // recorded has pictures and sound the source does not hold.
+    if !edit.plays_as_recorded() {
+        return Plan::Encode;
+    }
     // Zoom (#66): a zoomed part's frames are drawn, so nothing is copied.
     if edit.is_zoomed() {
         return Plan::Encode;
     }
     // Blur (#69): a blurred frame is drawn too.
     if edit.draws_blur() {
+        return Plan::Encode;
+    }
+    // Transitions (#71): the frames around a cut are mixed, so drawn.
+    if edit.has_transitions() {
         return Plan::Encode;
     }
     // Vertical 9:16 (#67): a frame of another shape is drawn as well.
@@ -67,6 +76,10 @@ pub fn plan(
         (start <= KEY_FRAME_SLACK || on_key_frame(start))
             && (end >= source_length - KEY_FRAME_SLACK || on_key_frame(end))
     });
+    // Colours (#68): a picture that is changed must be drawn.
+    if edit.changes_colours() {
+        return Plan::Encode;
+    }
     if copied { Plan::Copy } else { Plan::Encode }
 }
 
@@ -177,6 +190,23 @@ mod tests {
         assert_eq!(plan(&edit, 10.0, |_| None), Plan::Encode);
     }
 
+    // Speed, reverse and hold (#64).
+    #[test]
+    fn a_part_that_does_not_play_as_recorded_is_encoded() {
+        let mut faster = ten_seconds();
+        faster.set_speed(&[], 2.0);
+        assert_eq!(plan(&faster, 10.0, key_frame_before), Plan::Encode);
+
+        let mut held = ten_seconds();
+        held.hold(4.0);
+        assert_eq!(plan(&held, 10.0, key_frame_before), Plan::Encode);
+
+        let mut backwards = ten_seconds();
+        backwards.split(4.0);
+        backwards.reverse(&[0], 16.0);
+        assert_eq!(plan(&backwards, 10.0, key_frame_before), Plan::Encode);
+    }
+
     // Zoom (#66).
     #[test]
     fn a_zoomed_edit_is_encoded() {
@@ -196,6 +226,18 @@ mod tests {
         edit.delete(&[0]);
 
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+    }
+
+    // Colours (#68).
+    #[test]
+    fn an_edit_that_changes_colours_is_encoded() {
+        use crate::edit::colours::{Colours, Look};
+        let mut edit = ten_seconds();
+        let vivid = Colours::default().with_look(Some(Look::Vivid));
+        edit.set_colours(&[], vivid.with_strength(0.0));
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+        edit.set_colours(&[], vivid);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
     }
 
     #[test]

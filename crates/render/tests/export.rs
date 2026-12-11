@@ -42,11 +42,7 @@ fn keeping(video: &Path, kept: &[(f64, f64)]) -> Edit {
     let mut edit = whole(video);
     edit.parts = kept
         .iter()
-        .map(|&(start, end)| recorder_core::edit::Part {
-            start,
-            end,
-            zoom: None,
-        })
+        .map(|&(start, end)| recorder_core::edit::Part::new(start, end))
         .collect();
     edit
 }
@@ -265,4 +261,137 @@ fn an_export_that_fails_leaves_nothing_behind() {
     assert!(export(&renderer(), &edit, &mut |_| {}, &|| false).is_err());
 
     assert_eq!(files_in(&folder), ["notes.mp4"]);
+}
+
+// Speed, reverse and hold (#64).
+
+/// A three-second video in which no two pictures are alike, with one
+/// sound track, and the edit of it that plays its first second at twice
+/// the speed, holds the picture then on show for half a second, plays
+/// the second second backwards and the third at half the speed.
+fn paced() -> (TempDir, Edit) {
+    let made = TestVideo {
+        seconds: 3,
+        shows: recorder_media::testing::TestPicture::Moving,
+        ..TestVideo::new(TestCodec::H264)
+    }
+    .make();
+    let folder = TempDir::new().unwrap();
+    let video = folder.path().join("Deadlock 2026-12-11 20-00-00.mp4");
+    std::fs::copy(made.path(), &video).unwrap();
+    let mut edit = whole(&video);
+    assert!(edit.split(1.0) && edit.split(2.0));
+    assert!(edit.set_speed(&[0], 2.0));
+    assert!(edit.set_speed(&[2], 0.5));
+    assert!(edit.reverse(&[1], 16.0));
+    assert!(edit.hold(0.5));
+    assert!(edit.set_hold(1, 0.5));
+    (folder, edit)
+}
+
+/// How far two frames are from each other: the mean difference over
+/// every colour of every pixel, in levels of 255.
+fn mean_apart(a: &Picture, b: &Picture) -> f64 {
+    assert_eq!((a.width, a.height), (b.width, b.height));
+    let sum: u64 = (a.bgra.iter().zip(&b.bgra))
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    sum as f64 / a.bgra.len() as f64
+}
+
+#[test]
+fn a_paced_edit_is_exported_as_long_as_it_plays_with_the_frames_of_its_preview() {
+    let (_folder, edit) = paced();
+    assert_eq!(edit.lengths(), [0.5, 0.5, 1.0, 2.0]);
+
+    let (file, copied) = exported(&edit);
+
+    assert!(!copied);
+    let media = recorder_media::open(&file).unwrap();
+    let length = media.facts().length;
+    assert!(
+        length.abs_diff(Duration::from_secs(4)) < Duration::from_millis(60),
+        "{length:?}"
+    );
+    let mut decoder = media.decoder(DecodeOptions::default()).unwrap();
+    let mut exported = Vec::new();
+    while let Some(decoded) = decoder.next().unwrap() {
+        if let Decoded::Picture(picture) = decoded {
+            exported.push(picture);
+        }
+    }
+    assert_eq!(exported.len(), 120);
+
+    // One frame of each part, and the frames on each side of each change:
+    // what the preview draws and what the file holds are the same stored
+    // picture.
+    let mut preview = recorder_render::EditFrames::open(&renderer(), &edit, u32::MAX).unwrap();
+    let frame_time = Duration::from_nanos(1_000_000_000 / 30);
+    let stored = [
+        (7, "paced-faster"),
+        (14, "paced-faster-last"),
+        (15, "paced-hold"),
+        (29, "paced-hold"),
+        (30, "paced-backwards-first"),
+        (45, "paced-backwards"),
+        (59, "paced-backwards-last"),
+        (60, "paced-slower-first"),
+        (61, "paced-slower-first"),
+        (90, "paced-slower"),
+        (119, "paced-slower-last"),
+    ];
+    for (number, name) in stored {
+        let at = frame_time * number + frame_time / 2;
+        let drawn = preview.frame(at, preview.size()).unwrap();
+        common::looks_like(&drawn, name);
+        // The file's frame is that picture encoded once more, which
+        // smears this test card's many sharp edges: alike on the whole.
+        let apart = mean_apart(&exported[number as usize], &drawn);
+        assert!(
+            apart < 3.0,
+            "{name}: the export is {apart:.2} from the preview"
+        );
+        println!("{name}: {apart:.2}");
+    }
+    // Which is a close match: the frame of a neighbouring part is not.
+    let mut frame = |number: u32| {
+        let at = frame_time * number + frame_time / 2;
+        preview.frame(at, preview.size()).unwrap()
+    };
+    for (one, other) in [(14, 15), (59, 60), (7, 45), (45, 90)] {
+        let apart = mean_apart(&frame(one), &frame(other));
+        println!("{one} and {other}: {apart:.2}");
+        assert!(apart > 6.0, "frames {one} and {other} are {apart:.2} apart");
+    }
+}
+
+#[test]
+fn each_sound_track_of_a_paced_export_is_as_long_as_its_picture() {
+    let (_folder, edit) = paced();
+
+    let (file, _) = exported(&edit);
+
+    let media = recorder_media::open(&file).unwrap();
+    let format = recorder_media::EncodedSound::of(&media.facts().sound_tracks[0]).format;
+    let mut reader = media.sound_reader(&[format]).unwrap();
+    let per_second = format.sample_rate as usize * usize::from(format.channels);
+    let mut samples = Vec::new();
+    while let Some((_, sound)) = reader.next().unwrap() {
+        samples.extend(sound.samples);
+    }
+    // Four seconds, give or take the encoder's own padding.
+    assert!(
+        samples.len().abs_diff(4 * per_second) <= 2200 * 2,
+        "{}",
+        samples.len()
+    );
+    let loudest = |from: f64, to: f64| {
+        let range = (from * per_second as f64) as usize..(to * per_second as f64) as usize;
+        samples[range].iter().fold(0f32, |l, s| l.max(s.abs()))
+    };
+    // Heard at twice the speed and at half of it, and silent through the
+    // hold and the part that plays backwards.
+    assert!(loudest(0.1, 0.4) > 0.05);
+    assert!(loudest(0.6, 1.9) < 0.01, "{}", loudest(0.6, 1.9));
+    assert!(loudest(2.2, 3.8) > 0.05);
 }

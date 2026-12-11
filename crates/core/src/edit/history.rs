@@ -44,6 +44,21 @@ impl History {
         true
     }
 
+    // Speed, reverse and hold (#64).
+    /// Changes the edit with `change` as part of the step before it: what
+    /// a slider does while it is dragged, so that the whole drag is one
+    /// undo step. With no step before it, this is a step of its own.
+    /// Returns whether the edit changed.
+    pub fn change_on(&mut self, change: impl FnOnce(&mut Edit)) -> bool {
+        if self.before.is_empty() {
+            return self.change(change);
+        }
+        let before = self.edit.clone();
+        change(&mut self.edit);
+        self.undone.clear();
+        self.edit != before
+    }
+
     /// Takes the last change back. Returns whether there was one.
     pub fn undo(&mut self) -> bool {
         let Some(before) = self.before.pop() else {
@@ -68,6 +83,26 @@ impl History {
 
     pub fn can_redo(&self) -> bool {
         !self.undone.is_empty()
+    }
+}
+
+// Colours (#68): a slider drag is one step.
+impl History {
+    /// Goes on with a change that began when the edit was `from`: changes
+    /// the edit with `change`, and keeps everything done since `from` as
+    /// one undo step, however many times this is called. A drag that ends
+    /// where it began leaves no step. Returns whether the edit changed.
+    pub fn go_on(&mut self, from: &Edit, change: impl FnOnce(&mut Edit)) -> bool {
+        let before = self.edit.clone();
+        change(&mut self.edit);
+        let stepped = self.before.last() == Some(from);
+        if stepped && self.edit == *from {
+            self.before.pop();
+        } else if !stepped && self.edit != *from {
+            self.before.push(from.clone());
+            self.undone.clear();
+        }
+        self.edit != before
     }
 }
 
@@ -153,5 +188,69 @@ mod tests {
 
         assert_eq!(undone, 499);
         assert_eq!(history.edit().parts.len(), 1);
+    }
+
+    // Speed, reverse and hold (#64).
+    #[test]
+    fn a_change_that_goes_on_from_the_last_is_one_step_with_it() {
+        let mut history = history();
+        let untouched = history.edit().clone();
+
+        // A slider dragged from 1 through 1.5 to 2 times the speed.
+        assert!(history.change(|edit| _ = edit.set_speed(&[], 1.5)));
+        assert!(history.change_on(|edit| _ = edit.set_speed(&[], 2.0)));
+        assert_eq!(history.edit().parts[0].speed, 2.0);
+
+        assert!(history.undo());
+        assert_eq!(history.edit(), &untouched);
+        assert!(!history.can_undo());
+        assert!(history.redo());
+        assert_eq!(history.edit().parts[0].speed, 2.0);
+    }
+
+    #[test]
+    fn with_no_step_before_it_a_change_that_goes_on_is_its_own_step() {
+        let mut history = history();
+
+        assert!(history.change_on(|edit| _ = edit.set_speed(&[], 2.0)));
+
+        assert!(history.can_undo());
+    }
+
+    // Colours (#68).
+    #[test]
+    fn a_change_gone_on_with_is_one_step() {
+        let mut history = history();
+        let whole = history.edit().clone();
+        assert!(history.change(|edit| _ = edit.split(2.0)));
+        let from = history.edit().clone();
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.0));
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.5));
+        assert!(history.go_on(&from, |edit| edit.parts[0].end = 1.7));
+        assert!(!history.go_on(&from, |edit| edit.parts[0].end = 1.7));
+        assert_eq!(history.edit().parts[0].end, 1.7);
+
+        assert!(history.undo());
+        assert_eq!(*history.edit(), from);
+        assert!(history.undo());
+        assert_eq!(*history.edit(), whole);
+        assert!(history.redo());
+        assert!(history.redo());
+        assert_eq!(history.edit().parts[0].end, 1.7);
+    }
+
+    #[test]
+    fn a_change_gone_on_with_back_to_where_it_began_is_no_step() {
+        let mut history = history();
+        let from = history.edit().clone();
+        history.go_on(&from, |edit| edit.parts[0].end = 5.0);
+        assert!(history.can_undo());
+        history.go_on(&from, |edit| edit.parts[0].end = 600.0);
+        assert!(!history.can_undo());
+        // And on again from there: a step once more, back to the start.
+        history.go_on(&from, |edit| edit.parts[0].end = 7.0);
+        assert!(history.undo());
+        assert_eq!(*history.edit(), from);
+        assert!(!history.can_undo());
     }
 }
