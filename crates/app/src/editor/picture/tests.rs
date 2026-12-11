@@ -565,3 +565,93 @@ fn marks_are_drawn_on_the_picture_where_it_is_cropped(cx: &mut TestAppContext) {
     assert!(shown.line_at((0.75, 0.75), MARK));
     assert!(near(shown.at((0.25, 0.75)), BLUE));
 }
+
+// ---- Save ----
+
+/// Waits for the editor to say what became of a save.
+fn until_said(cx: &mut TestAppContext) -> String {
+    until("said what became of the save", cx, |cx| is_shown(SAID, cx));
+    shown(SAID, cx)
+}
+
+#[gpui_kit::test]
+fn save_writes_a_new_picture_beside_the_original(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/Deadlock 2026-12-10 21-03-11.png");
+    let original = fs::read(&picture).unwrap();
+    f.edit(&picture, cx);
+    click(CROP, cx);
+    click(shape_id(Shape::Square), cx);
+    click(DRAW, cx);
+    drag_over_the_picture((0.1, 0.5), (0.9, 0.5), cx);
+
+    click(SAVE, cx);
+
+    assert_eq!(
+        until_said(cx),
+        "Saved as Deadlock 2026-12-10 21-03-11 (edited).png"
+    );
+    assert_eq!(
+        names(&f, "Deadlock"),
+        [
+            "Deadlock 2026-12-10 21-03-11 (edited).png",
+            "Deadlock 2026-12-10 21-03-11.png"
+        ]
+    );
+    assert_eq!(fs::read(&picture).unwrap(), original, "the original is untouched");
+
+    // The saved picture is the edit at full size: square, with the line.
+    let saved = image::open(f.folder().join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png"))
+        .unwrap()
+        .into_rgb8();
+    assert_eq!(saved.dimensions(), (240, 240));
+    let line = (90..=150).any(|y| near(saved.get_pixel(120, y).0, MARK));
+    assert!(line, "the line is in the saved picture");
+    assert!(near(saved.get_pixel(60, 200).0, BLUE));
+    assert!(near(saved.get_pixel(180, 200).0, WHITE));
+
+    // It is listed as a screenshot the app made.
+    let file = f.folder().join("Deadlock/Deadlock 2026-12-10 21-03-11 (edited).png");
+    let kind = f.files.index(|index| index.made_as(&file));
+    assert_eq!(kind, Some(recorder_core::library::Kind::Screenshot));
+}
+
+#[gpui_kit::test]
+fn a_second_save_never_replaces_the_first(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(CROP, cx);
+    click(shape_id(Shape::Square), cx);
+    click(SAVE, cx);
+    assert_eq!(until_said(cx), "Saved as a (edited).png");
+
+    click(shape_id(Shape::Wide), cx);
+    // A change says nothing of the save before it.
+    assert!(!is_shown(SAID, cx));
+    press("ctrl-s", cx);
+
+    assert_eq!(until_said(cx), "Saved as a (edited) (2).png");
+    assert_eq!(names(&f, "Deadlock"), ["a (edited) (2).png", "a (edited).png", "a.png"]);
+    let first = image::open(f.folder().join("Deadlock/a (edited).png")).unwrap();
+    let second = image::open(f.folder().join("Deadlock/a (edited) (2).png")).unwrap();
+    assert_eq!((first.width(), first.height()), (240, 240));
+    assert_eq!((second.width(), second.height()), (320, 180));
+}
+
+#[gpui_kit::test]
+fn a_save_that_cannot_be_written_says_so_and_leaves_nothing(cx: &mut TestAppContext) {
+    let mut f = Fixture::new();
+    let picture = f.put_screenshot("Deadlock/a.png");
+    f.edit(&picture, cx);
+    click(COLOURS, cx);
+    click(look_id(Some(Look::Sepia)), cx);
+    // Every name a save could take is taken by a folder.
+    fs::create_dir(f.folder().join("Deadlock/a (edited).png.part")).unwrap();
+
+    click(SAVE, cx);
+
+    assert!(until_said(cx).starts_with("Couldn't save the picture: "));
+    assert_eq!(names(&f, "Deadlock"), ["a (edited).png.part", "a.png"]);
+    assert!(!is_disabled(SAVE, cx), "it can be tried again");
+}
