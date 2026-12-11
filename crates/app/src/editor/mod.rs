@@ -297,6 +297,7 @@ impl EditorView {
             exporting: export_panel::Exporting::default(),
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
+            transition: None,
             history: History::new(untouched),
             video,
             title,

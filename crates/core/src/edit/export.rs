@@ -50,6 +50,10 @@ pub fn plan(
     if edit.is_zoomed() {
         return Plan::Encode;
     }
+    // Transitions (#71): the frames around a cut are mixed, so drawn.
+    if edit.has_transitions() {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)

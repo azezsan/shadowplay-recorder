@@ -18,6 +18,8 @@
 //!   offered again when the video is reopened.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
+//! - `transition` is a cut's transition: how one part gives way to the
+//!   next, and what a frame around the cut is mixed from.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -35,6 +37,9 @@ pub mod zoom;
 // Export options (#63).
 pub mod export_options;
 
+// Transitions (#71).
+pub mod transition;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -43,6 +48,8 @@ use serde::{Deserialize, Serialize};
 
 pub use history::History;
 pub use zoom::Area;
+// Transitions (#71).
+pub use transition::Transition;
 
 /// A cut this close to another cut, in seconds, is ignored.
 pub const CUTS_APART: f64 = 1.0 / 60.0;
@@ -73,6 +80,13 @@ pub struct Part {
     /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<Area>,
+
+    // ---- Transitions (#71) ----
+    /// The transition on the cut this part starts at. The first part
+    /// starts at no cut, so its own is never used. Set with
+    /// [`Edit::transit`]; see `transition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
 }
 
 impl Part {
@@ -100,6 +114,8 @@ impl Edit {
                 start: 0.0,
                 end: length.as_secs_f64(),
                 zoom: None,
+                // Transitions (#71).
+                transition: None,
             }],
         }
     }
@@ -169,6 +185,12 @@ impl Edit {
         }
         self.parts[place].end = cut;
         let after = Part { start: cut, ..part };
+        // Transitions (#71): the new cut has none; the part's own stays
+        // on the cut it starts at.
+        let after = Part {
+            transition: None,
+            ..after
+        };
         self.parts.insert(place + 1, after);
         true
     }
