@@ -50,6 +50,11 @@ pub fn plan(
     if edit.is_zoomed() {
         return Plan::Encode;
     }
+    // Sound and joined clips (#70): a changed sound is mixed, a joined
+    // clip is another file, and a cut is faded so that it does not click.
+    if edit.changes_sound() || edit.footage().len() > 1 {
+        return Plan::Encode;
+    }
     let on_key_frame = |time: f64| {
         key_frame_before(time + KEY_FRAME_SLACK)
             .is_some_and(|key_frame| (key_frame - time).abs() <= KEY_FRAME_SLACK)
@@ -135,8 +140,7 @@ mod tests {
         let mut edit = ten_seconds();
         edit.split(2.0);
         edit.split(4.0);
-        edit.split(8.0);
-        // Keeps 2 to 4 s and 8 s to the end.
+        // Keeps 2 to 4 s.
         edit.delete(&[0, 2]);
 
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);

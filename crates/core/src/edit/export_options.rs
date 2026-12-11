@@ -315,10 +315,13 @@ fn last_of(edit: &Edit, seconds: f64) -> Edit {
     if parts.is_empty() {
         return edit.clone();
     }
-    Edit {
+    let mut last = Edit {
         parts,
         ..edit.clone()
-    }
+    };
+    // Added sounds (#70) stay on what they were heard over.
+    last.skip_sounds((edit.length() - seconds).max(0.));
+    last
 }
 
 /// How an edit that runs `length` seconds (already [`trimmed`]) is
