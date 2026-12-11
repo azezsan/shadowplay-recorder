@@ -53,6 +53,8 @@ pub const KEEP: &str = "viewer-keep";
 pub const COPY: &str = "viewer-copy";
 pub const SHOW_IN_FOLDER: &str = "viewer-show-in-folder";
 pub const RECYCLE: &str = "viewer-recycle";
+/// Opens the picture in the picture editor (#72).
+pub const EDIT: &str = "viewer-edit";
 pub const PREVIOUS: &str = "viewer-previous";
 pub const NEXT: &str = "viewer-next";
 /// The library's thumbnail, on show until the picture itself is read.
@@ -277,6 +279,15 @@ impl PictureView {
         cx.notify();
     }
 
+    /// What was over the viewer was left: the viewer has the keyboard
+    /// again (#72).
+    pub fn uncovered(&mut self, cx: &mut Context<Self>) {
+        if self.open.is_some() {
+            self.wants_focus = true;
+            cx.notify();
+        }
+    }
+
     /// Takes the picture away, if one is open, and gives back what it held.
     fn shut(&mut self, cx: &mut Context<Self>) {
         if let Some(open) = self.open.take() {
@@ -485,6 +496,22 @@ impl Render for PictureView {
                     .icon(IconName::Copy)
                     .label("Copy")
                     .on_click(ask(ViewerRequest::Copy)),
+            )
+            // The picture editor (#72).
+            .child(
+                Button::new(EDIT)
+                    .ghost()
+                    .icon(IconName::Scissors)
+                    .label("Edit")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(path) = this.showing() {
+                            let path = path.to_path_buf();
+                            cx.emit(PlayerEvent {
+                                request: ItemRequest::Edit,
+                                path,
+                            });
+                        }
+                    })),
             )
             .child(
                 Button::new(KEEP)

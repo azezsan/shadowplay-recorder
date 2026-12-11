@@ -4,6 +4,7 @@ use std::sync::mpsc;
 
 use recorder_core::edit::Area;
 use recorder_core::edit::colours::{Colours, Matrix};
+use recorder_core::edit::picture::Mark;
 use recorder_core::edit::text::{Shown, Text};
 use recorder_core::edit::vertical::{BACKGROUND_SQUARE, Framed};
 use recorder_media::{HdrSignal, Picture};
@@ -30,6 +31,10 @@ pub struct Canvas {
     laid: Vec<Laid>,
     /// Vertical 9:16 (#67): the same as `shown` for what is drawn behind it.
     behind: wgpu::Buffer,
+    // A screenshot's marks (#72).
+    /// The marks drawn into the last frame, for a picture of that size,
+    /// kept for the next.
+    marked: Option<(Vec<Mark>, Size, Laid)>,
 }
 
 /// The picture being drawn, on the graphics card.
@@ -77,6 +82,7 @@ impl Canvas {
             letters: None,
             laid: Vec::new(),
             behind,
+            marked: None,
         }
     }
 
@@ -168,7 +174,7 @@ impl Canvas {
             shape,
             background: None,
         };
-        self.draw_framed(picture, framed, blurs, colours, size, texts)
+        self.draw_framed(picture, framed, blurs, colours, size, texts, &[])
     }
 
     /// Draws `picture` into a frame of `size` as `framed` says (#67): its
@@ -176,6 +182,11 @@ impl Canvas {
     /// background, which fills the frame mirrored and blurred, all in
     /// `colours`, with `texts` laid over the picture's place in it. With
     /// no background it is [`draw_dressed`](Self::draw_dressed).
+    ///
+    /// `marks` (#72, a screenshot's pen lines and shapes) are laid over
+    /// the picture's place before the texts, and like them keep their
+    /// colours.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_framed(
         &mut self,
         picture: &Picture,
@@ -184,6 +195,7 @@ impl Canvas {
         colours: &Colours,
         size: Size,
         texts: &[Shown],
+        marks: &[Mark],
     ) -> Result<Picture, Error> {
         let area = framed.area;
         let card = &*self.renderer.0;
@@ -217,6 +229,8 @@ impl Canvas {
         let (width, height) = (width.clamp(1, size.width), height.clamp(1, size.height));
         // The texts are laid on the picture's place in the frame (#65).
         self.lay(texts, Size::new(width, height));
+        // A screenshot's marks (#72).
+        self.mark(marks, Size::new(width, height));
         let card = &*self.renderer.0;
 
         if !matches!(&self.source, Some(s) if s.size == from && s.hdr == picture.hdr) {
@@ -304,6 +318,12 @@ impl Canvas {
             pass.set_bind_group(0, &source.bind_group, &[]);
             pass.set_bind_group(1, &self.colours.bind_group, &[]);
             pass.draw(0..3, 0..1);
+            // A screenshot's marks (#72), under the texts.
+            if let Some((_, _, laid)) = &self.marked {
+                pass.set_pipeline(&card.text);
+                pass.set_bind_group(0, &laid.bind_group, &[]);
+                pass.draw(0..3, 0..1);
+            }
             // Over the picture, in the same viewport (#65).
             for laid in &self.laid {
                 pass.set_pipeline(&card.text);
@@ -396,6 +416,32 @@ impl Canvas {
             self.renderer.0.queue.write_buffer(&laid.how, 0, &how);
             self.laid.push(laid);
         }
+    }
+}
+
+// A screenshot's marks (#72).
+impl Canvas {
+    /// Makes `marked` the marks to draw into this frame, over a picture
+    /// that takes `size` of it. They are drawn into one picture of that
+    /// size, kept for as long as they and the size stay the same.
+    fn mark(&mut self, marks: &[Mark], size: Size) {
+        if marks.is_empty() {
+            self.marked = None;
+            return;
+        }
+        if matches!(&self.marked, Some((m, s, _)) if m == marks && *s == size) {
+            return;
+        }
+        self.marked = crate::marks::draw(marks, size).map(|drawn| {
+            // Laid as a text is, over all of the picture, standing still.
+            let laid = Laid::new(&self.renderer, usize::MAX, Text::default(), size, &drawn);
+            let mut how = Vec::with_capacity(32);
+            for value in laid.sits.into_iter().chain([0.0, 1.0, 1.0, 0.0]) {
+                how.extend_from_slice(&value.to_le_bytes());
+            }
+            self.renderer.0.queue.write_buffer(&laid.how, 0, &how);
+            (marks.to_vec(), size, laid)
+        });
     }
 }
 

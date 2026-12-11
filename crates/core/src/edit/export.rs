@@ -96,7 +96,13 @@ pub fn plan(
 /// The name an export of `source` is written under until it is whole:
 /// beside the source, `name (edited).mp4.part`.
 pub fn temporary(source: &Path) -> PathBuf {
-    let mut name = named(source, 1).into_os_string();
+    temporary_as(source, EXTENSION)
+}
+
+/// [`temporary`] for a file that ends in `extension` (#72: an edited
+/// picture is a PNG).
+pub(crate) fn temporary_as(source: &Path, extension: &str) -> PathBuf {
+    let mut name = named(source, 1, extension).into_os_string();
     name.push(".part");
     PathBuf::from(name)
 }
@@ -105,8 +111,13 @@ pub fn temporary(source: &Path) -> PathBuf {
 /// `name (edited).mp4`, or `name (edited) (2).mp4` and so on when that is
 /// taken. Nothing is ever replaced. Returns the export's path.
 pub fn keep(temporary: &Path, source: &Path) -> io::Result<PathBuf> {
+    keep_as(temporary, source, EXTENSION)
+}
+
+/// [`keep`] for a file that ends in `extension` (#72).
+pub(crate) fn keep_as(temporary: &Path, source: &Path, extension: &str) -> io::Result<PathBuf> {
     for number in 1..=MOST_EXPORTS {
-        let target = named(source, number);
+        let target = named(source, number, extension);
         match move_without_replacing(temporary, &target) {
             Ok(()) => return Ok(target),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -120,11 +131,11 @@ pub fn keep(temporary: &Path, source: &Path) -> io::Result<PathBuf> {
 }
 
 /// The `number`th name for an export of `source`.
-fn named(source: &Path, number: u32) -> PathBuf {
+fn named(source: &Path, number: u32, extension: &str) -> PathBuf {
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let name = match number {
-        1 => format!("{stem}{EDITED}.{EXTENSION}"),
-        _ => format!("{stem}{EDITED} ({number}).{EXTENSION}"),
+        1 => format!("{stem}{EDITED}.{extension}"),
+        _ => format!("{stem}{EDITED} ({number}).{extension}"),
     };
     source.with_file_name(name)
 }

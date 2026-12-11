@@ -543,6 +543,18 @@ _Avoid_: Appended clip, second source
 The video file written from an edit.
 _Avoid_: Render, output
 
+**Picture edit**:
+The description of what is done to one screenshot: its crop, the texts laid over it, the boxes blurred, its colours and the marks drawn on it. Saving it writes a new picture beside the screenshot, named like an export; the screenshot itself is never changed.
+_Avoid_: Annotation, image edit
+
+**Crop**:
+The part of a screenshot a picture edit keeps, in any shape or in 16:9, 9:16 or 1:1. Not the 9:16 frame of a video, which is its own thing.
+_Avoid_: Trim, cut out
+
+**Mark**:
+A line drawn on a screenshot with the pen, or a shape drawn on it: an arrow, a circle or a rectangle.
+_Avoid_: Annotation, drawing, stroke
+
 **Renderer**:
 The one piece of code that draws every frame, on the graphics card: for the player, for the editor's preview and for an export.
 _Avoid_: Compositor, preview renderer, export renderer

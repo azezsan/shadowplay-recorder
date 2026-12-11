@@ -102,9 +102,9 @@ impl EditCanvas {
         // Text (#65): the texts on show at that time, laid over it.
         let edit = self.edit.read(Edit::clone);
         let texts = edit.texts_at(picture.starts.as_secs_f64());
-        let frame = self
-            .canvas
-            .draw_framed(picture, framed, &blurs, &colours, size, &texts)?;
+        let frame =
+            self.canvas
+                .draw_framed(picture, framed, &blurs, &colours, size, &texts, &[])?;
         // Transitions (#71): around a cut that has one, the frame is
         // mixed with the still of the part on the other side.
         self.transitions.over(&self.edit, picture, frame, size)

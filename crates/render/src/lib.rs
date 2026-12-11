@@ -40,6 +40,9 @@ mod renderer;
 mod transition;
 // Text over the video (#65).
 mod text;
+// A screenshot's edit (#72).
+mod marks;
+mod picture_canvas;
 
 use std::fmt;
 
@@ -54,6 +57,8 @@ pub use export::sound_plan;
 pub use renderer::Renderer;
 // Speed, reverse and hold (#64).
 pub use pieces::{clips, piece, pieces};
+// A screenshot's edit (#72).
+pub use picture_canvas::PictureCanvas;
 
 /// Why a frame could not be drawn.
 #[derive(Clone, Debug, PartialEq, Eq)]

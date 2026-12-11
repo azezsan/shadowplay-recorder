@@ -35,6 +35,8 @@ use crate::share::{ShareEvent, ShareView};
 use crate::viewer::PictureView;
 // The editor (#61).
 use crate::editor::{EditorEvent, EditorView};
+// A screenshot's editor (#72).
+use crate::editor::picture::{PictureEditor, PictureEditorEvent};
 
 // Posting (#53).
 use crate::pages::accounts::{self, AccountsPage};
@@ -89,6 +91,10 @@ pub struct MainWindow {
     /// Drawn over the pages and the player while a video is edited (#61).
     editor: Entity<EditorView>,
     _editor_closed: Subscription,
+    /// Drawn over the pages, the viewer and the editor while a screenshot
+    /// is edited (#72).
+    picture_editor: Entity<PictureEditor>,
+    _picture_editor_closed: Subscription,
     // Send to phone (#51).
     /// The card with the QR code, drawn over everything, the share panel
     /// too.
@@ -125,6 +131,8 @@ impl MainWindow {
         });
         let share_settings = settings.clone();
         let (editor_settings, editor_files) = (settings.clone(), library_files.clone());
+        // A screenshot's editor (#72).
+        let picture_editor_files = library_files.clone();
         let replay_settings = settings.clone();
         let confirmation = Confirmation::of(cx);
         let phone_settings = settings.clone();
@@ -205,6 +213,11 @@ impl MainWindow {
         let asked_in_the_viewer = cx.subscribe(&viewer, {
             let library = library.clone();
             move |_, event: &PlayerEvent, cx| {
+                // Editing is the picture editor's (#72). The viewer shows
+                // only what is here.
+                if event.request == crate::player::ItemRequest::Edit {
+                    return crate::editor::picture::open(event.path.clone(), cx);
+                }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
@@ -231,6 +244,15 @@ impl MainWindow {
                         crate::player::close(cx);
                     }
                 }
+            }
+        });
+        // A screenshot's editor (#72), and the viewer under it getting the
+        // keyboard back when it is left.
+        let picture_editor = cx.new(|cx| PictureEditor::new(picture_editor_files, cx));
+        let picture_editor_closed = cx.subscribe(&picture_editor, {
+            let viewer = viewer.clone();
+            move |_, event: &PictureEditorEvent, cx| match event {
+                PictureEditorEvent::Closed => viewer.update(cx, PictureView::uncovered),
             }
         });
         // Send to phone (#51). What was under the card gets the keyboard
@@ -260,6 +282,8 @@ impl MainWindow {
             confirmation,
             editor,
             _editor_closed: editor_closed,
+            picture_editor,
+            _picture_editor_closed: picture_editor_closed,
             phone,
             _phone_closed: phone_closed,
             post_line: cx.new(|cx| PostLine::new(line::MAIN, cx)),
@@ -347,6 +371,8 @@ impl Render for MainWindow {
             // The editor (#61) is over the player and under the share
             // panel.
             .child(self.editor.clone())
+            // A screenshot's editor (#72), over the viewer.
+            .child(self.picture_editor.clone())
             .child(self.share.clone())
             .child(self.phone.clone())
     }

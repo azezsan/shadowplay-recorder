@@ -60,6 +60,9 @@ pub mod transition;
 // Vertical 9:16 (#67).
 pub mod vertical;
 
+// A screenshot's edit (#72).
+pub mod picture;
+
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

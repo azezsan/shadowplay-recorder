@@ -136,9 +136,9 @@ impl Transitions {
                 && drawn.size == size
         };
         if !self.drawn.as_ref().is_some_and(same) {
-            let frame = self
-                .canvas
-                .draw_framed(&still, area, &blurs, &colours, size, &texts)?;
+            let frame =
+                self.canvas
+                    .draw_framed(&still, area, &blurs, &colours, size, &texts, &[])?;
             self.drawn = Some(Drawn {
                 key,
                 area,
