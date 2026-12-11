@@ -510,3 +510,5 @@ mod drafts;
 mod export_options;
 // Zoom (#66).
 mod zoom;
+// Transitions (#71).
+mod transitions;

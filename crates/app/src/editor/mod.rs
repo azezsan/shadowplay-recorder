@@ -30,6 +30,8 @@ pub mod drafts;
 pub mod export_panel;
 // Zoom (#66).
 pub mod zoom;
+// Transitions (#71).
+pub mod transitions;
 
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -173,6 +175,10 @@ struct Open {
     shown: ShownEdit,
     /// The zoom sheet, while it is open.
     zoom: Option<zoom::Sheet>,
+
+    // ---- Transitions (#71) ----
+    /// The transitions sheet, while it is open.
+    transitions: Option<transitions::Sheet>,
 }
 
 /// What became of the last export.
@@ -297,7 +303,8 @@ impl EditorView {
             exporting: export_panel::Exporting::default(),
             shown: ShownEdit::new(untouched.clone()),
             zoom: None,
-            transition: None,
+            // Transitions (#71).
+            transitions: None,
             history: History::new(untouched),
             video,
             title,
@@ -350,6 +357,10 @@ impl EditorView {
         let Some(open) = &mut self.open else {
             return;
         };
+        // Transitions (#71): one sheet beside the picture at a time.
+        if request == Request::ZoomSheet {
+            open.transitions = None;
+        }
         match request {
             Request::Split => {
                 let at = open.cut_here().as_secs_f64();
@@ -366,7 +377,9 @@ impl EditorView {
             Request::Redo => return self.change(History::redo, cx),
             Request::StepBack => {
                 // Out of the zoom sheet first (#66), then out of the choice.
+                // Then out of the transitions sheet (#71).
                 if !self.zoom_steps_back(cx)
+                    && !self.transitions_step_back(cx)
                     && let Some(open) = &mut self.open
                 {
                     open.chosen.clear();
@@ -379,6 +392,11 @@ impl EditorView {
             Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
             Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
             Request::RemoveZoom => return self.zoom_to(None, cx),
+            // Transitions (#71).
+            Request::TransitionSheet => return self.transition_sheet(cx),
+            Request::Transition(kind) => return self.transition_to(kind, cx),
+            Request::TransitionLength(length) => return self.transition_lasting(length, cx),
+            Request::TransitionOnAllCuts => return self.transition_on_all_cuts(cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -414,6 +432,11 @@ impl EditorView {
             | Request::DrawZoom
             | Request::ZoomTo(_)
             | Request::RemoveZoom => {}
+            // Transitions (#71).
+            Request::TransitionSheet
+            | Request::Transition(_)
+            | Request::TransitionLength(_)
+            | Request::TransitionOnAllCuts => {}
         }
     }
 
@@ -597,6 +620,8 @@ impl EditorView {
             let text = time_text(edit::time(part.length()));
             // Zoom (#66).
             let zoomed = zoom::card_note(part);
+            // Transitions (#71): said after it, in the same places.
+            let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
@@ -772,6 +797,8 @@ impl Render for EditorView {
             .gap_3()
             .child(preview.min_w_0())
             .children(self.zoom_sheet_shown(open, cx));
+        // Transitions (#71): its sheet, in the same place.
+        let preview = preview.children(self.transition_sheet_shown(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -825,6 +852,8 @@ impl Render for EditorView {
             )
             // Zoom (#66).
             .child(self.zoom_tile(open, cx));
+        // Transitions (#71).
+        let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
