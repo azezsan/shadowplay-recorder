@@ -116,7 +116,11 @@ fn the_frames_of_a_cut_edit_are_its_parts_one_after_another() {
     for number in 0..30u32 {
         let frame = frames.frame(picture * number + picture / 2, size).unwrap();
         let expected = if number < 15 { COLOURS[1] } else { COLOURS[0] };
-        assert_eq!(nearest(colour_at(&frame, 16, 12)), expected, "frame {number}");
+        assert_eq!(
+            nearest(colour_at(&frame, 16, 12)),
+            expected,
+            "frame {number}"
+        );
         assert!(
             frame.starts.abs_diff(picture * number) < Duration::from_millis(1),
             "frame {number} starts at {:?}",

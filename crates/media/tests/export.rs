@@ -133,11 +133,14 @@ fn every_sound_track_is_read_in_one_pass() {
         );
         let channels = [2, 1][track];
         samples[track] += sound.samples.len();
-        ends[track] = sound.at
-            + Duration::from_secs_f64((sound.samples.len() / channels) as f64 / 48_000.0);
+        ends[track] =
+            sound.at + Duration::from_secs_f64((sound.samples.len() / channels) as f64 / 48_000.0);
     }
     // Six seconds each, give or take an AAC frame.
-    assert!(samples[0].abs_diff(6 * 48_000 * 2) <= 2 * 1024, "{samples:?}");
+    assert!(
+        samples[0].abs_diff(6 * 48_000 * 2) <= 2 * 1024,
+        "{samples:?}"
+    );
     assert!(samples[1].abs_diff(6 * 48_000) <= 1024, "{samples:?}");
 
     // After a seek every track starts where it was asked to.
@@ -203,7 +206,14 @@ fn frames_and_sound_are_encoded_as_h264_with_aac() {
     let tracks: Vec<_> = facts
         .sound_tracks
         .iter()
-        .map(|t| (t.codec.clone(), t.channels, t.sample_rate, t.title.as_deref()))
+        .map(|t| {
+            (
+                t.codec.clone(),
+                t.channels,
+                t.sample_rate,
+                t.title.as_deref(),
+            )
+        })
         .collect();
     assert_eq!(
         tracks,
@@ -284,7 +294,10 @@ fn a_copy_of_the_whole_video_has_every_picture() {
     let file = six_seconds();
     let written = Written::new("copied-whole");
 
-    copy_parts(file.path(), &written.0, &[secs(0, 6)], &mut |_| {}, &|| false).unwrap();
+    copy_parts(file.path(), &written.0, &[secs(0, 6)], &mut |_| {}, &|| {
+        false
+    })
+    .unwrap();
 
     assert_eq!(pictures(&written.0).len(), 180);
     // Nothing was encoded again: the copy's picture is as big as the
@@ -298,8 +311,10 @@ fn a_copy_told_to_stop_says_it_is_not_whole() {
     let file = six_seconds();
     let written = Written::new("copy-stopped");
 
-    let finished =
-        copy_parts(file.path(), &written.0, &[secs(0, 6)], &mut |_| {}, &|| true).unwrap();
+    let finished = copy_parts(file.path(), &written.0, &[secs(0, 6)], &mut |_| {}, &|| {
+        true
+    })
+    .unwrap();
 
     assert_eq!(finished, Finished::Stopped);
 }

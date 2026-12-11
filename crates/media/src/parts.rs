@@ -104,7 +104,10 @@ impl PartsDecoder {
             }
         }
         if joined.is_empty() {
-            return Err(Error::new("could not decode the video", "no part of it is kept"));
+            return Err(Error::new(
+                "could not decode the video",
+                "no part of it is kept",
+            ));
         }
         let mut length = Duration::ZERO;
         let starts = joined
@@ -309,7 +312,12 @@ impl PartsDecoder {
             .name("video decoder ahead".into())
             .spawn(arrive)
         {
-            Ok(thread) => self.ahead = Some(Ahead { place: next, thread }),
+            Ok(thread) => {
+                self.ahead = Some(Ahead {
+                    place: next,
+                    thread,
+                })
+            }
             Err(e) => log::debug!("could not send a decoder ahead: {e}"),
         }
     }

@@ -80,8 +80,7 @@ fn the_parts_come_out_one_after_another_with_no_time_between() {
                 );
                 let frames = sound.samples.len() / 2;
                 sound_frames += frames;
-                sound_ends =
-                    sound.at + Duration::from_secs_f64(frames as f64 / 48_000.0);
+                sound_ends = sound.at + Duration::from_secs_f64(frames as f64 / 48_000.0);
             }
         }
     }
@@ -116,9 +115,18 @@ fn a_seek_is_to_a_time_in_the_result_not_in_the_source() {
         (colour(&picture), picture.at)
     };
 
-    assert_eq!(at(Duration::from_millis(1000)), (COLOURS[2], Duration::from_millis(1000)));
-    assert_eq!(at(Duration::from_millis(250)), (COLOURS[0], Duration::from_millis(250)));
-    assert_eq!(at(Duration::from_millis(1800)), (COLOURS[1], Duration::from_millis(1800)));
+    assert_eq!(
+        at(Duration::from_millis(1000)),
+        (COLOURS[2], Duration::from_millis(1000))
+    );
+    assert_eq!(
+        at(Duration::from_millis(250)),
+        (COLOURS[0], Duration::from_millis(250))
+    );
+    assert_eq!(
+        at(Duration::from_millis(1800)),
+        (COLOURS[1], Duration::from_millis(1800))
+    );
     // The last picture before a cut, and the first after it.
     assert_eq!(at(Duration::from_millis(499)).0, COLOURS[0]);
     assert_eq!(at(Duration::from_millis(500)).0, COLOURS[2]);
@@ -173,8 +181,7 @@ fn a_player_plays_across_the_cuts_by_the_sound_clock() {
         sound: Some(FORMAT),
         ..PlayerOptions::default()
     };
-    let player =
-        Player::open_parts(file.path(), options, three_parts(), Box::new(|p| p)).unwrap();
+    let player = Player::open_parts(file.path(), options, three_parts(), Box::new(|p| p)).unwrap();
     assert_eq!(player.facts().length, Duration::from_secs(2));
     let mut shown = None;
     until("showed a picture", || {
@@ -262,7 +269,10 @@ fn a_paused_player_shows_the_exact_frame_on_each_side_of_a_cut() {
     });
     let last_before = last_before.unwrap();
     assert_eq!(colour(&last_before), COLOURS[0]);
-    assert!(close(last_before.starts, Duration::from_millis(500) - FRAME));
+    assert!(close(
+        last_before.starts,
+        Duration::from_millis(500) - FRAME
+    ));
 
     // And the end of the result is its last frame.
     let last = picture_at(Duration::from_secs(2));

@@ -9,8 +9,8 @@
 
 use std::time::Duration;
 
-use recorder_core::edit::Edit;
 use recorder_core::edit;
+use recorder_core::edit::Edit;
 use recorder_media::{DecodeOptions, Decoded, FrameRate, PartsDecoder, Picture};
 
 use crate::{Canvas, Error, Renderer, Size};

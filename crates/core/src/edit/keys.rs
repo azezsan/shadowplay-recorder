@@ -93,10 +93,7 @@ mod tests {
             assert_eq!(key_request(key, false, false), Some(request), "{key}");
         }
         let tenth = Duration::from_millis(100);
-        assert_eq!(
-            key_request("left", false, true),
-            Some(Request::Back(tenth))
-        );
+        assert_eq!(key_request("left", false, true), Some(Request::Back(tenth)));
         assert_eq!(
             key_request("right", false, true),
             Some(Request::Forward(tenth))

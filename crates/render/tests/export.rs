@@ -136,8 +136,14 @@ fn a_cut_edit_is_drawn_and_encoded_beside_its_source() {
     assert_eq!(sound, [&Codec::Aac, &Codec::Aac]);
     let colours = colours(&file);
     assert_eq!(colours.len(), 30);
-    assert!(colours[..15].iter().all(|c| *c == COLOURS[1]), "{colours:?}");
-    assert!(colours[15..].iter().all(|c| *c == COLOURS[0]), "{colours:?}");
+    assert!(
+        colours[..15].iter().all(|c| *c == COLOURS[1]),
+        "{colours:?}"
+    );
+    assert!(
+        colours[15..].iter().all(|c| *c == COLOURS[0]),
+        "{colours:?}"
+    );
     let progress = progress.into_inner();
     assert!(progress.len() > 10);
     assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));

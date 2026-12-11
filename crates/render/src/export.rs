@@ -23,7 +23,8 @@ use std::time::Duration;
 use recorder_core::edit::export::{self as rules, Plan};
 use recorder_core::edit::{self, Edit};
 use recorder_media::{
-    EncodeSettings, EncodedSound, FileEncoder, Finished, Media, SoundFormat, SoundReader, copy_parts,
+    EncodeSettings, EncodedSound, FileEncoder, Finished, Media, SoundFormat, SoundReader,
+    copy_parts,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};

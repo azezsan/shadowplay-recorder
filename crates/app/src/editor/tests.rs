@@ -68,7 +68,13 @@ impl Fixture {
             ..Settings::default()
         };
         let settings = crate::settings::SettingsStore::detached(settings);
-        self.events = Some(start_app_with(settings, self.files.clone(), None, false, cx));
+        self.events = Some(start_app_with(
+            settings,
+            self.files.clone(),
+            None,
+            false,
+            cx,
+        ));
     }
 
     /// Starts the app and opens the editor on `video`.
@@ -170,9 +176,7 @@ fn cut_in_two(f: &mut Fixture, cx: &mut TestAppContext) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn edit_on_a_card_opens_the_editor_with_a_preview_one_part_and_the_tiles(
-    cx: &mut TestAppContext,
-) {
+fn edit_on_a_card_opens_the_editor_with_a_preview_one_part_and_the_tiles(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     f.put_video("Deadlock/a match.mp4", 4);
     f.start(cx);
@@ -441,7 +445,10 @@ fn export_writes_the_edit_beside_the_video_and_the_library_knows_it_made_it(
 
     // While it is made the button cancels, and says how far along it is.
     let going = label(EXPORT, cx);
-    assert!(going.starts_with("Cancel (") && going.ends_with("%)"), "{going}");
+    assert!(
+        going.starts_with("Cancel (") && going.ends_with("%)"),
+        "{going}"
+    );
     until("exported", cx, |cx| is_shown(EXPORT_STATE, cx));
     assert_eq!(shown(EXPORT_STATE, cx), "Saved as a (edited).mp4");
     assert_eq!(label(EXPORT, cx), "Export");

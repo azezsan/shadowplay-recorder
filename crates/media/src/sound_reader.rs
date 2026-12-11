@@ -46,7 +46,10 @@ impl Media {
                 continue;
             }
             let format = formats.get(tracks.len()).ok_or_else(|| {
-                Error::new("could not decode the video's sound", "a track has no format")
+                Error::new(
+                    "could not decode the video's sound",
+                    "a track has no format",
+                )
             })?;
             tracks.push(SoundDecoder::open(&stream, *format)?);
         }

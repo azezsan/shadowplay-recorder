@@ -116,12 +116,7 @@ pub fn copy_parts(
         // SAFETY: `input` is an open format context. The flag makes FFmpeg
         // land on the last key frame at or before the timestamp.
         let sought = unsafe {
-            ffi::av_seek_frame(
-                input.as_mut_ptr(),
-                -1,
-                timestamp,
-                ffi::AVSEEK_FLAG_BACKWARD,
-            )
+            ffi::av_seek_frame(input.as_mut_ptr(), -1, timestamp, ffi::AVSEEK_FLAG_BACKWARD)
         };
         if sought < 0 {
             return Err(failed(ffmpeg::Error::from(sought)));

@@ -48,7 +48,10 @@ impl Job {
             };
             *shared.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
         };
-        if let Err(e) = std::thread::Builder::new().name("export".into()).spawn(work) {
+        if let Err(e) = std::thread::Builder::new()
+            .name("export".into())
+            .spawn(work)
+        {
             let failed = Err(format!("the export could not start: {e}"));
             *state.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(failed);
         }
