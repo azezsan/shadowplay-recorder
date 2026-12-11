@@ -1,4 +1,4 @@
-//! The Audio section: the sound rows a recording holds.
+//! The Audio page: the sound rows a recording holds.
 //!
 //! Each row is one thing to record, with a name, a level from 0 to 200% and
 //! a mute. The four standard rows are always there; a row for an app or for
@@ -7,8 +7,7 @@
 //! level or a mute is heard in the recording that is running. A level is
 //! applied when the slider is let go.
 //!
-//! The rules about the rows are the core's (`recorder_core::sound`). The
-//! section is shown at the end of the settings page.
+//! The rules about the rows are the core's (`recorder_core::sound`).
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -16,7 +15,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Sizable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Sizable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, Global, SharedString, Subscription, Window, div, px};
 use recorder_core::platform;
@@ -25,7 +24,7 @@ use recorder_core::sound::{MOST_LEVEL, SoundDevice, SoundSettings, SoundSource};
 
 use crate::settings::{SaveError, SettingsStore};
 
-/// The section's name, and the page's if it is given a tab of its own.
+/// The page's name in the sidebar.
 pub const PAGE: &str = "Audio";
 
 // Element ids. A row's controls are its id with the row's place, from 0.
@@ -348,9 +347,9 @@ impl Render for SoundPage {
             }));
 
         let hint = |text: &'static str| div().text_sm().text_color(muted_text).child(text);
-        v_flex()
+        let page = v_flex()
             .gap_3()
-            .child(div().text_sm().font_medium().child(PAGE))
+            .p_6()
             .child(hint(
                 "Track 1 of a recording is the full mix. Each of the first five rows also \
                  gets a track of its own, named after the row. Changes apply right away.",
@@ -368,7 +367,12 @@ impl Render for SoundPage {
             ))
             .child(add_app)
             .child(hint("A second microphone or another recording device:"))
-            .child(add_devices)
+            .child(add_devices);
+        div()
+            .id("sound-fields")
+            .size_full()
+            .overflow_y_scroll()
+            .child(page)
     }
 }
 
@@ -384,7 +388,7 @@ mod tests {
     use super::*;
     use crate::engine::EngineRequest;
 
-    /// The section alone in a window, with a settings file in a temp
+    /// The page alone in a window, with a settings file in a temp
     /// folder and the far end of what the engine thread would hear.
     struct Fixture {
         store: Entity<SettingsStore>,
