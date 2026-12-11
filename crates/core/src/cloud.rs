@@ -122,6 +122,37 @@ impl fmt::Debug for dyn Pc + '_ {
     }
 }
 
+/// A PC shared between threads is asked as the PC itself is.
+impl<T: Pc + ?Sized> Pc for std::sync::Arc<T> {
+    fn variable(&self, name: &str) -> Option<String> {
+        (**self).variable(name)
+    }
+
+    fn onedrive_account_folders(&self) -> Vec<PathBuf> {
+        (**self).onedrive_account_folders()
+    }
+
+    fn fixed_drives(&self) -> Vec<Drive> {
+        (**self).fixed_drives()
+    }
+
+    fn is_process_running(&self, process: &str) -> bool {
+        (**self).is_process_running(process)
+    }
+
+    fn presence(&self, file: &Path) -> Presence {
+        (**self).presence(file)
+    }
+
+    fn free_up(&self, file: &Path) -> io::Result<()> {
+        (**self).free_up(file)
+    }
+
+    fn download(&self, file: &Path) -> io::Result<()> {
+        (**self).download(file)
+    }
+}
+
 /// The real PC.
 pub struct SystemPc;
 

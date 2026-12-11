@@ -94,6 +94,8 @@ pub struct SettingsPage {
     measured_folder: Option<String>,
     /// Counts the measurings, so that only the newest one's answer is used.
     measurings: u64,
+    /// "Free up space" (#47), part of the draft.
+    free_up_space: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -144,6 +146,7 @@ impl SettingsPage {
             start_with_windows,
             start_with_windows_error: None,
             sound,
+            free_up_space: draft.free_up_space,
             _subscriptions,
         };
         page.measure(cx);
@@ -218,6 +221,8 @@ impl SettingsPage {
 
             // The Quality page's to change; this page saves it as it is.
             quality: QualityDraft::of(&self.store.read(cx).saved.quality),
+
+            free_up_space: self.free_up_space,
         }
     }
 
@@ -229,6 +234,7 @@ impl SettingsPage {
         self.retention_rule = draft.retention_rule;
         self.manual_reserve = draft.manual_reserve;
         self.focus_on_match_start = draft.focus_on_match_start;
+        self.free_up_space = draft.free_up_space;
         for (input, text) in [
             (&self.max_size_gb, draft.max_size_gb),
             (&self.reserve_gb, draft.reserve_gb),
