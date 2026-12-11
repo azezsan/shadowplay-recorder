@@ -33,6 +33,10 @@ pub struct TestVideo {
     pub hdr: bool,
     /// What the pictures show.
     pub shows: TestPicture,
+    /// A key frame every this many pictures, and nowhere else. `None`
+    /// leaves it to the encoder, which for these short videos means the
+    /// first picture only.
+    pub key_frame_every: Option<u32>,
 }
 
 /// What a test video's pictures show.
@@ -60,6 +64,7 @@ impl TestVideo {
             sound_tracks: 1,
             hdr: false,
             shows: TestPicture::Colours,
+            key_frame_every: None,
         }
     }
 
@@ -136,6 +141,11 @@ impl TestVideo {
             ]),
             TestCodec::Av1 => command.args(["-c:v", "libsvtav1", "-preset", "12"]),
         };
+        if let Some(every) = self.key_frame_every {
+            let every = every.to_string();
+            command.args(["-g", &every, "-keyint_min", &every]);
+            command.args(["-sc_threshold", "0"]);
+        }
         if self.hdr {
             command.args(["-pix_fmt", "yuv420p10le"]);
         } else {

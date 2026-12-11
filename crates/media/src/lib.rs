@@ -9,17 +9,26 @@
 //!   queue of pictures, and hands out the picture that belongs to the
 //!   sound being heard.
 //! - [`SoundOut`] is the system's sound output, fed by a player.
+//! - [`PartsDecoder`] decodes stretches of a file as one unbroken video,
+//!   and [`Player::open_parts`] plays them: an edit's preview.
+//! - An export is written by [`copy_parts`] (nothing decoded) or by an
+//!   [`Encoder`] (H.264 with AAC), with [`SoundReader`] to read every
+//!   sound track and [`KeyFrames`] to say where a copy may start.
 //! - `testing` (feature `test-support`) makes small videos for tests.
 //!
 //! What the project relies on from FFmpeg, and how it is pinned and set
 //! up, is in `docs/apis/ffmpeg.md`.
 
+mod copy;
 mod decoder;
+mod encoder;
 mod facts;
+mod key_frames;
 mod parts;
 mod player;
 pub mod shutter;
 mod sound_out;
+mod sound_reader;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
@@ -42,6 +51,11 @@ pub use player::PictureFinish;
 
 // The editor's side (#61): the parts of a video as one.
 pub use parts::{Decoding, PartsDecoder};
+// And what an export is written with.
+pub use copy::{Finished, copy_parts};
+pub use encoder::{EncodeSettings, EncodedSound, Encoder};
+pub use key_frames::KeyFrames;
+pub use sound_reader::SoundReader;
 
 /// Why a file could not be opened, decoded or played.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +102,12 @@ pub fn open(path: &Path) -> Result<Media, Error> {
 }
 
 pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, Error> {
+    start_ffmpeg();
+    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
+}
+
+/// FFmpeg's first call, made once before anything else is asked of it.
+pub(crate) fn start_ffmpeg() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         // Registers nothing in a current FFmpeg, but is the library's
@@ -96,5 +116,4 @@ pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input, 
         let _ = ffmpeg::init();
         ffmpeg::log::set_level(ffmpeg::log::Level::Fatal);
     });
-    ffmpeg::format::input(path).map_err(|e| Error::new("could not open the video", e))
 }
