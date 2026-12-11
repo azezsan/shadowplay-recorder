@@ -164,6 +164,14 @@ pub enum Event {
     PauseFailed {
         reason: String,
     },
+
+    // Quality and encoders (#78).
+    /// An encoder a start tried would not start, whatever it was asked for.
+    /// Sent before the start's own answer, once per encoder that failed.
+    EncoderFailed {
+        encoder: String,
+        reason: String,
+    },
 }
 
 /// What gives the recording its picture.
@@ -190,23 +198,32 @@ pub enum EngineKind {
     StandIn,
 }
 
-/// The picture a recording is asked for. The codec is H.264 and the size is
-/// the screen's; neither is a choice yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// How a recording is to be made: the ways to try, first to last. The first
+/// that starts is the one used. The app plans them (`crate::encoders::plan`);
+/// with none listed the engine plans for the default quality itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoSettings {
-    pub frames_per_second: u32,
-    /// The target bitrate, in kilobits a second.
-    pub bitrate_kbps: u32,
+    #[serde(default)]
+    pub attempts: Vec<Attempt>,
 }
 
-impl Default for VideoSettings {
-    /// What the owner's comparison with ShadowPlay used on 2026-12-10.
-    fn default() -> Self {
-        Self {
-            frames_per_second: 60,
-            bitrate_kbps: 16_000,
-        }
-    }
+/// One way to make a recording: an encoder and what it is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    /// The engine's name for the video encoder.
+    pub encoder: String,
+    /// The picture's height in pixels. The engine keeps the screen's shape
+    /// and never goes above the screen's own height.
+    pub height: u32,
+    pub frames_per_second: u32,
+    /// The quality the encoder aims for, on AV1's scale of 0 to 63. Lower
+    /// is sharper and bigger. The engine brings it onto the encoder's own
+    /// scale.
+    pub quality: u8,
+    /// The bitrate the encoder never goes over, in kilobits a second.
+    pub top_kbps: u32,
+    /// How many B-frames in a row the encoder may use.
+    pub b_frames: u8,
 }
 
 /// A message as the line that carries it, newline included.
@@ -236,7 +253,7 @@ mod tests {
         assert_eq!(
             encode(&start),
             "{\"command\":\"start\",\"file\":\"C:/Videos/test.mp4\",\
-             \"video\":{\"frames_per_second\":60,\"bitrate_kbps\":16000}}\n"
+             \"video\":{\"attempts\":[]}}\n"
         );
         assert_eq!(encode(&Command::Stop), "{\"command\":\"stop\"}\n");
     }
@@ -359,11 +376,40 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_are_the_comparison_s() {
-        let video = VideoSettings::default();
+    fn a_start_lists_the_ways_to_try_in_order() {
+        let start = Command::Start {
+            file: PathBuf::from("a.mp4"),
+            video: VideoSettings {
+                attempts: vec![Attempt {
+                    encoder: "obs_nvenc_h264_tex".into(),
+                    height: 1080,
+                    frames_per_second: 60,
+                    quality: 30,
+                    top_kbps: 24_357,
+                    b_frames: 2,
+                }],
+            },
+        };
 
-        assert_eq!(video.frames_per_second, 60);
-        assert_eq!(video.bitrate_kbps, 16_000);
+        assert_eq!(
+            encode(&start),
+            "{\"command\":\"start\",\"file\":\"a.mp4\",\"video\":{\"attempts\":[{\
+             \"encoder\":\"obs_nvenc_h264_tex\",\"height\":1080,\"frames_per_second\":60,\
+             \"quality\":30,\"top_kbps\":24357,\"b_frames\":2}]}}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&start)), Some(start));
+    }
+
+    #[test]
+    fn an_encoder_that_failed_is_named_with_its_reason() {
+        assert_eq!(
+            encode(&Event::EncoderFailed {
+                encoder: "obs_nvenc_hevc_tex".into(),
+                reason: "no session".into(),
+            }),
+            "{\"event\":\"encoder_failed\",\"encoder\":\"obs_nvenc_hevc_tex\",\
+             \"reason\":\"no session\"}\n"
+        );
     }
     #[test]
     fn the_sound_rows_travel_with_the_game_they_are_for() {

@@ -12,6 +12,7 @@
 pub mod activity;
 pub mod built_in;
 pub mod detector;
+pub mod encoders;
 pub mod engine;
 pub mod game;
 pub mod hotkeys;
@@ -23,6 +24,7 @@ pub mod overlay;
 pub mod overlay_setup;
 pub mod platform;
 pub mod playback;
+pub mod quality;
 pub mod recognise;
 pub mod recorder;
 pub mod recorder_process;
