@@ -266,6 +266,10 @@ _Avoid_: Timeline, scrubber
 The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
 _Avoid_: Preset, quality
 
+**Drag out**:
+Dragging a card of the library, or the handle in the share panel's Copy tile, into another app, which gets the file as a copy. A video that is not H.264 at normal brightness gets a shared copy that is, made at the first drag and handed over by the next.
+_Avoid_: Export, drop
+
 ### Playing
 
 **Picture**:

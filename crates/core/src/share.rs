@@ -15,6 +15,8 @@
 //! - [`Remembered`] is the size chosen last, kept in a small file of its
 //!   own in the app's data folder.
 //!
+//! - [`drag`] says what dragging a video into another app hands over.
+//!
 //! The numbers follow the sharing reference of spec #21, "Copy sized for
 //! Discord".
 

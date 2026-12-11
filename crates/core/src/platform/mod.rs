@@ -9,7 +9,8 @@
 //! are down with the hotkeys Windows reports, the controller buttons that
 //! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
-//! a window.
+//! a window. Also a file put on the clipboard, and a file dragged out of
+//! the window into another app.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
