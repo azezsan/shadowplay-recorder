@@ -6,9 +6,11 @@
 //! command with
 //! administrator rights, the command Windows runs at login, listing the
 //! windows that are open, the time of day where the PC is, the keys that
-//! are down with the hotkeys Windows reports, and what Windows knows about
+//! are down with the hotkeys Windows reports, the controller buttons that
+//! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
-//! a window.
+//! a window, and what it knows about cloud folders: OneDrive's accounts,
+//! the built-in disks' names, and whether a file's content is on the PC.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -317,6 +319,47 @@ impl crate::hotkeys::Keyboard for Keys {
     }
 }
 
+// Cloud folders (#47). See `docs/apis/cloud-folders.md`.
+
+/// The folders of the accounts OneDrive is signed into, as its registry
+/// key lists them. Empty off Windows.
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    imp::onedrive_account_folders()
+}
+
+/// The built-in disks with the names they were given. Empty off Windows.
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    imp::fixed_drives()
+}
+
+/// Where the content of a file in a cloud folder is, from its attributes.
+/// The file is not opened. Off Windows every file is here.
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    imp::cloud_presence(file)
+}
+
+/// Asks the cloud provider to free `file`'s local copy once it is
+/// uploaded, as Explorer's "Free up space" does.
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    imp::free_up_cloud_file(file)
+}
+
+/// Takes back [`free_up_cloud_file`], so that a file about to be
+/// downloaded is not freed again at once.
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    imp::keep_cloud_file_here(file)
+}
+
+// Sharing (#49).
+
+/// Puts `file` on the clipboard as a file, as copying it in Explorer
+/// does, so that it can be pasted into a chat or a folder. An error means
+/// the clipboard did not take it. Off Windows and macOS there is no
+/// clipboard to put a file on.
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    imp::copy_file_to_clipboard(file)
+}
+
 // HDR recordings (#88).
 
 /// A screen in Windows HDR.
@@ -400,5 +443,21 @@ mod hdr_tests {
         assert_eq!(sdr_white_nits(0), 80);
         assert_eq!(sdr_white_nits(500), 80);
         assert_eq!(sdr_white_nits(90_000), 480);
+    }
+}
+
+/// The real controllers, for hearing the controller combinations: the four
+/// places XInput has. Off Windows there is never a controller.
+#[derive(Default)]
+pub struct Controllers;
+
+impl crate::controller::Pads for Controllers {
+    fn buttons(&mut self, slot: usize) -> Option<crate::controller::Buttons> {
+        let (buttons, left_trigger, right_trigger) = imp::controller_state(slot)?;
+        Some(crate::controller::Buttons::from_xinput(
+            buttons,
+            left_trigger,
+            right_trigger,
+        ))
     }
 }

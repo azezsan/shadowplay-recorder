@@ -198,3 +198,51 @@ fn an_hdr_picture_is_brought_down_to_normal_brightness() {
     assert_eq!(frame.hdr, None);
     looks_like(&frame, "hdr-bars-320x240");
 }
+
+// ---- #45: HLG ----
+
+/// An HLG video of one flat colour, and its first picture drawn.
+fn hlg_frame(colour: [u8; 3]) -> [u8; 3] {
+    let file = TestVideo {
+        hdr: true,
+        hlg: true,
+        shows: TestPicture::Flat(colour),
+        seconds: 1,
+        sound_tracks: 0,
+        ..TestVideo::new(TestCodec::Hevc)
+    }
+    .make();
+    let picture = first_picture(&file);
+    assert_eq!(picture.hdr, Some(HdrSignal::Hlg));
+    let frame = renderer()
+        .canvas()
+        .draw(&picture, Size::of(&picture))
+        .unwrap();
+    colour_at(&frame, 160, 120)
+}
+
+#[test]
+fn hlg_paper_white_comes_out_near_the_screens_white() {
+    // An HLG signal of three quarters (191 in 255) is 203 nits on a
+    // 1000-nit screen (BT.2408's reference white), the same light as PQ's
+    // 148, so it is shown the same: 241.
+    let shown = hlg_frame([191, 191, 191]);
+
+    assert!(close(shown, [241, 241, 241], 4), "{shown:?}");
+}
+
+#[test]
+fn hlg_light_below_the_knee_is_as_bright_as_it_was() {
+    // An HLG signal of 0.4 (102 in 255) is 0.4^2 / 3 = 0.0533 of the
+    // scene's light, shown at 1000 * 0.0533^1.2 = 29.7 nits (BT.2100):
+    // 0.146 of paper white, which is 106 as a screen signal.
+    let shown = hlg_frame([102, 102, 102]);
+
+    assert!(close(shown, [106, 106, 106], 4), "{shown:?}");
+}
+
+#[test]
+fn the_brightest_hlg_light_is_white_and_black_stays_black() {
+    assert!(close(hlg_frame([255, 255, 255]), [255, 255, 255], 2));
+    assert!(close(hlg_frame([0, 0, 0]), [0, 0, 0], 2));
+}

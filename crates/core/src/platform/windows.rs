@@ -21,7 +21,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLogicalDrives,
+    GetVolumeInformationW, SetFileAttributesW, VerQueryValueW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -1127,6 +1129,208 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     pressed
 }
 
+// Cloud folders (#47). What is relied on is in `docs/apis/cloud-folders.md`.
+
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    use windows_registry::CURRENT_USER;
+
+    let Ok(accounts) = CURRENT_USER.open("Software\\Microsoft\\OneDrive\\Accounts") else {
+        return Vec::new();
+    };
+    let Ok(names) = accounts.keys() else {
+        return Vec::new();
+    };
+    names
+        .filter_map(|name| accounts.open(name).ok())
+        .filter_map(|account| account.get_string("UserFolder").ok())
+        .filter(|folder| !folder.trim().is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    /// `GetDriveTypeW`'s answer for a disk that cannot be removed.
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: the call takes nothing and returns a bit for each letter.
+    let letters = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| letters & (1 << bit) != 0)
+        .filter_map(|bit| {
+            let root = format!("{}:\\", char::from(b'A' + bit));
+            let root_wide = wide(&root);
+            let mut label = [0u16; 261];
+            // SAFETY: `root_wide` is NUL-terminated and outlives both
+            // calls, and `label` is a writable buffer whose length the
+            // slice carries.
+            let named = unsafe {
+                if GetDriveTypeW(PCWSTR(root_wide.as_ptr())) != DRIVE_FIXED {
+                    return None;
+                }
+                GetVolumeInformationW(
+                    PCWSTR(root_wide.as_ptr()),
+                    Some(&mut label),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            named.ok()?;
+            Some(crate::cloud::Drive {
+                root: PathBuf::from(root),
+                label: text(&label),
+            })
+        })
+        .collect()
+}
+
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
+const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    use crate::cloud::Presence;
+
+    let path = wide(file);
+    let mut found = WIN32_FIND_DATAW::default();
+    // The attributes come from the folder's listing, not from the file:
+    // one of the recall attributes shows only there, and the file itself
+    // is never opened.
+    // SAFETY: `path` is NUL-terminated and outlives the call, `found` is
+    // writable, and the search is closed as soon as it is opened.
+    let listed = unsafe {
+        FindFirstFileW(PCWSTR(path.as_ptr()), &mut found).map(|search| {
+            let _ = FindClose(search);
+        })
+    };
+    if listed.is_err() {
+        return Presence::Here;
+    }
+    let attributes = found.dwFileAttributes;
+    const NOT_HERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_OFFLINE;
+    if attributes & NOT_HERE != 0 {
+        Presence::OnlineOnly
+    } else if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+        Presence::Leaving
+    } else {
+        Presence::Here
+    }
+}
+
+/// Sets and clears pin attributes of `file`, leaving its others alone.
+fn change_pin(file: &Path, set: u32, clear: u32) -> io::Result<()> {
+    let path = wide(file);
+    // SAFETY: `path` is NUL-terminated and outlives both calls.
+    unsafe {
+        let attributes = GetFileAttributesW(PCWSTR(path.as_ptr()));
+        if attributes == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        let wanted = (attributes | set) & !clear;
+        if wanted == attributes {
+            return Ok(());
+        }
+        SetFileAttributesW(PCWSTR(path.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(wanted))
+            .map_err(io::Error::from)
+    }
+}
+
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    change_pin(file, FILE_ATTRIBUTE_UNPINNED, FILE_ATTRIBUTE_PINNED)
+}
+
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    change_pin(file, 0, FILE_ATTRIBUTE_UNPINNED)
+}
+
+// Sharing (#49).
+
+/// The clipboard format of a list of files, and of what pasting them is
+/// to do with them.
+const CF_HDROP: u32 = 15;
+const DROPEFFECT_COPY: u32 = 1;
+/// Another program may hold the clipboard for a moment.
+const CLIPBOARD_TRIES: u32 = 10;
+const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard,
+        RegisterClipboardFormatW,
+    };
+
+    // A DROPFILES header (20 bytes: where the names start, a point, and
+    // two flags of which the second says the names are wide), then each
+    // name ending in a NUL, then one more NUL.
+    let mut names = wide(file);
+    names.push(0);
+    let mut list = Vec::with_capacity(20 + names.len() * 2);
+    list.extend_from_slice(&20u32.to_le_bytes());
+    list.extend_from_slice(&[0; 12]);
+    list.extend_from_slice(&1u32.to_le_bytes());
+    list.extend(names.iter().flat_map(|unit| unit.to_le_bytes()));
+
+    let mut opened = Err(windows::core::Error::empty());
+    for _ in 0..CLIPBOARD_TRIES {
+        // SAFETY: no window owns the clipboard; it is closed below.
+        opened = unsafe { OpenClipboard(None) };
+        if opened.is_ok() {
+            break;
+        }
+        std::thread::sleep(CLIPBOARD_WAIT);
+    }
+    opened.map_err(io::Error::other)?;
+    // SAFETY: the clipboard is open on this thread until `CloseClipboard`.
+    let put = unsafe {
+        EmptyClipboard()
+            .and_then(|()| put_on_clipboard(CF_HDROP, &list))
+            .inspect(|()| {
+                // Explorer says what a paste does with the files. Without
+                // it a paste still copies, so a failure here is no loss.
+                let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+                let _ = put_on_clipboard(effect, &DROPEFFECT_COPY.to_le_bytes());
+            })
+    };
+    // SAFETY: opened above by this thread.
+    let _ = unsafe { CloseClipboard() };
+    put.map_err(io::Error::other)?;
+    // SAFETY: a plain query.
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) }.map_err(io::Error::other)
+}
+
+/// Hands `bytes` to the open clipboard as `format`.
+///
+/// # Safety
+/// The clipboard must be open on this thread.
+unsafe fn put_on_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+
+    // SAFETY: the block is `bytes.len()` long and locked while written.
+    // The clipboard owns it once it has taken it; until then it is ours
+    // to free.
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let memory = GlobalLock(block);
+        if memory.is_null() {
+            let _ = GlobalFree(Some(block));
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(block);
+        if let Err(e) = SetClipboardData(format, Some(HANDLE(block.0))) {
+            let _ = GlobalFree(Some(block));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 // HDR recordings (#88).
 
 /// The newer answer about a screen's colours (Windows 11 24H2), which the
@@ -1243,4 +1447,25 @@ fn main_screen_target() -> Option<(windows::Win32::Foundation::LUID, u32)> {
     };
     let main = path_list.iter().find(at_origin).or(path_list.first())?;
     Some((main.targetInfo.adapterId, main.targetInfo.id))
+}
+
+/// What XInput says of the controller in place `slot`, of four: the bits of
+/// its buttons and how far the left and the right trigger are pulled.
+/// `None` when no controller is there. XInput answers whichever program is
+/// in front. Asking an empty place is slow, so the caller asks one rarely.
+pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
+    use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+
+    let slot = u32::try_from(slot).ok()?;
+    let mut state = XINPUT_STATE::default();
+    // SAFETY: `state` is a valid place to write one state, and nothing is
+    // kept of it after the call. A place XInput does not have is an error
+    // code, as an empty one is.
+    let result = unsafe { XInputGetState(slot, &mut state) };
+    // Zero is ERROR_SUCCESS; an empty place is ERROR_DEVICE_NOT_CONNECTED.
+    (result == 0).then_some((
+        state.Gamepad.wButtons.0,
+        state.Gamepad.bLeftTrigger,
+        state.Gamepad.bRightTrigger,
+    ))
 }
