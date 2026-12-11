@@ -34,15 +34,16 @@ pub const INSTAGRAM: Listed = Listed {
 };
 
 /// Create, in the bar at the side.
-const CREATE: &str = r#"svg[aria-label="New post"], a[role="link"]:has(svg[aria-label="New post"])"#;
+const CREATE: &str =
+    r#"svg[aria-label="New post"], a[role="link"]:has(svg[aria-label="New post"])"#;
 /// Post, in the menu Create opens.
-const CREATE_POST: &str =
-    r#"svg[aria-label="Post"], a[role="link"]:has(svg[aria-label="Post"])"#;
+const CREATE_POST: &str = r#"svg[aria-label="Post"], a[role="link"]:has(svg[aria-label="Post"])"#;
 /// The file input of the "Create new post" dialog, behind its "Select from
 /// computer" button.
 const FILE_INPUT: &str = r#"div[role="dialog"] input[type="file"], form input[type="file"], input[type="file"][accept*="video"]"#;
 /// The button on the crop screen that opens the list of shapes.
-const SELECT_CROP: &str = r#"svg[aria-label="Select crop"], div[role="dialog"] button:has(svg[aria-label*="crop" i])"#;
+const SELECT_CROP: &str =
+    r#"svg[aria-label="Select crop"], div[role="dialog"] button:has(svg[aria-label*="crop" i])"#;
 /// Anything in a dialog that is pressed: found by its words.
 const DIALOG_BUTTON: &str = r#"div[role="dialog"] div[role="button"], div[role="dialog"] button"#;
 /// Any part of a dialog: found by its words.
@@ -86,7 +87,11 @@ pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
         Step::click("next", button("Next")),
         // A Next pressed while the screen changes is lost, so the second
         // one waits for the screen it is on. Skipped if the words changed.
-        Step::wait_for("edit screen", Target::css(IN_DIALOG).with_text("Cover photo")).optional(),
+        Step::wait_for(
+            "edit screen",
+            Target::css(IN_DIALOG).with_text("Cover photo"),
+        )
+        .optional(),
         Step::click("next again", button("Next")),
         Step::type_text("caption", Target::css(CAPTION), post.caption),
         Step::leave_field("save the caption"),
@@ -368,14 +373,14 @@ mod tests {
     fn share_is_pressed_only_after_the_caption_is_typed_and_its_field_left() {
         let steps = (INSTAGRAM.steps)(&post(Path::new("clip.mp4"), "gg wp #Deadlock"));
         let at = |wanted: &dyn Fn(&Step) -> bool| steps.iter().position(wanted).unwrap();
-        let typed = at(&|step| {
-            matches!(&step.action, Action::Type { text, .. } if text == "gg wp #Deadlock")
-        });
+        let typed = at(
+            &|step| matches!(&step.action, Action::Type { text, .. } if text == "gg wp #Deadlock"),
+        );
         let left = at(&|step| step.action == Action::LeaveField);
         let written = at(&|step| step.name == CAPTION_WRITTEN);
-        let share = at(&|step| {
-            matches!(&step.action, Action::Click(target) if target.text.as_deref() == Some("Share"))
-        });
+        let share = at(
+            &|step| matches!(&step.action, Action::Click(target) if target.text.as_deref() == Some("Share")),
+        );
         assert!(typed < left && left < written && written < share);
         for step in &steps[typed..=share] {
             assert!(
