@@ -17,7 +17,7 @@
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -38,6 +38,7 @@ use recorder_core::session::Saved;
 use recorder_core::settings::Settings;
 use recorder_core::setup;
 
+use crate::AppFiles;
 use crate::app::AppEvent;
 use crate::library::LibraryFiles;
 use crate::pages::test_recording;
@@ -76,42 +77,25 @@ pub enum EngineRequest {
 }
 
 /// Starts the engine thread. It sends a status only when it differs from
-/// the last one sent, starting from [`Status::idle`]. `told_file` is where
-/// it remembers which other recorders the user was told about.
+/// the last one sent, starting from [`Status::idle`]. What it remembers
+/// goes in `files`; without a data folder it is forgotten at exit.
 pub fn spawn(
     settings: Settings,
-    told_file: Option<PathBuf>,
-    // Where the recorder keeps what it learns about video encoders that
-    // fail; without one that is forgotten at exit.
-    encoder_memory: Option<PathBuf>,
-    // Look back (#89): where what instant replay holds is fetched to.
-    look_back_folder: Option<PathBuf>,
+    files: AppFiles,
     library: LibraryFiles,
     events: Sender<AppEvent>,
 ) -> mpsc::Sender<EngineRequest> {
     let (requests, received) = mpsc::channel();
     thread::Builder::new()
         .name("engine".into())
-        .spawn(move || {
-            run(
-                settings,
-                told_file.as_deref(),
-                encoder_memory,
-                look_back_folder,
-                &library,
-                &events,
-                &received,
-            )
-        })
+        .spawn(move || run(settings, &files, &library, &events, &received))
         .expect("failed to start the engine thread");
     requests
 }
 
 fn run(
     mut settings: Settings,
-    told_file: Option<&Path>,
-    encoder_memory: Option<PathBuf>,
-    look_back_folder: Option<PathBuf>,
+    files: &AppFiles,
     library: &LibraryFiles,
     events: &Sender<AppEvent>,
     requests: &Receiver<EngineRequest>,
@@ -119,19 +103,19 @@ fn run(
     // The one place that decides which recorder this app records with: the
     // built-in one, whose recorder process ships beside this exe.
     let mut recorder = BuiltInRecorder::beside_current_exe();
-    if let Some(file) = encoder_memory {
+    if let Some(file) = files.encoder_memory() {
         recorder = recorder.with_memory(file);
     }
     // Instant replay on disk (#82): its ring lives under the app's local
     // data folder or beside it on another disk, never in the library.
-    let data_folder = dirs::data_local_dir().map(|folder| folder.join(crate::DATA_FOLDER));
-    if let Some(folder) = &data_folder {
+    let data_folder = files.data();
+    if let Some(folder) = data_folder {
         crate::replay_disk::allow(&mut recorder, folder, library.cloud.clone());
     }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
-    if let Some(folder) = &data_folder {
+    if let Some(folder) = data_folder {
         engine.keep_replay_journal_in(crate::replay_disk::journal(folder));
     }
     // The retention rule works on what the library's index says the app
@@ -144,7 +128,7 @@ fn run(
     engine.manage_cloud(library.cloud.clone());
     // Look back (#89): what instant replay holds is fetched into the app's
     // own folder, and the window does not open over exclusive full screen.
-    if let Some(folder) = look_back_folder {
+    if let Some(folder) = files.look_back() {
         engine.look_back_in(folder);
     }
     engine.look_back_over(recorder_core::platform::exclusive_full_screen);
@@ -153,7 +137,9 @@ fn run(
     let mut sent = Status::idle();
     let mut checklist = None;
     let mut setup_checked: Option<Instant> = None;
-    let mut others = told_file.map_or_else(OtherRecorders::default, OtherRecorders::load);
+    let mut others = files
+        .told()
+        .map_or_else(OtherRecorders::default, |file| OtherRecorders::load(&file));
     let mut others_looked: Option<Instant> = None;
     let mut notice = None;
     let mut capture_notice: Option<String> = None;
@@ -195,8 +181,8 @@ fn run(
             others_looked = Some(Instant::now());
             let game_running = sent.phase != Phase::Idle;
             let told = others.look(&notices::running_on_this_pc(), game_running);
-            if let (true, Some(file)) = (told, told_file)
-                && let Err(e) = others.save(file)
+            if let (true, Some(file)) = (told, files.told())
+                && let Err(e) = others.save(&file)
             {
                 log::warn!("could not remember which other recorders were told: {e}");
             }
@@ -341,6 +327,7 @@ fn note_match(saved: &Saved, library: &LibraryFiles) {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
 
