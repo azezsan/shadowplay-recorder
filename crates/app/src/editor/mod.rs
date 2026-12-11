@@ -32,6 +32,8 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 // Transitions (#71).
 pub mod transitions;
 
@@ -149,6 +151,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Colours (#68).
+    colours: colours::Panel,
 }
 
 /// The video in the editor.
@@ -267,6 +271,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            colours: colours::Panel::new(cx),
         };
         #[cfg(test)]
         zoom::note_editor(cx);
@@ -362,6 +367,10 @@ impl EditorView {
         }
         // Blur (#69).
         self.blur_yields_to(request);
+        // Colours (#68).
+        if self.asked_of_colours(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -470,6 +479,11 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Colours (#68): carried out by `asked_of_colours`.
+            Request::Colours
+            | Request::SetColours(_)
+            | Request::DragColours(_)
+            | Request::ResetColours => {}
             // Transitions (#71).
             Request::TransitionSheet
             | Request::Transition(_)
@@ -728,6 +742,8 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        // Colours (#68).
+        self.follow_the_colours(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -841,7 +857,9 @@ impl Render for EditorView {
             .min_h_0()
             .gap_3()
             .child(preview.min_w_0())
-            .children(self.zoom_sheet_shown(open, cx));
+            .children(self.zoom_sheet_shown(open, cx))
+            // Colours (#68).
+            .children(self.colours_panel(cx));
         // Transitions (#71): its sheet, in the same place.
         let preview = preview.children(self.transition_sheet_shown(open, cx));
 
@@ -901,7 +919,9 @@ impl Render for EditorView {
             .child(self.zoom_tile(open, cx))
             // Blur (#69).
             .child(self.blur_tile(open, cx))
-            .children(self.blur_hint(open, cx));
+            .children(self.blur_hint(open, cx))
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx));
         // Transitions (#71).
         let tiles = tiles.child(self.transition_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));

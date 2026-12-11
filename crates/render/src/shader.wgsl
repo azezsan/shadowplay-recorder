@@ -106,7 +106,7 @@ fn shrink(in: Corner) -> @location(0) vec4<f32> {
 @fragment
 fn normal(in: Corner) -> @location(0) vec4<f32> {
     let colour = read(in.at);
-    return vec4<f32>(colour.rgb, 1.0);
+    return coloured(vec4<f32>(colour.rgb, 1.0));
 }
 
 // ---- HDR down to normal brightness ----
@@ -189,11 +189,33 @@ fn nits_to_screen(nits: vec3<f32>) -> vec4<f32> {
 @fragment
 fn pq(in: Corner) -> @location(0) vec4<f32> {
     let signal = read(in.at).rgb;
-    return nits_to_screen(pq_to_nits(signal));
+    return coloured(nits_to_screen(pq_to_nits(signal)));
 }
 
 @fragment
 fn hlg(in: Corner) -> @location(0) vec4<f32> {
     let signal = read(in.at).rgb;
-    return nits_to_screen(hlg_to_nits(signal));
+    return coloured(nits_to_screen(hlg_to_nits(signal)));
+}
+
+// ---- Colours (#68) ----
+//
+// The last thing done to every pixel, on the screen's signal: each of red,
+// green and blue becomes a weighted sum of the three plus a constant, cut
+// off at black and at white. The numbers are worked out by the core
+// (`recorder_core::edit::colours`), which holds every look and slider;
+// for a picture that is left alone they change nothing.
+
+struct Colours {
+    red: vec4<f32>,
+    green: vec4<f32>,
+    blue: vec4<f32>,
+}
+
+@group(1) @binding(0) var<uniform> colours: Colours;
+
+fn coloured(shown: vec4<f32>) -> vec4<f32> {
+    let pixel = vec4<f32>(shown.rgb, 1.0);
+    let made = vec3<f32>(dot(colours.red, pixel), dot(colours.green, pixel), dot(colours.blue, pixel));
+    return vec4<f32>(clamp(made, vec3<f32>(0.0), vec3<f32>(1.0)), shown.a);
 }

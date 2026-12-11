@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
+use recorder_core::edit::colours::Colours;
 use recorder_core::edit::transition::{Kind, Shown, Still};
 use recorder_core::edit::{self, Area};
 use recorder_media::{DecodeOptions, Decoded, Picture};
@@ -99,16 +100,30 @@ impl Transitions {
         let found = still.starts.as_secs_f64();
         let still_at = (shown.still.edit - (shown.still.source - found).max(0.0)).max(0.0);
         // Blur (#69): what is hidden then stays hidden in the still.
-        let (area, blurs) = edit.read(|edit| (edit.shown_area(still_at), edit.blurs_at(still_at)));
+        // Colours (#68): and it is in the colours of its own part.
+        let (area, blurs, colours) = edit.read(|edit| {
+            (
+                edit.shown_area(still_at),
+                edit.blurs_at(still_at),
+                edit.colours_at(still_at),
+            )
+        });
         let same = |drawn: &Drawn| {
-            drawn.key == key && drawn.area == area && drawn.blurs == blurs && drawn.size == size
+            drawn.key == key
+                && drawn.area == area
+                && drawn.blurs == blurs
+                && drawn.colours == colours
+                && drawn.size == size
         };
         if !self.drawn.as_ref().is_some_and(same) {
-            let frame = self.canvas.draw_blurred(&still, area, &blurs, size)?;
+            let frame = self
+                .canvas
+                .draw_dressed(&still, area, &blurs, &colours, size)?;
             self.drawn = Some(Drawn {
                 key,
                 area,
                 blurs,
+                colours,
                 size,
                 frame,
             });
@@ -131,6 +146,7 @@ struct Drawn {
     key: Key,
     area: Area,
     blurs: Vec<Area>,
+    colours: Colours,
     size: Size,
     frame: Picture,
 }

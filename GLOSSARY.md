@@ -463,6 +463,14 @@ _Avoid_: I-frame, sync point
 What makes a part show one area of its picture, filling the frame. It eases in at the part's start and out at its end.
 _Avoid_: Crop, magnify, punch-in
 
+**Colours**:
+How an edit makes the whole video, or one part, look: a look at a strength, and the manual sliders (brightness, contrast, saturation, warmth, tint). A part with colours of its own is shown in those in place of the video's.
+_Avoid_: Grade, colour correction, filter settings
+
+**Look**:
+A ready-made set of colours with a name, applied at a strength from nothing to all of it.
+_Avoid_: Filter, preset, LUT
+
 **Area**:
 The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
 _Avoid_: Region, rectangle, viewport
