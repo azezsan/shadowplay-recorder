@@ -148,7 +148,7 @@ const ASK_EVERY: Duration = Duration::from_secs(10);
 /// slept, or the app waited for a file to finish.
 const NOT_LOOKING: Duration = Duration::from_secs(5);
 /// How long the setup checklist's test recording is.
-const TEST_LENGTH: Duration = Duration::from_secs(5);
+const TEST_LENGTH: Duration = Duration::from_secs(10);
 /// The file beside the encoder memory that keeps each game's steps towards
 /// a lighter recording.
 const LIGHTER_FILE: &str = "lighter.json";
@@ -2307,6 +2307,8 @@ mod tests {
         broken: Vec<&'static str>,
         /// What the last short recording was asked for.
         short_video: Option<VideoSettings>,
+        /// How long the last test recording was asked to be.
+        short_length: Option<Duration>,
         /// The frame counters it sends after each progress.
         counts: Option<FrameCounts>,
         /// No encoder will record HDR.
@@ -2567,9 +2569,10 @@ mod tests {
             &mut self,
             _file: PathBuf,
             video: VideoSettings,
-            _length: Duration,
+            length: Duration,
         ) -> Result<ShortRecording, String> {
             self.0.borrow_mut().short_video = Some(video);
+            self.0.borrow_mut().short_length = Some(length);
             self.0.borrow().short.clone()
         }
     }
@@ -2678,6 +2681,7 @@ mod tests {
                 short: Err("not set up".into()),
                 broken: Vec::new(),
                 short_video: None,
+                short_length: None,
                 counts: None,
                 no_hdr: false,
                 keeping: None,
@@ -3757,6 +3761,16 @@ mod tests {
 
         assert_eq!(file, Ok(PathBuf::from("C:/Temp/test-recording-1.mp4")));
         assert_eq!(f.recorder.last_test_recording(), Some(&short));
+    }
+
+    #[test]
+    fn a_test_recording_lasts_ten_seconds() {
+        let mut f = Fixture::new();
+        f.run(1);
+
+        let _ = f.recorder.test_recording();
+
+        assert_eq!(f.wire.borrow().short_length, Some(Duration::from_secs(10)));
     }
 
     #[test]
