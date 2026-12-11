@@ -296,7 +296,10 @@ impl EditorView {
         if self.sliders.dragging {
             return;
         }
-        let speed = open.paced().find(|part| !part.is_hold()).map(|part| part.speed);
+        let speed = open
+            .paced()
+            .find(|part| !part.is_hold())
+            .map(|part| part.speed);
         let hold = open.chosen_hold().map(|(_, part)| part.hold);
         if self.sliders.followed == Some((speed, hold)) {
             return;
@@ -383,11 +386,9 @@ impl EditorView {
                                 .text_sm(),
                         ),
                 )
-                .child(
-                    div().id(HOLD_SLIDER).test_support().child(
-                        Slider::new(&self.sliders.hold).accessibility_label("How long it stays"),
-                    ),
-                );
+                .child(div().id(HOLD_SLIDER).test_support().child(
+                    Slider::new(&self.sliders.hold).accessibility_label("How long it stays"),
+                ));
         } else if let Some(first) = playing.first() {
             let speed = first.speed;
             let presets = PRESETS.iter().enumerate().map(|(place, preset)| {
@@ -400,23 +401,26 @@ impl EditorView {
                     false => button,
                 }
             });
-            sheet = sheet
-                .child(h_flex().gap_1().flex_wrap().children(presets))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(div().id(SPEED_SLIDER).test_support().flex_1().child(
-                            Slider::new(&self.sliders.speed).accessibility_label("Speed"),
-                        ))
-                        // As wide as its widest, so that the slider does not
-                        // move under the pointer that drags it.
-                        .child(
-                            h_flex().flex_none().w(px(44.)).justify_end().child(
-                                Label::new(speed_text(speed)).id(SPEED_VALUE).text_sm(),
+            sheet =
+                sheet
+                    .child(h_flex().gap_1().flex_wrap().children(presets))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().id(SPEED_SLIDER).test_support().flex_1().child(
+                                Slider::new(&self.sliders.speed).accessibility_label("Speed"),
+                            ))
+                            // As wide as its widest, so that the slider does not
+                            // move under the pointer that drags it.
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .w(px(44.))
+                                    .justify_end()
+                                    .child(Label::new(speed_text(speed)).id(SPEED_VALUE).text_sm()),
                             ),
-                        ),
-                );
+                    );
             // What only a chosen part has: a direction, and neighbours
             // to ease into.
             if !open.chosen.is_empty() {

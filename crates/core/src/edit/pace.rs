@@ -89,9 +89,7 @@ impl Run {
     pub fn source_at(&self, time: f64) -> f64 {
         let time = time.clamp(0.0, self.length);
         match self.way {
-            Way::Forward { from, to } if from == to => {
-                (self.source + from * time).min(self.until)
-            }
+            Way::Forward { from, to } if from == to => (self.source + from * time).min(self.until),
             Way::Forward { from, to } => {
                 let gained = (to - from) * time * time / (2.0 * self.length);
                 (self.source + from * time + gained).min(self.until)
@@ -199,7 +197,12 @@ fn part_runs(edit: &Edit) -> Vec<Vec<Run>> {
                 from: speed,
                 to: speed,
             };
-            run((steady_to - steady_from) / speed, steady_from, steady_to, way);
+            run(
+                (steady_to - steady_from) / speed,
+                steady_from,
+                steady_to,
+                way,
+            );
             if let Some((met, _, time)) = eased_out {
                 let way = Way::Forward {
                     from: speed,
@@ -341,9 +344,7 @@ impl Edit {
     /// leave one out for holding more than `longest` seconds.
     pub fn too_long_to_reverse(&self, places: &[usize], longest: f64) -> bool {
         (self.parts.iter().enumerate()).any(|(place, part)| {
-            places.contains(&place)
-                && part.plays_forward()
-                && part.length() > longest + 1e-9
+            places.contains(&place) && part.plays_forward() && part.length() > longest + 1e-9
         })
     }
 
@@ -602,8 +603,11 @@ mod tests {
 
         assert!(edit.hold(4.0));
 
-        let parts: Vec<(f64, f64, f64)> =
-            edit.parts.iter().map(|p| (p.start, p.end, p.hold)).collect();
+        let parts: Vec<(f64, f64, f64)> = edit
+            .parts
+            .iter()
+            .map(|p| (p.start, p.end, p.hold))
+            .collect();
         assert_eq!(parts, [(0.0, 4.0, 0.0), (4.0, 4.0, 2.0), (4.0, 10.0, 0.0)]);
         assert_eq!(edit.length(), 12.0);
         assert_eq!(edit.lengths(), [4.0, 2.0, 6.0]);

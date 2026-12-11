@@ -127,7 +127,9 @@ fn pitch(samples: &[f32]) -> f64 {
 }
 
 fn loudest(samples: &[f32]) -> f32 {
-    samples.iter().fold(0.0, |most, sample| most.max(sample.abs()))
+    samples
+        .iter()
+        .fold(0.0, |most, sample| most.max(sample.abs()))
 }
 
 /// The samples between two times of the result, in milliseconds.
@@ -168,7 +170,10 @@ fn pieces_as_recorded_come_out_as_the_parts_of_the_video_do() {
 #[test]
 fn a_piece_at_twice_the_speed_shows_its_pictures_in_half_the_time() {
     let file = six_seconds();
-    let mut decoder = open(&file, vec![at_speed(0, 2000, 2.0), at_speed(2000, 3000, 1.0)]);
+    let mut decoder = open(
+        &file,
+        vec![at_speed(0, 2000, 2.0), at_speed(2000, 3000, 1.0)],
+    );
 
     assert_eq!(decoder.facts().length, Duration::from_secs(2));
     let (pictures, _) = all(&mut decoder, Duration::ZERO);
@@ -325,7 +330,12 @@ fn a_speed_that_eases_from_one_to_another_runs_through_every_picture_once() {
     // As recorded, then closer and closer together, then a third apart.
     assert!(close(gaps[10], FRAME));
     assert!(gaps[30..88].windows(2).all(|pair| pair[1] <= pair[0]));
-    assert!(gaps[31] > gaps[87] * 2, "{:?} then {:?}", gaps[31], gaps[87]);
+    assert!(
+        gaps[31] > gaps[87] * 2,
+        "{:?} then {:?}",
+        gaps[31],
+        gaps[87]
+    );
     assert!(close(gaps[100], FRAME / 3));
     assert!(close(pictures[90].starts, Duration::from_secs(2)));
     // The second of the file that plays half-way through the ease: at
@@ -533,7 +543,11 @@ fn a_player_plays_the_pieces_by_the_sound_clock() {
             shown = picture;
         }
         let clock = player.position();
-        assert!(shown.at <= clock, "step {step}: {:?} at {clock:?}", shown.at);
+        assert!(
+            shown.at <= clock,
+            "step {step}: {:?} at {clock:?}",
+            shown.at
+        );
         let expected = match clock.as_millis() {
             0..1000 => RED,
             1000..2000 => GREEN,
@@ -564,8 +578,13 @@ fn a_player_plays_the_pieces_by_the_sound_clock() {
 fn a_paused_player_steps_through_a_slowed_piece_one_picture_at_a_time() {
     let file = six_seconds();
     let pieces = vec![at_speed(0, 1000, 1.0), at_speed(1000, 2000, 0.5)];
-    let player =
-        Player::open_paced(file.path(), PlayerOptions::default(), pieces, Box::new(|p| p)).unwrap();
+    let player = Player::open_paced(
+        file.path(),
+        PlayerOptions::default(),
+        pieces,
+        Box::new(|p| p),
+    )
+    .unwrap();
     let next = |what: &str| {
         let mut shown = None;
         until(what, || {

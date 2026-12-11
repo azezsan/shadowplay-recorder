@@ -610,4 +610,3 @@ mod tests {
         assert!(near(edit.blur_span(place), 5.0, 7.5));
     }
 }
-

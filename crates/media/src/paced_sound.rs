@@ -82,10 +82,12 @@ impl PacedSound {
         for piece in pieces.iter().filter(|piece| !piece.length.is_zero()) {
             let end = at + piece.length;
             let heard = matches!(piece.pace, Pace::Forward { .. });
-            let goes_on = stretches.last().is_some_and(|last| match last.heard.last() {
-                Some(before) => heard && before.piece.source.end == piece.source.start,
-                None => !heard,
-            });
+            let goes_on = stretches
+                .last()
+                .is_some_and(|last| match last.heard.last() {
+                    Some(before) => heard && before.piece.source.end == piece.source.start,
+                    None => !heard,
+                });
             if !goes_on {
                 stretches.push(Stretch {
                     time: at..at,
@@ -191,11 +193,18 @@ impl PacedSound {
     /// has given all of it.
     fn hear(&mut self) -> Result<(), Error> {
         let stretch = &self.stretches[self.place];
-        let source_end = stretch.heard.last().map_or(Duration::ZERO, |last| last.piece.source.end);
+        let source_end = stretch
+            .heard
+            .last()
+            .map_or(Duration::ZERO, |last| last.piece.source.end);
         if !self.begun {
             // Every track starts at the same frame of the result, give or
             // take rounding, so one place in the source serves them all.
-            let from = self.tracks.iter().map(|track| time(track.position, track.format)).max();
+            let from = self
+                .tracks
+                .iter()
+                .map(|track| time(track.position, track.format))
+                .max();
             let base = stretch.source_at(from.unwrap_or(stretch.time.start));
             self.reader.seek(base)?;
             for track in &mut self.tracks {

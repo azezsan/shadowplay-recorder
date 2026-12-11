@@ -35,8 +35,8 @@ use recorder_core::edit::export_options::{self as options, Format, Options, Reci
 use recorder_core::edit::{self, Edit};
 use recorder_core::platform::BelowNormal;
 use recorder_media::{
-    EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media,
-    PacedSound, PictureCodec, SoundFormat, copy_parts, encoders,
+    EncodeSettings, EncodedSound, FileEncoder, Finished, FrameRate, GifEncoder, Media, PacedSound,
+    PictureCodec, SoundFormat, copy_parts, encoders,
 };
 
 use crate::{EditFrames, Error, Renderer, Size};

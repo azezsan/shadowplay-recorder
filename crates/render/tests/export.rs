@@ -347,7 +347,10 @@ fn a_paced_edit_is_exported_as_long_as_it_plays_with_the_frames_of_its_preview()
         // The file's frame is that picture encoded once more, which
         // smears this test card's many sharp edges: alike on the whole.
         let apart = mean_apart(&exported[number as usize], &drawn);
-        assert!(apart < 3.0, "{name}: the export is {apart:.2} from the preview");
+        assert!(
+            apart < 3.0,
+            "{name}: the export is {apart:.2} from the preview"
+        );
         println!("{name}: {apart:.2}");
     }
     // Which is a close match: the frame of a neighbouring part is not.
@@ -377,7 +380,11 @@ fn each_sound_track_of_a_paced_export_is_as_long_as_its_picture() {
         samples.extend(sound.samples);
     }
     // Four seconds, give or take the encoder's own padding.
-    assert!(samples.len().abs_diff(4 * per_second) <= 2200 * 2, "{}", samples.len());
+    assert!(
+        samples.len().abs_diff(4 * per_second) <= 2200 * 2,
+        "{}",
+        samples.len()
+    );
     let loudest = |from: f64, to: f64| {
         let range = (from * per_second as f64) as usize..(to * per_second as f64) as usize;
         samples[range].iter().fold(0f32, |l, s| l.max(s.abs()))

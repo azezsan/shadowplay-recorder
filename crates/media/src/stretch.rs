@@ -255,9 +255,16 @@ mod tests {
             assert_eq!(result.len(), expected, "at {speed}");
             // Away from the two ends, where the sound fades in and out.
             let middle = &result[result.len() / 8..result.len() * 7 / 8];
-            assert!((pitch(middle) - 440.0).abs() < 6.0, "at {speed}: {}", pitch(middle));
+            assert!(
+                (pitch(middle) - 440.0).abs() < 6.0,
+                "at {speed}: {}",
+                pitch(middle)
+            );
             let (was, is) = (loudness(&original), loudness(middle));
-            assert!((is / was - 1.0).abs() < 0.15, "at {speed}: {was} became {is}");
+            assert!(
+                (is / was - 1.0).abs() < 0.15,
+                "at {speed}: {was} became {is}"
+            );
         }
     }
 
@@ -311,7 +318,11 @@ mod tests {
             at += stretcher.hop_size() as f64 * 2.0;
         }
 
-        assert!(stretcher.input.len() < RATE as usize, "{}", stretcher.input.len());
+        assert!(
+            stretcher.input.len() < RATE as usize,
+            "{}",
+            stretcher.input.len()
+        );
         stretcher.reset();
         assert_eq!(stretcher.pushed(), 0);
     }

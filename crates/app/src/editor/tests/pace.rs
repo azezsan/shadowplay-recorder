@@ -20,7 +20,11 @@ fn is_checked(id: &'static str, cx: &mut TestAppContext) -> bool {
 }
 
 /// Where on the slider in `area` a share of its way along is.
-fn along(area: &'static str, share: f32, cx: &mut TestAppContext) -> gpui_kit::Point<gpui_kit::Pixels> {
+fn along(
+    area: &'static str,
+    share: f32,
+    cx: &mut TestAppContext,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
     in_window(cx, |window, _| {
         let bounds = window.within(area).find("slider-bar-container").bounds();
         point(bounds.left() + bounds.size.width * share, bounds.center().y)
@@ -317,7 +321,8 @@ fn an_edit_s_speeds_are_in_its_draft(cx: &mut TestAppContext) {
     click(preset_id(HALF), cx);
     click(REVERSE, cx);
 
-    cx.executor().advance_clock(crate::editor::drafts::SAVE_AFTER);
+    cx.executor()
+        .advance_clock(crate::editor::drafts::SAVE_AFTER);
     cx.run_until_parked();
 
     let draft = f.files.drafts.of(&video, Duration::from_secs(4)).unwrap();

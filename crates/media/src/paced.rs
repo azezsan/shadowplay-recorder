@@ -99,7 +99,10 @@ impl Piece {
                 let whole = (from + to) / 2.0 * length;
                 self.source.start + seconds((span * area / whole).min(span))
             }
-            Pace::Backward => self.source.end.saturating_sub(seconds(span * time / length)),
+            Pace::Backward => self
+                .source
+                .end
+                .saturating_sub(seconds(span * time / length)),
             Pace::Hold => self.source.start,
         }
     }
@@ -110,7 +113,10 @@ impl Piece {
         if span <= 0.0 {
             return Duration::ZERO;
         }
-        let gone = source.saturating_sub(self.source.start).as_secs_f64().min(span);
+        let gone = source
+            .saturating_sub(self.source.start)
+            .as_secs_f64()
+            .min(span);
         let time = match self.pace {
             Pace::Forward { from, to } if from != to => {
                 // The other way round: the time t at which the area under
@@ -135,7 +141,8 @@ fn seconds(seconds: f64) -> Duration {
 /// the file, is left out.
 fn playable(pieces: Vec<Piece>) -> Vec<Piece> {
     let plays = |piece: &Piece| {
-        !piece.length.is_zero() && (piece.pace == Pace::Hold || piece.source.start < piece.source.end)
+        !piece.length.is_zero()
+            && (piece.pace == Pace::Hold || piece.source.start < piece.source.end)
     };
     pieces.into_iter().filter(plays).collect()
 }
@@ -335,7 +342,8 @@ impl Pictures {
             let height = u64::from(picture.height) * width / u64::from(picture.width.max(1));
             width * height.max(1) * 4
         });
-        let at_once = (BACKWARD_BYTES / bytes).clamp(BACKWARD_PICTURES.start, BACKWARD_PICTURES.end);
+        let at_once =
+            (BACKWARD_BYTES / bytes).clamp(BACKWARD_PICTURES.start, BACKWARD_PICTURES.end);
         Ok(Self {
             media: media.clone(),
             options,
@@ -457,7 +465,8 @@ impl Pictures {
             }
             // A picture already on show when the stretch begins belongs
             // to the stretch before, unless there is none.
-            if begins > piece.source.start && read.first().is_some_and(|first| first.starts < begins)
+            if begins > piece.source.start
+                && read.first().is_some_and(|first| first.starts < begins)
             {
                 read.remove(0);
             }
