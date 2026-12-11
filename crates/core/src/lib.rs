@@ -44,3 +44,7 @@ pub mod tail;
 pub mod test_recording;
 pub mod tray;
 pub mod update;
+// The player's extras and the picture viewer (#41).
+pub mod pictures;
+pub mod seek_bar;
+pub mod sound_choice;

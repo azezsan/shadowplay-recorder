@@ -49,6 +49,9 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
+  # The clipboard, for a picture copied with its file (#41).
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
 ] }
 # Named by the code `windows::core::implement` writes, for the watch the
 # Recycle Bin call hands the shell. The version `windows` 0.62 is built on.
