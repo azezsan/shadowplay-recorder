@@ -147,6 +147,23 @@ impl SettingsStore {
     }
 }
 
+// Controller buttons (#87).
+impl SettingsStore {
+    /// Saves changed controller combinations, leaving every other setting
+    /// as it is saved. The Hotkeys page checks one before it gets here.
+    pub fn save_controller_buttons(
+        &mut self,
+        controller_buttons: recorder_core::controller::Combinations,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveError> {
+        let settings = Settings {
+            controller_buttons,
+            ..self.saved.clone()
+        };
+        self.keep(settings, cx)
+    }
+}
+
 #[cfg(test)]
 pub mod testing {
     use std::cell::RefCell;

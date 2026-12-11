@@ -111,6 +111,13 @@ pub struct Settings {
     /// window does not show it.
     #[specta(skip)]
     pub quality: Quality,
+
+    // Controller buttons (#87).
+    /// The controller combination of every action. Changed on the Hotkeys
+    /// page, one at a time, and not part of the settings page's draft. The
+    /// new app's.
+    #[specta(skip)]
+    pub controller_buttons: crate::controller::Combinations,
 }
 
 impl Default for Settings {
@@ -134,6 +141,8 @@ impl Default for Settings {
 
             holds_game_folders: false,
             quality: Quality::default(),
+
+            controller_buttons: crate::controller::Combinations::none(),
         }
     }
 }
@@ -577,6 +586,9 @@ impl Draft {
             // Set once by the app, never by the window.
             holds_game_folders: saved.holds_game_folders,
             quality,
+
+            // Not the draft's: see the field.
+            controller_buttons: saved.controller_buttons.clone(),
         }
         .normalized();
         if !refusals.iter().any(|r| r.field == Field::ReserveGb) {
@@ -1387,6 +1399,34 @@ mod tests {
         assert_eq!(
             Settings::load(&path).hotkeys,
             crate::hotkeys::Hotkeys::default()
+        );
+    }
+
+    // Controller buttons (#87).
+    #[test]
+    fn controller_combinations_are_kept_in_the_settings_file_and_out_of_the_draft() {
+        use crate::hotkeys::Action;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings
+            .controller_buttons
+            .set(Action::Record, "LB+RB+A".parse().ok())
+            .unwrap();
+        settings.save(&path).unwrap();
+
+        assert_eq!(Settings::load(&path), settings);
+        // The settings page's draft leaves them as they are saved.
+        let checked = Draft::of(&Settings::default())
+            .check(&settings, |_| None)
+            .unwrap();
+        assert_eq!(checked.controller_buttons, settings.controller_buttons);
+        // A file from before there were any has none.
+        fs::write(&path, r#"{"stopDelaySeconds": 5}"#).unwrap();
+        assert_eq!(
+            Settings::load(&path).controller_buttons,
+            crate::controller::Combinations::none()
         );
     }
 }

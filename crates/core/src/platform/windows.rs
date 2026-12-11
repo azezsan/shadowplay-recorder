@@ -1118,3 +1118,24 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     }
     pressed
 }
+
+/// What XInput says of the controller in place `slot`, of four: the bits of
+/// its buttons and how far the left and the right trigger are pulled.
+/// `None` when no controller is there. XInput answers whichever program is
+/// in front. Asking an empty place is slow, so the caller asks one rarely.
+pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
+    use windows::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
+
+    let slot = u32::try_from(slot).ok()?;
+    let mut state = XINPUT_STATE::default();
+    // SAFETY: `state` is a valid place to write one state, and nothing is
+    // kept of it after the call. A place XInput does not have is an error
+    // code, as an empty one is.
+    let result = unsafe { XInputGetState(slot, &mut state) };
+    // Zero is ERROR_SUCCESS; an empty place is ERROR_DEVICE_NOT_CONNECTED.
+    (result == 0).then_some((
+        state.Gamepad.wButtons.0,
+        state.Gamepad.bLeftTrigger,
+        state.Gamepad.bRightTrigger,
+    ))
+}

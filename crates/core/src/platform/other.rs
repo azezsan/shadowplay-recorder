@@ -181,3 +181,7 @@ pub fn unregister_hotkey(_id: i32) {}
 pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
+
+pub fn controller_state(_slot: usize) -> Option<(u16, u8, u8)> {
+    None
+}
