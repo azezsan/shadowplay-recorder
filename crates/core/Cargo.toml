@@ -56,6 +56,8 @@ windows = { version = "0.62", features = [
   # A file on the clipboard, for sharing.
   "Win32_System_DataExchange",
   "Win32_System_Memory",
+  # A file dragged into another app (`docs/apis/drag-out.md`).
+  "Win32_System_Ole",
 ] }
 # Named by the code `windows::core::implement` writes, for the watch the
 # Recycle Bin call hands the shell. The version `windows` 0.62 is built on.

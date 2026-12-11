@@ -1349,3 +1349,35 @@ pub fn controller_state(slot: usize) -> Option<(u16, u8, u8)> {
         state.Gamepad.bRightTrigger,
     ))
 }
+
+// Sharing: a file dragged into another app (#50). See
+// `docs/apis/drag-out.md`.
+
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    use windows::Win32::System::Com::IDataObject;
+    use windows::Win32::System::Ole::{
+        DROPEFFECT_COPY, DROPEFFECT_NONE, OleInitialize, OleUninitialize,
+    };
+    use windows::Win32::UI::Shell::{BHID_DataObject, SHDoDragDrop};
+
+    let failed = |e: windows::core::Error| io::Error::other(e.message());
+    let path = wide(file);
+    // SAFETY: OLE is counted for each thread. The window's thread has it
+    // already, for files dropped into the window, and then this only adds
+    // one to the count; either way it is given back below.
+    unsafe { OleInitialize(None) }.map_err(failed)?;
+    // SAFETY: `path` ends in a zero and outlives the calls. The shell's
+    // own description of the file is what Explorer drags, and the shell
+    // supplies the drop source and the picture under the pointer. Only a
+    // copy is offered, so no app can move the file away.
+    let dropped = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None)
+            .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+            .and_then(|data| SHDoDragDrop(None, &data, None, DROPEFFECT_COPY))
+    };
+    // SAFETY: pairs with the `OleInitialize` above, on the same thread.
+    unsafe { OleUninitialize() };
+    dropped
+        .map(|effect| effect != DROPEFFECT_NONE)
+        .map_err(failed)
+}

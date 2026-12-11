@@ -429,3 +429,17 @@ impl crate::controller::Pads for Controllers {
         ))
     }
 }
+
+// Sharing: a file dragged into another app (#50).
+
+/// Starts the system's drag of `file`, with the mouse button that is
+/// down, and returns when the user has let go: `true` if another app took
+/// the file, `false` if the drag was given up. The app it is dropped on
+/// gets a copy; the file stays. See `docs/apis/drag-out.md`.
+///
+/// Call it on the thread that owns the window, while the button is still
+/// down. It does not return until the drag is over. Off Windows there is
+/// no such drag.
+pub fn drag_file_out(file: &Path) -> io::Result<bool> {
+    imp::drag_file_out(file)
+}
