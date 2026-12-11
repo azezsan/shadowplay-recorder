@@ -649,7 +649,10 @@ mod tests {
             engine,
             &[Command::Start {
                 file: "a.mp4".into(),
-                video: VideoSettings { attempts: ways },
+                video: VideoSettings {
+                    attempts: ways,
+                    lighter: false,
+                },
             }],
         );
 

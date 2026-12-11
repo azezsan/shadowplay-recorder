@@ -17,6 +17,7 @@ pub mod engine;
 pub mod game;
 pub mod hotkeys;
 pub mod library;
+pub mod lighter;
 pub mod marks;
 pub mod mp4;
 pub mod notices;
