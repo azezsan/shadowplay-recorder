@@ -35,7 +35,13 @@ impl Fixture {
 fn preview_colour(x: f32, y: f32, cx: &mut TestAppContext) -> Option<[u8; 3]> {
     in_window(cx, |_, cx| {
         let editor = crate::editor::zoom::shown_editor(cx)?;
-        let picture = editor.read(cx).open.as_ref()?.playback.as_ref()?.picture()?;
+        let picture = editor
+            .read(cx)
+            .open
+            .as_ref()?
+            .playback
+            .as_ref()?
+            .picture()?;
         let size = picture.size(0);
         let (width, height) = (size.width.0 as usize, size.height.0 as usize);
         let at = ((height as f32 * y) as usize * width + (width as f32 * x) as usize) * 4;

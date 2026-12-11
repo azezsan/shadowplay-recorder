@@ -104,9 +104,8 @@ fn close(a: &Picture, b: &Picture) -> bool {
 fn an_area_of_a_picture_fills_the_frame() {
     let picture = quarters();
     let mut canvas = renderer().canvas();
-    let corners = |frame: &Picture| {
-        [(4, 4), (59, 4), (4, 43), (59, 43)].map(|(x, y)| colour_at(frame, x, y))
-    };
+    let corners =
+        |frame: &Picture| [(4, 4), (59, 4), (4, 43), (59, 43)].map(|(x, y)| colour_at(frame, x, y));
 
     let all = canvas.draw(&picture, Size::new(64, 48)).unwrap();
     let green = canvas
@@ -189,7 +188,10 @@ fn the_preview_follows_the_edit_as_it_is_changed() {
 
     looks_like(&preview.draw(&picture, size).unwrap(), "bars-320x240");
     shown.set(zoomed(file.path(), TOP_RIGHT));
-    looks_like(&preview.draw(&picture, size).unwrap(), "bars-zoomed-320x240");
+    looks_like(
+        &preview.draw(&picture, size).unwrap(),
+        "bars-zoomed-320x240",
+    );
     shown.set(whole(file.path()));
     looks_like(&preview.draw(&picture, size).unwrap(), "bars-320x240");
 }
@@ -213,6 +215,12 @@ fn an_export_of_a_zoomed_edit_holds_the_frames_the_preview_showed() {
     looks_like_once_encoded(&decoded(&written, EASING), "bars-zoom-easing-320x240");
     looks_like_once_encoded(&decoded(&written, ZOOMED), "bars-zoomed-320x240");
     // And they are different pictures: the tolerance does not hide a zoom.
-    assert!(!close(&decoded(&written, ZOOMED), &decoded(&written, EASING)));
-    assert!(!close(&decoded(&written, EASING), &decoded(&written, Duration::ZERO)));
+    assert!(!close(
+        &decoded(&written, ZOOMED),
+        &decoded(&written, EASING)
+    ));
+    assert!(!close(
+        &decoded(&written, EASING),
+        &decoded(&written, Duration::ZERO)
+    ));
 }

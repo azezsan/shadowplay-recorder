@@ -179,12 +179,7 @@ impl Canvas {
 }
 
 impl Source {
-    fn new(
-        renderer: &Renderer,
-        size: Size,
-        hdr: Option<HdrSignal>,
-        shown: &wgpu::Buffer,
-    ) -> Self {
+    fn new(renderer: &Renderer, size: Size, hdr: Option<HdrSignal>, shown: &wgpu::Buffer) -> Self {
         let card = &*renderer.0;
         let texture = card.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),

@@ -381,6 +381,18 @@ _Avoid_: Script, recipe, flow
 Leaving the post to the user, with the site window up, after a required step ran out of time.
 _Avoid_: Fallback, manual mode
 
+**Account**:
+A site's sign-in as the accounts page shows it: connected, not connected, checking, or needing a sign-in again. The sign-in itself is in the site's profile folder; the app keeps one word about it.
+_Avoid_: Login, session, credentials
+
+**Caption**:
+The text a post goes out with. Its box starts with a hashtag made from the game's name and the user's saved hashtags.
+_Avoid_: Description, message
+
+**Status line**:
+The line under the main window's pages that follows the post in progress, with Cancel. The share panel shows the same line.
+_Avoid_: Progress bar, toast, banner
+
 ### Editing
 
 **Edit**:
@@ -410,6 +422,14 @@ _Avoid_: Ranges, content
 **Key frame**:
 A picture in a video file that can be decoded by itself. A copy without re-encoding can only begin on one.
 _Avoid_: I-frame, sync point
+
+**Zoom**:
+What makes a part show one area of its picture, filling the frame. It eases in at the part's start and out at its end.
+_Avoid_: Crop, magnify, punch-in
+
+**Area**:
+The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
+_Avoid_: Region, rectangle, viewport
 
 **Export**:
 The video file written from an edit.

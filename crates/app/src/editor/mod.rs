@@ -14,6 +14,8 @@
 //!   again only when a change moves footage: a cut that removes nothing
 //!   changes no picture.
 //! - `export` makes the file on a thread of its own.
+//! - `drafts` saves the edit by itself, offers it again when the video is
+//!   reopened, and asks before work is left.
 //!
 //! What later tickets add goes here: a tile is one entry in the row of
 //! tiles and one `Request`, a track is one more row under the parts, and
@@ -22,6 +24,8 @@
 mod export;
 #[cfg(test)]
 mod tests;
+// Drafts (#62).
+pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
 
@@ -152,6 +156,8 @@ struct Open {
     /// The export being made.
     job: Option<Job>,
     said: Option<Said>,
+    // Drafts (#62).
+    drafting: drafts::Drafting,
 
     // ---- Zoom (#66) ----
     /// The edit as the preview draws it, shared with the preview's
@@ -276,11 +282,13 @@ impl EditorView {
                 (Duration::ZERO, Some(e))
             }
         };
-        let edit = Edit::of(&video, length);
+        let untouched = Edit::of(&video, length);
+        let draft = self.files.drafts.of(&video, length);
         let mut open = Open {
-            shown: ShownEdit::new(edit.clone()),
+            drafting: drafts::Drafting::of(&untouched, draft),
+            shown: ShownEdit::new(untouched.clone()),
             zoom: None,
-            history: History::new(edit),
+            history: History::new(untouched),
             video,
             title,
             error,
@@ -305,6 +313,7 @@ impl EditorView {
         let Some(open) = self.open.take() else {
             return;
         };
+        open.keep_draft(&self.files);
         // Dropping the job cancels it.
         drop(open.job);
         if let Some(playback) = open.playback {
@@ -325,6 +334,9 @@ impl EditorView {
     /// anything is done in the editor.
     pub fn ask(&mut self, request: Request, cx: &mut Context<Self>) {
         cx.notify();
+        if self.asked_a_question(request, cx) {
+            return;
+        }
         let Some(open) = &mut self.open else {
             return;
         };
@@ -420,6 +432,7 @@ impl EditorView {
             // Zoom (#66): the same footage, drawn another way.
             open.show();
         }
+        self.save_soon(cx);
         cx.notify();
     }
 
@@ -453,6 +466,7 @@ impl EditorView {
             return;
         }
         open.said = None;
+        open.export_begins();
         open.job = Some(Job::start(open.history.edit().clone()));
         self.follow_the_job(cx);
         cx.notify();
@@ -497,6 +511,9 @@ impl EditorView {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 log::info!("exported {name:?}, {how}");
                 self.files.index(|index| index.made(&file, Kind::Export));
+                if let Some(open) = &mut self.open {
+                    open.export_made(&self.files);
+                }
                 self.free_up(&file, cx);
                 Said::Saved(format!("Saved as {name}"))
             }
@@ -669,7 +686,7 @@ impl Render for EditorView {
                     .ghost()
                     .icon(IconName::ArrowLeft)
                     .accessibility_label("Back")
-                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),
             )
             .child(
                 Label::new(format!("Edit {}", open.title))
@@ -824,6 +841,7 @@ impl Render for EditorView {
                     .child(tiles)
                     .children(timeline),
             )
+            .children(self.question(cx))
             .into_any_element()
     }
 }

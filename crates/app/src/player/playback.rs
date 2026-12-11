@@ -278,7 +278,10 @@ impl Playback {
         let finish = match &renderer {
             Some(renderer) => {
                 let mut canvas = EditCanvas::new(renderer, shown.clone());
-                finished_by(move |picture, size| canvas.draw(picture, size), room.clone())
+                finished_by(
+                    move |picture, size| canvas.draw(picture, size),
+                    room.clone(),
+                )
             }
             None => Box::new(|picture| picture),
         };

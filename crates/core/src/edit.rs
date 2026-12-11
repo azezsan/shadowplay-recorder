@@ -14,6 +14,8 @@
 //! - `export` says how an edit is written to a file (copied or encoded) and
 //!   under which name.
 //! - `keys` is what each key asks of the editor.
+//! - `drafts` keeps the edit of each video that was not exported, to be
+//!   offered again when the video is reopened.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
 //!
@@ -25,6 +27,8 @@
 pub mod export;
 mod history;
 pub mod keys;
+// Drafts (#62).
+pub mod drafts;
 // Zoom (#66).
 pub mod zoom;
 

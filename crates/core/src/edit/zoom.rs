@@ -226,8 +226,14 @@ mod tests {
     #[test]
     fn a_picked_zoom_shows_the_middle_of_the_picture() {
         assert!(same(Area::times(2.0), area(0.25, 0.25, 0.5, 0.5)));
-        assert!(same(Area::times(1.5), area(1. / 6., 1. / 6., 2. / 3., 2. / 3.)));
-        assert!(same(Area::times(3.0), area(1. / 3., 1. / 3., 1. / 3., 1. / 3.)));
+        assert!(same(
+            Area::times(1.5),
+            area(1. / 6., 1. / 6., 2. / 3., 2. / 3.)
+        ));
+        assert!(same(
+            Area::times(3.0),
+            area(1. / 3., 1. / 3., 1. / 3., 1. / 3.)
+        ));
         assert_eq!(TIMES, [1.5, 2.0, 3.0]);
         assert!((Area::times(3.0).enlarged() - 3.0).abs() < 1e-9);
     }
@@ -402,6 +408,23 @@ mod tests {
         assert_eq!(edit.shown_area(4.0), Area::WHOLE);
         assert!(same(edit.shown_area(3.0), Area::times(2.0)));
         assert!(same(edit.shown_area(5.0), Area::times(2.0)));
+    }
+
+    #[test]
+    fn a_draft_keeps_its_zoom() {
+        use std::time::UNIX_EPOCH;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let video = dir.path().join("a.mp4");
+        std::fs::write(&video, b"a video").unwrap();
+        let drafts = crate::edit::drafts::Drafts::in_folder(&dir.path().join("drafts"));
+        let mut edit = Edit::of(&video, Duration::from_secs(10));
+        edit.split(4.0);
+        edit.zoom(&[1], Some(Area::drawn((0.1, 0.2), (0.4, 0.3))));
+
+        drafts.save(&edit, UNIX_EPOCH).unwrap();
+
+        assert_eq!(drafts.of(&video, Duration::from_secs(10)), Some(edit));
     }
 
     #[test]
