@@ -25,6 +25,9 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+// #50: what dragging a video into another app hands over.
+pub mod drag;
+
 /// The shortest part that can be shared.
 pub const SHORTEST: Duration = Duration::from_secs(1);
 /// How many thumbnails the trim strip shows.
