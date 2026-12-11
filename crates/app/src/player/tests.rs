@@ -481,7 +481,10 @@ fn a_video_plays_to_its_end_and_stops_there(cx: &mut TestAppContext) {
 
     until("reached the end", cx, |cx| shown(TIME, cx) == "0:02 / 0:02");
 
-    assert_eq!(name(PLAY, cx), "Play");
+    // The time reads the end a moment before the last picture has had its
+    // turn, which is when the player stops.
+    until("stopped", cx, |cx| name(PLAY, cx) == "Play");
+    assert_eq!(shown(TIME, cx), "0:02 / 0:02");
 }
 
 #[gpui_kit::test]
