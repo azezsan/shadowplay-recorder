@@ -24,7 +24,7 @@
 //!
 //! The sound is the edit's as the media crate mixes it
 //! (`recorder_media::EditSound`, #70): levels, fades, added sounds and
-//! joined clips, with no click at a cut. The preview plays the same mix
+//! joined videos, with no click at a cut. The preview plays the same mix
 //! ([`sound_plan`] is what both are given), so what is heard while editing
 //! is what the file holds. The first track written is the mix, and each
 //! track after it is the source's track of that place at its own level.
@@ -509,7 +509,7 @@ impl Encoding {
     }
 }
 
-// ---- Sound and joined clips (#70) ----
+// ---- Sound and joined videos (#70) ----
 
 /// What `edit` sounds like, for the media crate to mix: the same for the
 /// preview and the export. Reads how many sound tracks each video has.

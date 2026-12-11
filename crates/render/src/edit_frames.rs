@@ -55,7 +55,8 @@ impl EditFrames {
         // The parts as one video, each at its own speed and in its own
         // direction (#64), from every video the edit holds (#70): every
         // time from here on is a time in the edit.
-        let decoder = EditDecoder::open(crate::clips(edit), SoundPlan::none(), options, None)?;
+        let decoder =
+            EditDecoder::open(crate::video_pieces(edit), SoundPlan::none(), options, None)?;
         Ok(Self {
             canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,

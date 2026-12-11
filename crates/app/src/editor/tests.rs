@@ -521,7 +521,7 @@ mod blur;
 mod colours;
 // Transitions (#71).
 mod transitions;
-// Sound and joined clips (#70).
+// Sound and joined videos (#70).
 mod sound;
 // Text (#65).
 mod text;

@@ -38,7 +38,7 @@
 //! # Adding a column
 //!
 //! Append one `ALTER TABLE items ADD COLUMN …` to [`MIGRATIONS`]; never
-//! edit an entry that has shipped. The database's `user_version` counts the
+//! edit an entry that has shipped. The index file's `user_version` counts the
 //! entries applied, so each runs once on every computer. Then decide which
 //! of the two kinds the column is: a cached fact goes next to `length`
 //! (cleared in `forget_facts`, written in [`Index::remember`]); something
@@ -56,7 +56,7 @@ use super::{Facts, File, Item, Kind, kind_by_name, match_id_in_name, millis, tit
 // #58: the temporary links.
 mod links;
 
-/// Each entry changes the database once, in order. See the module's doc
+/// Each entry changes the index once, in order. See the module's doc
 /// comment before adding one.
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE items (
@@ -124,8 +124,8 @@ impl Index {
 
     /// An index that is gone when it is dropped.
     pub fn in_memory() -> Self {
-        let db = Connection::open_in_memory().expect("SQLite can open a database in memory");
-        Self::migrated(db).expect("the migrations run on an empty database")
+        let db = Connection::open_in_memory().expect("SQLite can open an index in memory");
+        Self::migrated(db).expect("the migrations run on an empty index")
     }
 
     fn open_at(file: &Path) -> rusqlite::Result<Self> {
@@ -696,7 +696,7 @@ mod tests {
         let mut f = Fixture::new();
         f.put("a.mp4", b"1");
         f.index = Index::in_memory();
-        fs::write(f.index_file(), b"this is not a database, not even nearly").unwrap();
+        fs::write(f.index_file(), b"this is not an index, not even nearly").unwrap();
 
         f.reopen();
         let item = f.item("a.mp4");

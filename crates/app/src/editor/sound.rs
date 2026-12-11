@@ -140,7 +140,7 @@ pub(super) fn card_note(edit: &Edit, part: &Part) -> String {
     if part.levels.is_some() {
         note += ", own sound";
     }
-    if part.clip != 0 {
+    if part.video != 0 {
         let stem = edit.file_of(part).file_stem().unwrap_or_default();
         note += &format!(", from {}", stem.to_string_lossy());
     }
@@ -362,13 +362,13 @@ impl EditorView {
     }
 
     /// Asks for a file, then adds it as a sound at the playhead or joins
-    /// it as a clip at the end.
-    fn pick(&mut self, clip: bool, cx: &mut Context<Self>) {
+    /// it as a joined video at the end.
+    fn pick(&mut self, join: bool, cx: &mut Context<Self>) {
         #[cfg(test)]
         {
             let picked = cx.try_global::<PickedFile>().map(|picked| picked.0.clone());
             if let Some(file) = picked {
-                self.add(&file, clip, cx);
+                self.add(&file, join, cx);
             }
         }
         #[cfg(not(test))]
@@ -377,7 +377,7 @@ impl EditorView {
                 files: true,
                 directories: false,
                 multiple: false,
-                prompt: Some(if clip { "Add clip" } else { "Add sound" }.into()),
+                prompt: Some(if join { "Add clip" } else { "Add sound" }.into()),
             });
             cx.spawn(async move |this, cx| {
                 let Ok(Ok(Some(paths))) = picked.await else {
@@ -386,22 +386,22 @@ impl EditorView {
                 let Some(file) = paths.into_iter().next() else {
                     return;
                 };
-                let _ = this.update(cx, |this, cx| this.add(&file, clip, cx));
+                let _ = this.update(cx, |this, cx| this.add(&file, join, cx));
             })
             .detach();
         }
     }
 
     /// Adds `file` as a sound at the playhead, or joins it at the end as
-    /// a clip. What cannot be read is said, and nothing changes.
-    fn add(&mut self, file: &Path, clip: bool, cx: &mut Context<Self>) {
+    /// a joined video. What cannot be read is said, and nothing changes.
+    fn add(&mut self, file: &Path, join: bool, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else {
             return;
         };
         let read = recorder_media::open(file).map_err(|e| e.to_string());
         let facts = read.and_then(|media| {
             let facts = media.facts().clone();
-            match clip {
+            match join {
                 true if facts.picture.is_none() => Err("it has no picture".to_string()),
                 false if facts.sound_tracks.is_empty() => Err("it has no sound".to_string()),
                 _ if facts.length.is_zero() => Err("it is empty".to_string()),
@@ -411,7 +411,7 @@ impl EditorView {
         let facts = match facts {
             Ok(facts) => facts,
             Err(e) => {
-                let what = if clip {
+                let what = if join {
                     "The video could not be joined"
                 } else {
                     "The sound could not be added"
@@ -423,7 +423,7 @@ impl EditorView {
             }
         };
         let file = file.to_path_buf();
-        if clip {
+        if join {
             self.change(
                 |history| history.change(|edit| _ = edit.join(&file, facts.length)),
                 cx,

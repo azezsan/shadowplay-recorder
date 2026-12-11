@@ -52,7 +52,7 @@ pub mod chips;
 
 // Export options (#63).
 pub mod export_options;
-// Sound and joined clips (#70).
+// Sound and joined videos (#70).
 pub mod sound;
 
 // Transitions (#71).
@@ -112,7 +112,7 @@ pub struct Edit {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<sound::AddedSound>,
     /// The other videos joined at the end, in the order they were joined.
-    /// A part says which one it is a stretch of with its `clip`.
+    /// A part says which one it is a stretch of with its `video`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub joined: Vec<PathBuf>,
     // ---- Text (#65) ----
@@ -173,8 +173,9 @@ pub struct Part {
     pub levels: Option<sound::Levels>,
     /// The video the part is a stretch of: 0 is the edit's source, and
     /// any other number counts into [`Edit::joined`] from one.
-    #[serde(default, skip_serializing_if = "sound::is_the_source")]
-    pub clip: usize,
+    /// Named `clip` in a saved draft.
+    #[serde(default, skip_serializing_if = "sound::is_the_source", rename = "clip")]
+    pub video: usize,
 }
 
 impl Part {
@@ -191,7 +192,7 @@ impl Part {
             colours: None,
             transition: None,
             levels: None,
-            clip: 0,
+            video: 0,
         }
     }
 
@@ -323,15 +324,17 @@ impl Edit {
     /// removed nothing, nothing shows.
     pub fn footage(&self) -> Vec<Range<Duration>> {
         let mut footage: Vec<Range<Duration>> = Vec::new();
-        // Joined clips (#70): footage of two videos is never one stretch.
-        let mut clip = 0;
+        // Joined videos (#70): footage of two videos is never one stretch.
+        let mut video = 0;
         for part in &self.parts {
             let range = part.range();
             match footage.last_mut() {
-                Some(last) if last.end == range.start && clip == part.clip => last.end = range.end,
+                Some(last) if last.end == range.start && video == part.video => {
+                    last.end = range.end
+                }
                 _ => footage.push(range),
             }
-            clip = part.clip;
+            video = part.video;
         }
         footage
     }

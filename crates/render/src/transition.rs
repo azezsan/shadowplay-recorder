@@ -71,7 +71,7 @@ impl Transitions {
         size: Size,
     ) -> Result<Picture, Error> {
         let at = picture.starts.as_secs_f64();
-        // Joined clips (#70): a still is decoded from the video its part
+        // Joined videos (#70): a still is decoded from the video its part
         // is of.
         let file_of = |edit: &recorder_core::edit::Edit, still: Still| {
             edit.file_of(&edit.parts[edit.part_at(still.edit)])

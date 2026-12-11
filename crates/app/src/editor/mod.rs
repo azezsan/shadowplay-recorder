@@ -40,7 +40,7 @@ pub mod blur;
 pub mod colours;
 // Transitions (#71).
 pub mod transitions;
-// Sound and joined clips (#70).
+// Sound and joined videos (#70).
 pub mod sound;
 // Text (#65).
 pub mod text;
@@ -206,7 +206,7 @@ struct Open {
     /// The transitions sheet, while it is open.
     transitions: Option<transitions::Sheet>,
 
-    // ---- Sound and joined clips (#70) ----
+    // ---- Sound and joined videos (#70) ----
     /// The sound sheet, and what the preview plays: see `sound`.
     sound: sound::Tool,
     // ---- Text (#65) ----
@@ -278,7 +278,7 @@ impl Open {
         }
         self.runs = self.history.edit().runs();
         self.shown.set(self.edit_to_show());
-        // Sound and joined clips (#70): the edit's pictures, each at its
+        // Sound and joined videos (#70): the edit's pictures, each at its
         // pace (#64) and from every video it holds, with its sound mixed.
         self.sound_previewed();
         match Playback::open_edit(self.history.edit(), &self.shown, cx) {
@@ -653,7 +653,7 @@ impl EditorView {
         // Text (#65).
         open.texted();
         if after.runs() != open.runs {
-            // Joined clips (#70): a place is followed into the video it is
+            // Joined videos (#70): a place is followed into the video it is
             // of.
             let to = after.moved_from(&before, at);
             open.preview(edit::time(to), cx);
@@ -835,7 +835,7 @@ impl EditorView {
             let zoomed = zoom::card_note(part);
             // Transitions (#71): said after it, in the same places.
             let zoomed = format!("{zoomed}{}", transitions::card_note(edit, place));
-            // Sound and joined clips (#70).
+            // Sound and joined videos (#70).
             let zoomed = zoomed + &sound::card_note(edit, part);
             div()
                 .id(part_id(place))
@@ -1100,7 +1100,7 @@ impl Render for EditorView {
             .children(self.blur_hint(open, cx))
             // Colours (#68).
             .child(self.colours_tile(editable, cx))
-            // Sound and joined clips (#70).
+            // Sound and joined videos (#70).
             .child(self.sound_tile(open, cx))
             .child(self.add_media(open, cx))
             // Text (#65).

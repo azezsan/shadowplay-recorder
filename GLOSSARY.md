@@ -176,6 +176,10 @@ _Avoid_: Real time, now
 One part of a recording in progress, about a second long, that the recorder writes whole before it starts the next. Everything up to the last whole piece can be played while the recording goes on.
 _Avoid_: Fragment, chunk, segment
 
+**Paced piece**:
+A stretch of a file that the media crate decodes at one pace, forwards or backwards: what an edit's runs become for decoding (`recorder_media::Piece`, `render/src/pieces.rs`). Not a recording's piece.
+_Avoid_: Segment, chunk
+
 **Ring file**:
 The file instant replay is kept in when it is kept on disk: one file of a fixed size, written round and round in blocks so that it always holds the last minutes, and encrypted. Often just "the ring".
 _Avoid_: Buffer file, cache, temp file
@@ -209,8 +213,12 @@ A recording the player started with the record key or the tray. No match rule st
 _Avoid_: Manual recording, forced recording
 
 **Mark**:
-A moment in a recording that the player marked while it was being recorded, kept as how far into the video it is.
+A moment in a recording that the player marked while it was being recorded, kept as how far into the video it is. Not a screenshot's mark.
 _Avoid_: Bookmark, marker, tag
+
+**Screenshot mark**:
+A line drawn on a screenshot with the pen, or a shape drawn on it: an arrow, a circle or a rectangle. The code calls it `Mark` only inside a screenshot's edit (`edit/picture.rs`, `render/src/marks.rs`); anywhere else a mark is a recording's.
+_Avoid_: Annotation, drawing, stroke
 
 **Record command**:
 ShadowPlay's own start or stop instruction, sent through the overlay. Never a simulated keypress.
@@ -380,8 +388,8 @@ The view that shows one screenshot over the whole window, opened from a card of 
 _Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:
-How many times as fast as it was recorded a video plays. 1 is as recorded.
-_Avoid_: Rate, tempo
+How many times as fast as it was recorded a video plays. 1 is as recorded. The player plays a whole video at a speed; in the editor each part has its own, from a quarter to four times as fast as it was recorded, and the sound keeps its pitch.
+_Avoid_: Rate, tempo, time-stretch
 
 **Loudness**:
 The player's volume and mute together, remembered between videos and between runs.
@@ -487,10 +495,6 @@ _Avoid_: Region, rectangle, viewport
 What hides a piece of the picture for a while, so that nothing under it can be read. It stays on its footage: cutting footage away before it does not move it off what it hides.
 _Avoid_: Censor, mosaic, pixelate, redaction
 
-**Speed**:
-How fast a part plays its footage, from a quarter to four times as fast as it was recorded. The sound keeps its pitch.
-_Avoid_: Rate, tempo, time-stretch
-
 **Played backwards**:
 A part whose footage plays from its end to its start, without sound. Only a stretch of a limited length can be.
 _Avoid_: Reverse (as a noun), rewind
@@ -508,12 +512,12 @@ How a part plays its footage: at its speed, backwards, or held. Two edits with t
 _Avoid_: Timing, mode
 
 **Box**:
-The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged.
+The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged. The code types it `Area`, the type of a zoom's area, without the zoom's rule about its shape.
 _Avoid_: Mask, region, rectangle
 
 **Chip**:
-What shows a blur or an added sound on the timeline, under the parts: as wide as the time it lasts. A blur's chip is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
-_Avoid_: Bar, clip, block
+What shows a blur, an added sound or a text on the editor's timeline, under the parts: as wide as the time it lasts. A chip is dragged by its middle to move what it shows, dragged by an edge to trim it, and clicked to choose it.
+_Avoid_: Bar, clip, block, item
 
 **Transition**:
 What a cut has when it is not a jump: a fade, a fade through black, a wipe or a slide from the part that ends to the part that starts, over a length around the cut. It changes no time; the edit is as long with it as without.
@@ -551,10 +555,6 @@ _Avoid_: Annotation, image edit
 The part of a screenshot a picture edit keeps, in any shape or in 16:9, 9:16 or 1:1. Not the 9:16 frame of a video, which is its own thing.
 _Avoid_: Trim, cut out
 
-**Mark**:
-A line drawn on a screenshot with the pen, or a shape drawn on it: an arrow, a circle or a rectangle.
-_Avoid_: Annotation, drawing, stroke
-
 **Renderer**:
 The one piece of code that draws every frame, on the graphics card: for the player, for the editor's preview and for an export.
 _Avoid_: Compositor, preview renderer, export renderer
@@ -566,10 +566,6 @@ _Avoid_: Rendered image, output picture
 **Text**:
 Words laid over the video for a while, as part of an edit: with a font, a size, a colour, a style, a place and a motion in and out. It sits on its footage, so cutting footage away before it does not move it off the moment it labels.
 _Avoid_: Caption (that is text made from speech), title, overlay, label
-
-**Chip**:
-A text as the editor's timeline shows it: a bar under the parts, as long as the text shows. It is moved by its middle and trimmed by its edges.
-_Avoid_: Bar, clip, item
 
 **Style**:
 How a text is set off from the picture behind it: plain, on a box, with a shadow or with an outline.

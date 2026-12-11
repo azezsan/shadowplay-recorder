@@ -107,7 +107,9 @@ fn kept(area: Area) -> Area {
 impl Edit {
     /// The video that plays at the edit time `at`.
     pub(super) fn video_at(&self, at: f64) -> usize {
-        self.parts.get(self.part_at(at)).map_or(0, |part| part.clip)
+        self.parts
+            .get(self.part_at(at))
+            .map_or(0, |part| part.video)
     }
 
     /// The time in `video` from which something put on it at the edit
@@ -122,7 +124,7 @@ impl Edit {
             .parts
             .iter()
             .zip(&starts)
-            .find(|(part, start)| part.clip == video && **start > at);
+            .find(|(part, start)| part.video == video && **start > at);
         match next {
             Some((part, _)) => first_shown(part),
             None => self.last_of(video),
@@ -151,7 +153,7 @@ impl Edit {
             let end = starts[place] + lengths[place];
             (at <= end + 1e-9).then_some((place, part, end))
         });
-        if let Some((place, part, end)) = ending.filter(|(_, part, _)| part.clip == video) {
+        if let Some((place, part, end)) = ending.filter(|(_, part, _)| part.video == video) {
             if at >= end - 1e-9 && at > starts[place] {
                 return last_shown(part);
             }
@@ -162,20 +164,20 @@ impl Edit {
             .iter()
             .zip(&starts)
             .rev()
-            .find(|(part, start)| part.clip == video && **start < at);
+            .find(|(part, start)| part.video == video && **start < at);
         match before {
             Some((part, _)) => last_shown(part),
             None => self
                 .parts
                 .iter()
-                .find(|part| part.clip == video)
+                .find(|part| part.video == video)
                 .map_or(0.0, first_shown),
         }
     }
 
     /// Where the footage of `video` that the edit keeps last ends.
     fn last_of(&self, video: usize) -> f64 {
-        let last = self.parts.iter().rev().find(|part| part.clip == video);
+        let last = self.parts.iter().rev().find(|part| part.video == video);
         last.map_or(0.0, last_shown)
     }
 

@@ -190,7 +190,7 @@ fn suits(edit: &Edit, length: f64) -> bool {
     let mut from = 0.0;
     !edit.parts.is_empty()
         // A part of a joined video is not judged by this one's length.
-        && edit.parts.iter().filter(|part| part.clip == 0).all(|part| {
+        && edit.parts.iter().filter(|part| part.video == 0).all(|part| {
             if part.is_hold() {
                 // A hold shows one picture: the one at a cut, the last one
                 // before the end, or the end of a part played backwards.

@@ -2,9 +2,9 @@
 //! one video file or several, and its sound as an [`EditSound`] mixes it.
 //!
 //! This is what an edit's preview plays ([`Player::open_edit`]), and
-//! what an export's frames are drawn from. A clip is the pieces of one
+//! what an export's frames are drawn from. A video's pieces are those of one
 //! video that play one after another (#64); each is a [`PacedDecoder`]'s,
-//! and the clips follow each other. The sound is the same mix an export
+//! and the videos follow each other. The sound is the same mix an export
 //! writes, so what is heard in the preview is what the file will hold.
 //! Every time is a time in the edit.
 
@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// A video file and the pieces of it that play one after another.
-pub type Clip = (PathBuf, Vec<Piece>);
+pub type VideoPieces = (PathBuf, Vec<Piece>);
 
 /// How far the sound is given ahead of the pictures. A player wants both
 /// a little ahead of what it shows.
@@ -25,7 +25,7 @@ const SOUND_LEADS: Duration = Duration::from_millis(100);
 
 /// The parts of an edit decoded one after another, with its mixed sound.
 pub struct EditDecoder {
-    pictures: Clips,
+    pictures: Videos,
     sound: Option<EditSound>,
     /// When the last picture given starts, and the end of the last sound.
     pictures_at: Duration,
@@ -35,11 +35,11 @@ pub struct EditDecoder {
 }
 
 impl EditDecoder {
-    /// Opens `clips` to decode in the order given, with the sound `plan`
+    /// Opens `videos` to decode in the order given, with the sound `plan`
     /// describes in `format`. Without a format there is no sound.
     /// `options.sound` is not used.
     pub fn open(
-        clips: Vec<Clip>,
+        videos: Vec<VideoPieces>,
         plan: SoundPlan,
         options: DecodeOptions,
         format: Option<SoundFormat>,
@@ -53,7 +53,7 @@ impl EditDecoder {
             None => None,
         };
         Ok(Self {
-            pictures: Clips::open(clips, options)?,
+            pictures: Videos::open(videos, options)?,
             sound_ended: sound.is_none(),
             sound,
             pictures_at: Duration::ZERO,
@@ -122,27 +122,27 @@ impl EditDecoder {
     }
 }
 
-/// The pictures of clips, one after another.
-struct Clips {
-    clips: Vec<Clip>,
+/// The pictures of the videos, one after another.
+struct Videos {
+    videos: Vec<VideoPieces>,
     options: DecodeOptions,
-    /// When each clip starts in the edit, and after the last its end.
+    /// When each video starts in the edit, and after the last its end.
     starts: Vec<Duration>,
     facts: Facts,
-    /// The clip being decoded and its decoder.
+    /// The video being decoded and its decoder.
     open: Option<(usize, PacedDecoder)>,
     /// After a seek: where it asked to be. No picture is shown before.
     from: Duration,
 }
 
-impl Clips {
-    fn open(clips: Vec<Clip>, options: DecodeOptions) -> Result<Self, Error> {
+impl Videos {
+    fn open(videos: Vec<VideoPieces>, options: DecodeOptions) -> Result<Self, Error> {
         let mut starts = vec![Duration::ZERO];
-        for (_, pieces) in &clips {
+        for (_, pieces) in &videos {
             let length: Duration = pieces.iter().map(|piece| piece.length).sum();
             starts.push(starts[starts.len() - 1] + length);
         }
-        let Some((file, pieces)) = clips.first() else {
+        let Some((file, pieces)) = videos.first() else {
             return Err(Error::new(
                 "could not decode the video",
                 "no part of it is kept",
@@ -150,11 +150,11 @@ impl Clips {
         };
         let first = PacedDecoder::open(file, options, pieces.clone())?;
         let facts = Facts {
-            length: starts[clips.len()],
+            length: starts[videos.len()],
             ..first.facts()
         };
         Ok(Self {
-            clips,
+            videos,
             options,
             starts,
             facts,
@@ -181,14 +181,14 @@ impl Clips {
                     return Ok(Some(Decoded::Picture(picture)));
                 }
                 Some(Decoded::Sound(_)) => {}
-                None => self.open_clip(place + 1, Duration::ZERO)?,
+                None => self.open_video(place + 1, Duration::ZERO)?,
             }
         }
     }
 
-    /// Goes on with the clip at `place`, from `into` it.
-    fn open_clip(&mut self, place: usize, into: Duration) -> Result<(), Error> {
-        let Some((file, pieces)) = self.clips.get(place) else {
+    /// Goes on with the video at `place`, from `into` it.
+    fn open_video(&mut self, place: usize, into: Duration) -> Result<(), Error> {
+        let Some((file, pieces)) = self.videos.get(place) else {
             self.open = None;
             return Ok(());
         };
@@ -203,11 +203,11 @@ impl Clips {
 
     fn seek(&mut self, to: Duration) -> Result<(), Error> {
         let to = to.min(self.facts.length);
-        let place = (self.starts[..self.clips.len()].iter())
+        let place = (self.starts[..self.videos.len()].iter())
             .rposition(|start| *start <= to)
             .unwrap_or(0);
         self.from = to;
-        self.open_clip(place, to - self.starts[place])
+        self.open_video(place, to - self.starts[place])
     }
 
     fn accelerator(&self) -> Option<&'static str> {
@@ -240,11 +240,11 @@ impl Decoding for EditDecoder {
 
 impl Player {
     /// Opens an edit to play as one video, paused on its first picture:
-    /// `clips` are its pictures and `plan` its sound, mixed as an export mixes it. Every time the
+    /// `videos` are its pictures and `plan` its sound, mixed as an export mixes it. Every time the
     /// player takes or gives is a time in the edit. Each picture passes
     /// through `finish`, as in [`open_through`](Self::open_through).
     pub fn open_edit(
-        clips: Vec<Clip>,
+        videos: Vec<VideoPieces>,
         plan: SoundPlan,
         options: PlayerOptions,
         finish: PictureFinish,
@@ -253,7 +253,7 @@ impl Player {
         let heard = plan.has_sound()?;
         let sound = options.sound.filter(|_| heard);
         let decoder = EditDecoder::open(
-            clips,
+            videos,
             plan,
             DecodeOptions {
                 max_width: options.max_width,
