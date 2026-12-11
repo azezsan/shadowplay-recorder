@@ -58,11 +58,6 @@ impl SeekPreview {
             .map(|(_, picture)| picture.clone())
     }
 
-    /// Whether the picture for exactly `step` is made.
-    pub fn has(&self, step: u32) -> bool {
-        self.pictures.contains_key(&step)
-    }
-
     /// Asks for the picture of the place `step`. The player is drawn again
     /// when it is there.
     pub fn want(&mut self, step: u32, cx: &mut Context<PlayerView>) {

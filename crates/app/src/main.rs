@@ -42,6 +42,8 @@ mod settings;
 mod site_window;
 mod tray;
 mod update;
+// The picture viewer (#41).
+mod viewer;
 mod window;
 
 use std::path::Path;
