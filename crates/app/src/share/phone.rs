@@ -398,9 +398,9 @@ impl PhoneView {
     fn key_pressed(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key.as_str() == "escape" {
             self.close(cx);
+            // Escape closes the card only, not what is under it too.
+            cx.stop_propagation();
         }
-        // Nothing under the card hears a key while it is up.
-        cx.stop_propagation();
     }
 }
 
@@ -442,9 +442,10 @@ fn prepare(sending: &Sending, recordings_folder: Option<&Path>) -> Result<Prepar
         return Ok(Prepared::Ready(file.clone()));
     }
     let name = file.file_name().unwrap_or_default().to_string_lossy();
-    let unread = |why: String| {
-        // The name is said in the window and kept out of the log.
-        log::warn!("a video for the phone could not be read: {why}");
+    let unread = |_why: String| {
+        // The name is said in the window and kept out of the log, and so
+        // is the reason, which may name the file.
+        log::warn!("a video for the phone could not be read");
         format!("{name} could not be read, so nothing was sent.")
     };
     let source = super::read_source(file).map_err(unread)?;

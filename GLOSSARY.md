@@ -266,6 +266,18 @@ _Avoid_: Timeline, scrubber
 The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
 _Avoid_: Preset, quality
 
+**Send to phone**:
+Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
+_Avoid_: Phone transfer, AirDrop, cast
+
+**Phone card**:
+What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
+_Avoid_: QR dialog, phone panel
+
+**Code**:
+The QR code on the phone card and the one-time address it stands for. It is good for ten minutes and for the first phone that opens it.
+_Avoid_: Link, token, PIN
+
 ### Playing
 
 **Picture**:

@@ -10,6 +10,8 @@
 //! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
 //! a window.
+//! For Send to phone: the PC's network adapters, and leaving a window out
+//! of screen captures.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
