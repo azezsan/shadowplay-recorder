@@ -47,6 +47,7 @@ fn keeping(video: &Path, kept: &[(f64, f64)]) -> Edit {
             end,
             zoom: None,
             colours: None,
+            transition: None,
         })
         .collect();
     edit

@@ -8,9 +8,10 @@
 //!   passes each of its pictures through one.
 //! - An [`EditCanvas`] draws a picture of an edit as the edit shows it: a
 //!   zoomed part shows its area, what is under a blur's box is hidden,
-//!   and each picture is in the colours the edit has there. The editor's
-//!   preview passes each of its
-//!   player's pictures through one, with the edit shared as a
+//!   and each picture is in the colours the edit has there, and a cut
+//!   with a transition is mixed from the parts on its two sides. The
+//!   editor's preview passes each of its player's pictures through one,
+//!   with the edit shared as a
 //!   [`ShownEdit`] so that a change shows at once.
 //! - [`EditFrames`] draws the frame of an edit at a time, at a size: what
 //!   an export encodes. It decodes the edit's parts and draws each
@@ -33,6 +34,8 @@ mod edit_canvas;
 mod edit_frames;
 mod export;
 mod renderer;
+// Transitions (#71).
+mod transition;
 
 use std::fmt;
 

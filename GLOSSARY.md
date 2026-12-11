@@ -495,6 +495,14 @@ _Avoid_: Mask, region, rectangle
 What shows a blur on the timeline, under the parts: as wide as the time the blur hides for. It is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
 _Avoid_: Bar, clip, block
 
+**Transition**:
+What a cut has when it is not a jump: a fade, a fade through black, a wipe or a slide from the part that ends to the part that starts, over a length around the cut. It changes no time; the edit is as long with it as without.
+_Avoid_: Effect, dissolve, crossfade
+
+**Still**:
+The one picture of a part that stands in for it during half of a transition: the first picture of the part that starts, before the cut, and the last of the part that ended, after it.
+_Avoid_: Freeze frame, hold (a hold is a part made to stand still)
+
 **Export**:
 The video file written from an edit.
 _Avoid_: Render, output
