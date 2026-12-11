@@ -1,6 +1,7 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, above that the
-//! editor while a video is edited, and above them all the share panel.
+//! shown, above both the player while a video is open or the picture
+//! viewer while a screenshot is, above those the editor while a video is
+//! edited, and above them all the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -29,6 +30,7 @@ use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 use crate::share::{ShareEvent, ShareView};
+use crate::viewer::PictureView;
 // The editor (#61).
 use crate::editor::{EditorEvent, EditorView};
 
@@ -68,6 +70,10 @@ pub struct MainWindow {
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
+    /// Drawn over the sidebar and the page while a screenshot is open
+    /// (#41).
+    viewer: Entity<PictureView>,
+    _asked_in_the_viewer: Subscription,
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
@@ -172,6 +178,14 @@ impl MainWindow {
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
+        // The picture viewer (#41) asks about its item the same way.
+        let viewer = cx.new(PictureView::new);
+        let asked_in_the_viewer = cx.subscribe(&viewer, {
+            let library = library.clone();
+            move |_, event: &PlayerEvent, cx| {
+                library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
+            }
+        });
         // The share panel, and the player under it getting the keyboard
         // and the sound back when the panel closes.
         let share = cx.new(|cx| ShareView::new(share_settings, cx));
@@ -197,6 +211,8 @@ impl MainWindow {
             settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
+            viewer,
+            _asked_in_the_viewer: asked_in_the_viewer,
             share,
             _share_closed: share_closed,
             _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
@@ -278,6 +294,7 @@ impl Render for MainWindow {
             .size_full()
             .child(pages)
             .child(self.player.clone())
+            .child(self.viewer.clone())
             // The editor (#61) is over the player and under the share
             // panel.
             .child(self.editor.clone())

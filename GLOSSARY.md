@@ -250,6 +250,10 @@ _Avoid_: Database, catalogue
 The small picture on an item's card, made by the app from the file and cached in the app's data folder.
 _Avoid_: Preview, poster
 
+**Hover preview**:
+The silent, looping video a card plays in place of its thumbnail while the pointer rests on it.
+_Avoid_: Preview (alone), live thumbnail
+
 **Card**:
 One item as the library page shows it: its thumbnail, title, when it was made and its size.
 _Avoid_: Tile, cell
@@ -312,8 +316,16 @@ The view that plays one video over the whole window, opened from a card of the l
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
-The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides while a video plays and the mouse rests.
 _Avoid_: Toolbar, control strip
+
+**Sound menu**:
+The player's choice of which sound track is heard: all sounds, or one named track. It is there only for a video with several sound tracks.
+_Avoid_: Audio menu, track picker
+
+**Picture viewer**:
+The view that shows one screenshot over the whole window, opened from a card of the library and closed back to it. Videos open in the player instead.
+_Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:
 How many times as fast as it was recorded a video plays. 1 is as recorded.

@@ -31,6 +31,10 @@ mod imp;
 #[path = "other.rs"]
 mod imp;
 
+// The clipboard, for copying a picture with its file (#41).
+#[cfg(windows)]
+mod windows_clipboard;
+
 /// True if a process with this executable name exists (case-insensitive).
 pub fn is_process_running(name: &str) -> bool {
     imp::is_process_running(name)
@@ -466,5 +470,29 @@ impl crate::controller::Pads for Controllers {
             left_trigger,
             right_trigger,
         ))
+    }
+}
+
+// The picture viewer (#41).
+
+/// Puts a picture on the clipboard together with its file (#41), so that
+/// it can be pasted where pictures go and where files go. `bgra` is the
+/// picture as `width * height` pixels, rows from the top, and `png` the
+/// same picture as a PNG file's bytes. GPUI's clipboard carries no file on
+/// Windows, which is why this is here. Off Windows it answers
+/// `Unsupported`, and the caller uses the window's own clipboard.
+pub fn copy_picture(
+    file: &Path,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    png: &[u8],
+) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows_clipboard::copy_picture(file, width, height, bgra, png);
+    #[cfg(not(windows))]
+    {
+        let _ = (file, width, height, bgra, png);
+        Err(io::ErrorKind::Unsupported.into())
     }
 }

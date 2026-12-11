@@ -122,6 +122,7 @@ fn small(sound: CopySound) -> Recipe {
         frames_per_second: 15.,
         video_bits: 200_000,
         sound,
+        on_the_processor: false,
     }
 }
 
