@@ -51,6 +51,9 @@ pub enum AppEvent {
     /// The capture notice changed: why the screen is recorded in place of
     /// the chosen apps, or `None` when it no longer is.
     CaptureNotice(Option<String>),
+    // Instant replay (#81).
+    /// A clip was saved, or a save was refused or failed.
+    Clip(recorder_core::engine::ClipNews),
 }
 
 struct Shell {
@@ -182,6 +185,8 @@ fn handle(event: AppEvent, cx: &mut App) {
         AppEvent::CaptureNotice(notice) => {
             cx.set_global(crate::pages::capture::CaptureNotice(notice));
         }
+        // Instant replay (#81).
+        AppEvent::Clip(news) => crate::pages::instant_replay::Confirmation::show(&news, cx),
     }
 }
 
@@ -271,7 +276,7 @@ pub(crate) mod tests {
     use crate::pages::setup::{self, SUMMARY};
     use crate::pages::status::{self, MATCH_ID, NO_MATCH, NOTICE, PHASE};
     use crate::pages::test_recording::{RECORD, RESULT, TestRecorder};
-    use crate::pages::{games, library, player, settings};
+    use crate::pages::{games, instant_replay, library, player, settings};
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
         Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
@@ -724,7 +729,7 @@ pub(crate) mod tests {
     fn every_page_is_reached_from_the_sidebar(cx: &mut TestAppContext) {
         start_app(false, cx);
         // Each page, by its name in the sidebar and something only it shows.
-        let pages: [(&str, &str); 7] = [
+        let pages: [(&str, &str); 8] = [
             (status::PAGE, PHASE),
             (setup::PAGE, SUMMARY),
             (activity::PAGE, NO_ACTIVITY),
@@ -732,6 +737,8 @@ pub(crate) mod tests {
             (player::PAGE, player::PROMPT),
             (games::PAGE, games::NO_GAMES),
             (library::PAGE, library::MESSAGE),
+            // Instant replay (#81).
+            (instant_replay::PAGE, instant_replay::ON),
         ];
 
         for (page, sign) in pages {
@@ -763,5 +770,16 @@ pub(crate) mod tests {
         open_page(games::PAGE, cx);
 
         assert_eq!(shown(games::NO_GAMES, cx), games::NO_GAMES_YET);
+
+        // Instant replay (#81): the last page in the sidebar.
+        open_page(instant_replay::PAGE, cx);
+
+        let reached = cx
+            .update_window(window, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(instant_replay::ON).is_some()
+            })
+            .unwrap();
+        assert!(reached, "the instant replay page is not shown");
     }
 }

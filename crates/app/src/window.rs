@@ -7,7 +7,8 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarCollapsible, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, h_flex};
+use gpui_kit::component::label::Label;
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, Pixels, Subscription, Window, div, px};
 use recorder_core::activity::Recent;
@@ -18,6 +19,7 @@ use crate::pages::activity::{self, ActivityPage, Report};
 use crate::pages::capture::{self, CapturePage};
 use crate::pages::games::{self, GamesPage};
 use crate::pages::hotkeys::{self, HotkeysPage};
+use crate::pages::instant_replay::{self, Confirmation, InstantReplayPage};
 use crate::pages::library::{self, LibraryPage};
 use crate::pages::player::{self, PlayerPage};
 use crate::pages::settings::{self, SettingsPage};
@@ -57,7 +59,10 @@ pub struct MainWindow {
     /// The position in `pages` of the page shown.
     shown: usize,
     library: Entity<LibraryPage>,
+    /// What became of the last save of a clip, for a few seconds.
+    confirmation: Entity<instant_replay::Shown>,
     _video_asked_for: Subscription,
+    _confirmation_changed: Subscription,
 }
 
 impl MainWindow {
@@ -77,6 +82,8 @@ impl MainWindow {
         let video_waiting = video.read(cx).is_waiting();
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
+        let replay_settings = settings.clone();
+        let confirmation = Confirmation::of(cx);
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         // Every page, in the order of the sidebar. A new page is one line
         // here.
@@ -114,6 +121,12 @@ impl MainWindow {
                 IconName::Keyboard,
                 cx.new(|cx| HotkeysPage::new(settings, window, cx)),
             ),
+            // Instant replay (#81).
+            Page::new(
+                instant_replay::PAGE,
+                IconName::Rewind,
+                cx.new(|cx| InstantReplayPage::new(replay_settings, cx)),
+            ),
         ];
         // Asking for a video to be played brings the player page forward,
         // also when it was asked for before the window opened.
@@ -123,6 +136,8 @@ impl MainWindow {
             pages,
             shown,
             library,
+            _confirmation_changed: cx.observe(&confirmation, |_, _, cx| cx.notify()),
+            confirmation,
             _video_asked_for: cx.observe(&video, move |window: &mut Self, _, cx| {
                 window.shown = player_page.unwrap_or(window.shown);
                 cx.notify();
@@ -151,6 +166,26 @@ impl Render for MainWindow {
                 .active(place == self.shown)
                 .on_click(move |_, _, cx| window.update(cx, |window, cx| window.show(place, cx)))
         });
+        let theme = cx.theme();
+        let confirmation = self.confirmation.read(cx).said.clone().map(|said| {
+            let colour = if said.saved {
+                theme.success
+            } else {
+                theme.warning
+            };
+            div()
+                .w_full()
+                .px_6()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(
+                    Label::new(said.text)
+                        .id(instant_replay::CONFIRMATION)
+                        .text_sm()
+                        .text_color(colour),
+                )
+        });
         let sidebar = Sidebar::new(PAGES)
             .collapsible(SidebarCollapsible::None)
             .w(SIDEBAR_WIDTH)
@@ -161,11 +196,18 @@ impl Render for MainWindow {
             .bg(cx.theme().background)
             .child(sidebar)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.pages[self.shown].view.clone()),
+                    .children(confirmation)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(self.pages[self.shown].view.clone()),
+                    ),
             )
     }
 }

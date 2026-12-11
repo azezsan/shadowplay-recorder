@@ -148,6 +148,10 @@ fn run(
             capture_notice = engine.recorder().capture_notice().map(str::to_string);
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
+        // Instant replay (#81).
+        for news in engine.take_clip_news() {
+            let _ = events.send_blocking(AppEvent::Clip(news));
+        }
         // Wait for the next step, or for a request, whichever is first.
         match requests.recv_timeout(STEP_INTERVAL) {
             Ok(EngineRequest::ApplySettings(saved)) => {
@@ -175,6 +179,10 @@ fn run(
             }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
+                // A clip the app waited for on its way out is still told.
+                for news in engine.take_clip_news() {
+                    log::info!("{}", news.confirmation());
+                }
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);

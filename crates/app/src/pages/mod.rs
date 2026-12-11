@@ -12,3 +12,5 @@ pub mod setup;
 pub mod status;
 pub mod test_recording;
 pub mod update;
+// Instant replay (#81).
+pub mod instant_replay;
