@@ -122,6 +122,21 @@ fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player
     }
 }
 
+/// Look back (#89): as [`player_of`], for a recording that is still being
+/// written.
+fn follower_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::follow(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::follow(video, options, Box::new(|picture| picture)),
+    }
+}
+
 impl Playback {
     /// Opens `video` paused on its first picture. A `heard` video plays
     /// through the app's sound output in place of whatever played there,
@@ -141,7 +156,24 @@ impl Playback {
         Ok(playback)
     }
 
+    /// Look back (#89): opens a recording that is still being written, as
+    /// [`open`](Self::open) does. Its player's length grows as the
+    /// recorder writes, and playing waits at the end of what is written.
+    pub fn follow(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, MAX_PICTURE_WIDTH, true, cx)
+    }
+
     fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, widest, false, cx)
+    }
+
+    fn over(
+        video: &Path,
+        heard: bool,
+        widest: u32,
+        following: bool,
+        cx: &mut App,
+    ) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
             max_width: widest,
@@ -152,7 +184,10 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = player_of(video, options, &room)?;
+        let player = match following {
+            true => follower_of(video, options, &room)?,
+            false => player_of(video, options, &room)?,
+        };
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);

@@ -670,7 +670,9 @@ mod tests {
                 "Alt+Shift+F7",
                 "Alt+F12",
                 NO_KEY,
-                NO_KEY
+                NO_KEY,
+                // Look back (#89).
+                "Alt+F9"
             ]
         );
     }

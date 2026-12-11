@@ -95,7 +95,7 @@ impl ClipMaker for MediaClips {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use recorder_core::replay_ring::testing::FakeGuard;
     use recorder_core::replay_ring::{self, Key, Plan, Writer};
     use recorder_media::testing::{TestCodec, TestVideo};
@@ -105,7 +105,7 @@ mod tests {
     /// The packets of a made video as the recorder's encoders would give
     /// them, written into a ring in `folder` behind the fake guard.
     /// Returns the ring and how many packets went in.
-    fn ring_of_a_video(folder: &Path, seconds: u32) -> (PathBuf, usize) {
+    pub(crate) fn ring_of_a_video(folder: &Path, seconds: u32) -> (PathBuf, usize) {
         let video = TestVideo {
             seconds,
             sound_tracks: 2,
