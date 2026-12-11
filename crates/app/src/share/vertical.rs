@@ -39,7 +39,10 @@ impl ShareView {
     /// for a temporary link, which is the video as it is.
     pub(super) fn vertical_for_the_site(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.open.as_ref()?;
-        let listed = self.site.chosen().filter(|listed| !super::link::is_link(listed))?;
+        let listed = self
+            .site
+            .chosen()
+            .filter(|listed| !super::link::is_link(listed))?;
         Some(self.vertical_row(listed, cx))
     }
 
@@ -50,7 +53,8 @@ impl ShareView {
             Some(Vertical::Crop { position }) => position as f32,
             _ => 0.5,
         };
-        let is_current = matches!(&self.site.vertical.position, Some((name, ..)) if *name == listed.name);
+        let is_current =
+            matches!(&self.site.vertical.position, Some((name, ..)) if *name == listed.name);
         if !is_current {
             let slider = cx.new(|_| {
                 SliderState::new()
@@ -118,7 +122,11 @@ impl ShareView {
             )
             .child(choice(ORIGINAL, "Original", None))
             .child(choice(CROP, "Crop", Some(crop)))
-            .child(choice(BLURRED, "Blurred background", Some(Vertical::Blurred)))
+            .child(choice(
+                BLURRED,
+                "Blurred background",
+                Some(Vertical::Blurred),
+            ))
             .children(slider.map(|slider| slider.w(gpui_kit::px(160.))))
             .into_any_element()
     }

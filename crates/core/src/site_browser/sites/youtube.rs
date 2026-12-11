@@ -154,7 +154,10 @@ mod shorts_tests {
 
     #[test]
     fn a_vertical_posts_title_ends_with_shorts() {
-        assert_eq!(title(&shorts_caption("Ace #deadlock")), "Ace #deadlock #Shorts");
+        assert_eq!(
+            title(&shorts_caption("Ace #deadlock")),
+            "Ace #deadlock #Shorts"
+        );
         assert_eq!(title(&shorts_caption("")), "#Shorts");
         // A title that says it already is left alone.
         assert_eq!(shorts_caption("Ace #shorts"), "Ace #shorts");

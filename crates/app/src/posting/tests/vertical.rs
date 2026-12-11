@@ -96,9 +96,7 @@ fn the_choice_is_remembered_per_site(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_vertical_post_goes_up_as_1080_by_1920_drawn_by_the_editors_renderer(
-    cx: &mut TestAppContext,
-) {
+fn a_vertical_post_goes_up_as_1080_by_1920_drawn_by_the_editors_renderer(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 1);
     f.share_to_x(&video, cx);
@@ -149,7 +147,8 @@ fn everywhere_makes_a_file_in_its_own_shape_for_x_and_one_upright_for_the_others
     let files = posting.everywhere_files(&sites, &source, true, Cut::whole(source.length), &limits);
 
     let names: Vec<&str> = sites.iter().map(|site| site.name).collect();
-    let goes_to = |at: usize| -> Vec<&str> { files[at].0.sites.iter().map(|s| names[*s]).collect() };
+    let goes_to =
+        |at: usize| -> Vec<&str> { files[at].0.sites.iter().map(|s| names[*s]).collect() };
     assert_eq!(files.len(), 2);
     assert_eq!(goes_to(0), ["x"]);
     assert_eq!(files[0].2, None);

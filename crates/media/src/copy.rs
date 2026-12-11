@@ -173,7 +173,16 @@ pub fn encode(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
-    encode_with(video, part, recipe, recipe.width, to, None, progress, cancel)
+    encode_with(
+        video,
+        part,
+        recipe,
+        recipe.width,
+        to,
+        None,
+        progress,
+        cancel,
+    )
 }
 
 /// As [`encode`], with every picture handed to `finish` on its way to the
@@ -190,7 +199,16 @@ pub fn encode_through(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
-    encode_with(video, part, recipe, recipe.width, to, Some(finish), progress, cancel)
+    encode_with(
+        video,
+        part,
+        recipe,
+        recipe.width,
+        to,
+        Some(finish),
+        progress,
+        cancel,
+    )
 }
 
 /// As [`encode_through`], with the pictures decoded up to `widest` pixels
@@ -208,7 +226,16 @@ pub fn encode_through_at(
     progress: &mut dyn FnMut(f32),
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
-    encode_with(video, part, recipe, widest, to, Some(finish), progress, cancel)
+    encode_with(
+        video,
+        part,
+        recipe,
+        widest,
+        to,
+        Some(finish),
+        progress,
+        cancel,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -223,7 +250,9 @@ fn encode_with(
     cancel: &AtomicBool,
 ) -> Result<Outcome, Error> {
     let file = PartFile::new(to)?;
-    match write_encoded(video, part, recipe, widest, &file.path, finish, progress, cancel)? {
+    match write_encoded(
+        video, part, recipe, widest, &file.path, finish, progress, cancel,
+    )? {
         Some(encoder) => {
             file.keep(to)?;
             Ok(Outcome::Made {

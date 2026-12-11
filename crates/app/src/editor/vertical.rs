@@ -180,7 +180,11 @@ impl EditorView {
                         .flex_wrap()
                         .child(choice(ORIGINAL, "Original", None))
                         .child(choice(CROP, "Crop", Some(crop)))
-                        .child(choice(BLURRED, "Blurred background", Some(Vertical::Blurred))),
+                        .child(choice(
+                            BLURRED,
+                            "Blurred background",
+                            Some(Vertical::Blurred),
+                        )),
                 )
                 .children(slider),
         )

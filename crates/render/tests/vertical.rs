@@ -52,8 +52,12 @@ fn is_black([r, g, b]: [u8; 3]) -> bool {
 #[test]
 fn a_vertical_edit_is_1080_by_1920() {
     let video = bars(false);
-    let frames = EditFrames::open(&renderer(), &vertical(video.path(), Vertical::CROP), u32::MAX)
-        .unwrap();
+    let frames = EditFrames::open(
+        &renderer(),
+        &vertical(video.path(), Vertical::CROP),
+        u32::MAX,
+    )
+    .unwrap();
 
     assert_eq!(frames.size(), Size::new(1080, 1920));
 }
@@ -61,8 +65,12 @@ fn a_vertical_edit_is_1080_by_1920() {
 #[test]
 fn a_crop_fills_the_frame_with_a_piece_of_the_picture() {
     let video = bars(false);
-    let mut frames =
-        EditFrames::open(&renderer(), &vertical(video.path(), Vertical::CROP), u32::MAX).unwrap();
+    let mut frames = EditFrames::open(
+        &renderer(),
+        &vertical(video.path(), Vertical::CROP),
+        u32::MAX,
+    )
+    .unwrap();
 
     let frame = frames.frame(Duration::ZERO, SMALL).unwrap();
 

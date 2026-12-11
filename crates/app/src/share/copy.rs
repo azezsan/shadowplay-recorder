@@ -21,11 +21,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui_kit::{App, Global};
+use recorder_core::edit::Edit;
+use recorder_core::edit::vertical::Vertical;
 use recorder_core::share::{self, Checked, CopySize, Plan, SoundPlan, Source, Work};
 use recorder_media::Picture;
 use recorder_media::copy::{self, CopySound, Outcome, Part, Recipe};
-use recorder_core::edit::Edit;
-use recorder_core::edit::vertical::Vertical;
 use recorder_render::{EditCanvas, ShownEdit, Size};
 
 /// What putting a file on the clipboard does. The default is the

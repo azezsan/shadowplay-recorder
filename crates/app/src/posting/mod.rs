@@ -40,9 +40,9 @@ pub mod line;
 // #58: the temporary link, an upload to Streamable as a guest.
 pub mod link;
 // Vertical 9:16 (#67).
-pub mod vertical;
 #[cfg(test)]
 mod tests;
+pub mod vertical;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

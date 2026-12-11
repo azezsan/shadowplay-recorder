@@ -44,9 +44,7 @@ fn vertical_now(cx: &mut TestAppContext) -> Option<Vertical> {
 }
 
 #[gpui_kit::test]
-fn the_tile_offers_original_crop_with_a_position_and_blurred_background(
-    cx: &mut TestAppContext,
-) {
+fn the_tile_offers_original_crop_with_a_position_and_blurred_background(cx: &mut TestAppContext) {
     let mut f = Fixture::new();
     let video = f.put_video("Deadlock/a.mp4", 2);
     f.edit(&video, cx);
@@ -69,7 +67,10 @@ fn the_tile_offers_original_crop_with_a_position_and_blurred_background(
     assert_eq!(vertical_now(cx), Some(Vertical::CROP));
 
     // The position slider asks for the crop at another place.
-    ask(Request::Vertical(Some(Vertical::Crop { position: 0.0 })), cx);
+    ask(
+        Request::Vertical(Some(Vertical::Crop { position: 0.0 })),
+        cx,
+    );
     assert_eq!(vertical_now(cx), Some(Vertical::Crop { position: 0.0 }));
 
     click(BLURRED, cx);

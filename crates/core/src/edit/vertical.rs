@@ -362,7 +362,12 @@ mod tests {
 
         let (options, framed) = edit.exported_as(&chosen, &source);
 
-        assert!(framed.lower_heights().iter().all(|_| options.height.is_none()));
+        assert!(
+            framed
+                .lower_heights()
+                .iter()
+                .all(|_| options.height.is_none())
+        );
         let Work::Encode(encode) = recipe(&options, &framed, 10.0, false).work else {
             panic!("a vertical export is encoded");
         };

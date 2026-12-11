@@ -203,7 +203,11 @@ mod vertical_tests {
             let source = recording(width, height);
             let plan = vertical_plan(&source, Cut::whole(source.length), &tiktok::LIMITS);
             let encode = encoded(&plan);
-            assert_eq!((encode.width, encode.height), (1080, 1920), "{width}x{height}");
+            assert_eq!(
+                (encode.width, encode.height),
+                (1080, 1920),
+                "{width}x{height}"
+            );
             assert_eq!(encode.frames_per_second, 60.);
             assert_eq!(encode.video_bits, 12_000_000);
             assert_eq!(encode.sound, SoundPlan::Keep);
