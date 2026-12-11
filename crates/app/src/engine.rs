@@ -114,9 +114,18 @@ fn run(
     if let Some(file) = encoder_memory {
         recorder = recorder.with_memory(file);
     }
+    // Instant replay on disk (#82): its ring lives under the app's local
+    // data folder or beside it on another disk, never in the library.
+    let data_folder = dirs::data_local_dir().map(|folder| folder.join(crate::DATA_FOLDER));
+    if let Some(folder) = &data_folder {
+        crate::replay_disk::allow(&mut recorder, folder, library.cloud.clone());
+    }
     let recorder_checks = recorder.setup_checks();
     let mut engine = Engine::new(KNOWN_GAMES, recorder, ProcessWindow::default(), SystemHost);
     engine.apply_settings(settings.clone());
+    if let Some(folder) = &data_folder {
+        engine.keep_replay_journal_in(crate::replay_disk::journal(folder));
+    }
     if let Some(file) = marks_file {
         engine.keep_marks_in(file);
     }
@@ -277,7 +286,8 @@ fn free_up(settings: &Settings, library: &LibraryFiles, file: &Path) {
 /// library's index, and tells the window what became of each save.
 fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppEvent>) {
     for news in clips {
-        if let ClipNews::Saved { file } = &news {
+        // A recovered clip (#82) is the app's too.
+        if let ClipNews::Saved { file } | ClipNews::Recovered { file } = &news {
             library.index(|index| index.made(file, Kind::Clip));
         }
         let _ = events.send_blocking(AppEvent::Clip(news));
@@ -437,5 +447,30 @@ mod tests {
             })
             .collect();
         assert_eq!(told, [ClipNews::Saved { file }, refused]);
+    }
+
+    // Instant replay on disk (#82).
+    #[test]
+    fn a_recovered_clip_is_noted_as_a_clip_and_told() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Hollow Mole 2026-12-10 21-04-09.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let (events, told) = async_channel::unbounded();
+
+        note_clips(
+            vec![ClipNews::Recovered { file: file.clone() }],
+            &library,
+            &events,
+        );
+
+        assert_eq!(
+            library.index(|index| index.made_as(&file)),
+            Some(Kind::Clip)
+        );
+        assert!(matches!(
+            told.try_recv(),
+            Ok(AppEvent::Clip(ClipNews::Recovered { .. }))
+        ));
     }
 }
