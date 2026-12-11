@@ -387,3 +387,22 @@ fn the_text_panel_and_the_transitions_sheet_take_each_other_s_place(cx: &mut Tes
     assert!(is_shown(PANEL, cx));
     assert!(!is_shown(transitions::SHEET, cx));
 }
+
+#[gpui_kit::test]
+fn the_text_panel_and_the_speed_sheet_take_each_other_s_place(cx: &mut TestAppContext) {
+    use crate::editor::pace;
+
+    let mut f = Fixture::new();
+    with_a_text(&mut f, cx);
+    assert!(is_shown(PANEL, cx));
+
+    click(pace::SPEED, cx);
+
+    assert!(is_shown(pace::SHEET, cx));
+    assert!(!is_shown(PANEL, cx));
+
+    click(chip_id(0), cx);
+
+    assert!(is_shown(PANEL, cx));
+    assert!(!is_shown(pace::SHEET, cx));
+}

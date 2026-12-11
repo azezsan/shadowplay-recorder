@@ -188,8 +188,9 @@ impl Open {
             self.blur.chosen = None;
         }
         if place.is_some() {
-            // Transitions (#71): so does their sheet.
+            // Transitions (#71) and speed (#64): so do their sheets.
             self.transitions = None;
+            self.close_speed_sheet();
         }
         if place.is_some() && self.zoom.take().is_some() {
             self.show();
@@ -254,9 +255,17 @@ impl EditorView {
                 self.let_go_of_text();
             }
             (Request::StepBack, Some(_)) => self.let_go_of_text(),
-            // The zoom sheet, the colours panel (#68) and the
-            // transitions sheet (#71) take the text panel's place.
-            (Request::ZoomSheet | Request::Colours | Request::TransitionSheet, Some(_)) => {
+            // The zoom sheet, the colours panel (#68), the transitions
+            // sheet (#71) and the speed sheet (#64) take the text panel's
+            // place.
+            (
+                Request::ZoomSheet
+                | Request::Colours
+                | Request::TransitionSheet
+                | Request::SpeedSheet
+                | Request::Hold,
+                Some(_),
+            ) => {
                 self.let_go_of_text();
                 return false;
             }

@@ -277,7 +277,7 @@ impl Edit {
         let end = (start + TEXT_LENGTH).min(length);
         self.texts.push(Text {
             start: self.source_time(start),
-            end: self.source_end(end),
+            end: self.source_until(end),
             ..Text::default()
         });
         self.texts.len() - 1
@@ -371,24 +371,13 @@ impl Edit {
 
     /// Sets when the text at `place` shows, from edit times.
     fn put_text(&mut self, place: usize, start: f64, end: f64) -> bool {
-        let (start, end) = (self.source_time(start), self.source_end(end));
+        let (start, end) = (self.source_time(start), self.source_until(end));
         let text = &mut self.texts[place];
         if (text.start, text.end) == (start, end) {
             return false;
         }
         (text.start, text.end) = (start, end);
         true
-    }
-
-    /// The time in the source at which something that shows until the
-    /// edit time `at` ends. A time on a cut belongs to the part before
-    /// it: what ends at a cut ends with the footage before the cut, not
-    /// at the start of the footage after it.
-    fn source_end(&self, at: f64) -> f64 {
-        let starts = self.starts();
-        let place = starts.iter().rposition(|start| *start < at).unwrap_or(0);
-        let part = self.parts[place];
-        (part.start + (at - starts[place]).max(0.0)).min(part.end)
     }
 }
 
@@ -688,5 +677,24 @@ mod tests {
             ..Text::default()
         };
         assert_eq!(read.texts, [expected]);
+    }
+
+    // ---- Speed, reverse and hold (#64) ----
+
+    #[test]
+    fn a_text_on_footage_played_faster_shows_for_its_time_in_the_edit() {
+        let mut edit = twenty_seconds();
+        edit.set_speed(&[], 2.0);
+        let place = edit.add_text(2.0);
+
+        // Five seconds of the edit are ten of the footage.
+        let text = &edit.texts[place];
+        assert!(near(text.start, 4.0) && near(text.end, 14.0));
+        let (start, end) = edit.text_span(place).unwrap();
+        assert!(near(start, 2.0) && near(end, 7.0), "{start} to {end}");
+
+        assert!(edit.trim_text(place, Edge::End, 9.0));
+        assert!(near(edit.text_span(place).unwrap().1, 9.0));
+        assert!(near(edit.texts[place].end, 18.0));
     }
 }

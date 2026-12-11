@@ -38,20 +38,47 @@ impl Media {
     /// in `formats` into that format. There must be a format for every
     /// track ([`Facts::sound_tracks`](crate::Facts)).
     pub fn sound_reader(&self, formats: &[SoundFormat]) -> Result<SoundReader, Error> {
-        let mut input = open_input(self.path())?;
-        let start = micros(input_start(&input));
-        let mut tracks = Vec::new();
-        for stream in input.streams() {
-            if stream.parameters().medium() != media::Type::Audio {
-                continue;
-            }
-            let format = formats.get(tracks.len()).ok_or_else(|| {
+        self.reader_of(|track| {
+            let format = formats.get(track).ok_or_else(|| {
                 Error::new(
                     "could not decode the video's sound",
                     "a track has no format",
                 )
             })?;
-            tracks.push(SoundDecoder::open(&stream, *format)?);
+            Ok(Some(*format))
+        })
+    }
+
+    // Speed, reverse and hold (#64): the one track a preview is heard by.
+    /// Opens the file to decode one sound track alone, the one at `track`
+    /// counting from zero, into `format`. The reader calls it track zero.
+    /// A file without that track gives a reader with no sound.
+    pub fn sound_track_reader(
+        &self,
+        track: usize,
+        format: SoundFormat,
+    ) -> Result<SoundReader, Error> {
+        self.reader_of(|at| Ok((at == track).then_some(format)))
+    }
+
+    /// Opens the file to decode the sound tracks `format_of` gives a
+    /// format for, asked with each track's place in the file.
+    fn reader_of(
+        &self,
+        format_of: impl Fn(usize) -> Result<Option<SoundFormat>, Error>,
+    ) -> Result<SoundReader, Error> {
+        let mut input = open_input(self.path())?;
+        let start = micros(input_start(&input));
+        let mut tracks = Vec::new();
+        let mut place = 0;
+        for stream in input.streams() {
+            if stream.parameters().medium() != media::Type::Audio {
+                continue;
+            }
+            if let Some(format) = format_of(place)? {
+                tracks.push(SoundDecoder::open(&stream, format)?);
+            }
+            place += 1;
         }
         // Everything but the sound is passed over unread.
         for mut stream in input.streams_mut() {

@@ -29,7 +29,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{Edit, Part};
+use super::Edit;
 use crate::library::{Bin, EDITED};
 use crate::platform::BinError;
 use crate::recognise::clean_name;
@@ -299,17 +299,27 @@ pub fn trimmed(edit: &Edit, options: &Options) -> Edit {
 /// The last `seconds` of `edit`.
 fn last_of(edit: &Edit, seconds: f64) -> Edit {
     let mut skip = (edit.length() - seconds).max(0.);
+    let (starts, lengths) = (edit.starts(), edit.lengths());
     let mut parts = Vec::new();
-    for part in &edit.parts {
-        let length = part.length();
+    for (place, part) in edit.parts.iter().enumerate() {
+        // As long as the part plays, at its speed, held or backwards (#64).
+        let length = lengths[place];
         if skip >= length {
             skip -= length;
             continue;
         }
-        parts.push(Part {
-            start: part.start + skip,
-            ..*part
-        });
+        let mut kept = *part;
+        if skip > 0. {
+            let from = edit.source_time(starts[place] + skip);
+            if part.is_hold() {
+                kept.hold = length - skip;
+            } else if part.reversed {
+                kept.end = from;
+            } else {
+                kept.start = from;
+            }
+        }
+        parts.push(kept);
         skip = 0.;
     }
     if parts.is_empty() {
@@ -903,5 +913,21 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&original).unwrap(), "original");
         assert_eq!(fs::read_to_string(&export).unwrap(), "export");
+    }
+
+    #[test]
+    fn the_last_seconds_of_a_paced_edit_are_counted_as_it_plays() {
+        let mut edit = Edit::of(Path::new("a.mp4"), Duration::from_secs(8));
+        edit.split(4.0);
+        edit.set_speed(&[1], 2.0);
+        // Four seconds, then four at twice the speed: two.
+        let options = Options {
+            last: Some(3.0),
+            ..options()
+        };
+        let last = trimmed(&edit, &options);
+        assert!((last.length() - 3.0).abs() < 1e-9, "{}", last.length());
+        assert_eq!(last.parts[0].start, 3.0);
+        assert_eq!(last.parts[1].speed, 2.0);
     }
 }

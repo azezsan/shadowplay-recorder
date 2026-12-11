@@ -42,6 +42,20 @@ pub enum Request {
     /// It never leaves the editor.
     StepBack,
 
+    // Speed, reverse and hold (#64). None of these has a key.
+    /// Open the speed sheet, or shut it.
+    SpeedSheet,
+    /// Play the chosen parts, or with none chosen every part, at this
+    /// many times the speed they were recorded at.
+    Speed(f64),
+    /// Play the chosen parts backwards, or forwards again.
+    Reverse,
+    /// Ease the chosen parts' speed into their neighbours', or stop.
+    Smooth(bool),
+    /// Add a hold of the picture at the playhead.
+    Hold,
+    /// Make the chosen hold stay this many seconds.
+    HoldLength(f64),
     // ---- Zoom (#66) ----
     /// Open the zoom sheet, or close it when it is open.
     ZoomSheet,

@@ -182,8 +182,10 @@ impl Edit {
         while last + 1 < self.parts.len() && carries_on(last, last + 1) {
             last += 1;
         }
-        let starts = self.starts();
-        let (start, end) = (starts[first], starts[last] + self.parts[last].length());
+        // In the time each part plays for, which its speed or a hold
+        // makes another than its footage's (#64).
+        let (starts, lengths) = (self.starts(), self.lengths());
+        let (start, end) = (starts[first], starts[last] + lengths[last]);
         let ease = EASE.min((end - start) / 2.0);
         if ease <= 0.0 {
             return zoom;

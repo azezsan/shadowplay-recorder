@@ -219,34 +219,38 @@ impl Edit {
 
     /// Every transition where it plays.
     fn placed(&self) -> Vec<Placed> {
-        let starts = self.starts();
+        // Each part as long as it plays, at its speed, held or backwards
+        // (#64).
+        let (starts, lengths) = (self.starts(), self.lengths());
         let mut placed = Vec::new();
         for place in 1..self.parts.len() {
             let Some(transition) = self.parts[place].transition else {
                 continue;
             };
-            let (before, after) = (self.parts[place - 1], self.parts[place]);
             let length = transition
                 .length
-                .min(before.length())
-                .min(after.length())
+                .min(lengths[place - 1])
+                .min(lengths[place])
                 .max(0.0);
             if length <= 0.0 {
                 continue;
             }
             let cut = starts[place];
+            // The pictures the parts show there: a part played backwards
+            // starts on the end of its footage (#64).
+            let last = (cut - BEFORE_THE_CUT).max(starts[place - 1]);
             placed.push(Placed {
                 kind: transition.kind,
                 from: cut - length / 2.0,
                 cut,
                 to: cut + length / 2.0,
                 first: Still {
-                    source: after.start,
+                    source: self.source_time(cut),
                     edit: cut,
                 },
                 last: Still {
-                    source: (before.end - BEFORE_THE_CUT).max(before.start),
-                    edit: (cut - BEFORE_THE_CUT).max(starts[place - 1]),
+                    source: self.source_time(last),
+                    edit: last,
                 },
             });
         }
@@ -527,5 +531,39 @@ mod tests {
         let stored = r#"{"start":4.0,"end":10.0,"transition":{"kind":"spin","length":0.6}}"#;
 
         assert!(serde_json::from_str::<crate::edit::Part>(stored).is_err());
+    }
+
+    // Speed, reverse and hold (#64).
+    #[test]
+    fn a_transition_stands_on_the_pictures_its_parts_show_at_their_paces() {
+        let mut edit = Edit::of(Path::new("a.mp4"), Duration::from_secs(10));
+        edit.split(4.0);
+        edit.reverse(&[1], 60.0);
+        edit.hold(4.0);
+        // 0 to 4 s, a hold for two seconds of the picture the next part
+        // starts on, then 10 to 4 s backwards.
+        assert!(edit.transit(&[1], Some(Transition::new(Kind::Fade))));
+        assert!(edit.transit(&[2], Some(Transition::new(Kind::Fade))));
+        let stills: Vec<(f64, f64)> = edit
+            .placed()
+            .iter()
+            .flat_map(|placed| [placed.first, placed.last])
+            .map(|still| (still.source, still.edit))
+            .collect();
+        let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+        // Into the hold: it stands on its one picture, and the part before
+        // it on its last.
+        assert!(
+            near(stills[0].0, 10.0) && near(stills[0].1, 4.0),
+            "{stills:?}"
+        );
+        assert!(near(stills[1].0, 4.0), "{stills:?}");
+        // Out of the hold into the part played backwards, which starts on
+        // the end of its footage: the same picture as the hold's.
+        assert!(
+            near(stills[2].0, 10.0) && near(stills[2].1, 6.0),
+            "{stills:?}"
+        );
+        assert!(near(stills[3].0, 10.0), "{stills:?}");
     }
 }

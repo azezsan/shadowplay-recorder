@@ -105,23 +105,30 @@ impl Edit {
     /// seconds: the edit time at which that time plays, or, for a time
     /// that was cut out, at which the next footage kept does.
     fn kept_before(&self, source: f64) -> f64 {
-        self.parts
-            .iter()
-            .map(|part| source.clamp(part.start, part.end) - part.start)
-            .sum()
+        // As each part plays: at its speed, held or backwards (#64).
+        self.edit_time(source)
     }
 
     /// The time in the source at which something that shows until the
     /// edit time `at` ends. A time on a cut belongs to the part before
     /// it: what ends at a cut ends with the footage before the cut, not
     /// at the start of the footage after it.
-    fn source_until(&self, at: f64) -> f64 {
-        let mut starts = 0.0;
-        for part in &self.parts {
-            if at <= starts + part.length() + 1e-9 {
-                return (part.start + (at - starts).max(0.0)).min(part.end);
+    /// Text (#65) ends its texts with it too.
+    pub(super) fn source_until(&self, at: f64) -> f64 {
+        // Speed, reverse and hold (#64): each part as long as it plays,
+        // and its footage ends where it stops playing.
+        let (starts, lengths) = (self.starts(), self.lengths());
+        for (place, part) in self.parts.iter().enumerate() {
+            let end = starts[place] + lengths[place];
+            if at <= end + 1e-9 {
+                if at >= end - 1e-9 && at > starts[place] {
+                    return match part.reversed || part.is_hold() {
+                        true => part.start,
+                        false => part.end,
+                    };
+                }
+                return self.source_time(at.max(starts[place]));
             }
-            starts += part.length();
         }
         self.parts.last().map_or(0.0, |part| part.end)
     }
@@ -567,5 +574,20 @@ mod tests {
 
         edit.blurs.remove(0);
         assert_eq!(drafts.of(&video, length), Some(edit));
+    }
+
+    #[test]
+    fn a_blur_stays_on_its_footage_when_its_part_plays_faster() {
+        let mut edit = twenty_seconds();
+        let place = edit.add_blur(2.0, area(0.1, 0.1, 0.2, 0.2)).unwrap();
+        // Two to seven seconds of footage, played at twice the speed:
+        // one to three and a half seconds of the edit.
+        edit.set_speed(&[], 2.0);
+        assert!(near(edit.blur_span(place), 1.0, 3.5));
+        assert_eq!(edit.blurs_at(1.5).len(), 1);
+        assert!(edit.blurs_at(3.6).is_empty());
+        // Moved, it hides the same length of the edit.
+        assert!(edit.move_blur(place, 5.0));
+        assert!(near(edit.blur_span(place), 5.0, 7.5));
     }
 }

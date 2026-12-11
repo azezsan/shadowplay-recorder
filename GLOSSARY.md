@@ -487,6 +487,26 @@ _Avoid_: Region, rectangle, viewport
 What hides a piece of the picture for a while, so that nothing under it can be read. It stays on its footage: cutting footage away before it does not move it off what it hides.
 _Avoid_: Censor, mosaic, pixelate, redaction
 
+**Speed**:
+How fast a part plays its footage, from a quarter to four times as fast as it was recorded. The sound keeps its pitch.
+_Avoid_: Rate, tempo, time-stretch
+
+**Played backwards**:
+A part whose footage plays from its end to its start, without sound. Only a stretch of a limited length can be.
+_Avoid_: Reverse (as a noun), rewind
+
+**Hold**:
+A part that shows one picture, still and silent, for as long as it is set to: from a fifth of a second to ten.
+_Avoid_: Freeze, freeze frame, still
+
+**Ease**:
+How neighbouring parts at different speeds go from one speed to the other over a moment, rather than at once, when the part is set to change smoothly.
+_Avoid_: Ramp, speed ramp, blend
+
+**Pace**:
+How a part plays its footage: at its speed, backwards, or held. Two edits with the same footage at different paces last differently.
+_Avoid_: Timing, mode
+
 **Box**:
 The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged.
 _Avoid_: Mask, region, rectangle
