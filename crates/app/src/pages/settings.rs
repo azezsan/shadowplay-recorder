@@ -7,6 +7,12 @@
 //! Windows" is not part of the draft: Windows holds it, and it applies the
 //! moment it is flipped.
 //!
+//! The page asks the PC which cloud providers have a folder on it, each
+//! time it is brought forward, and offers each as the recordings folder
+//! (`recorder_core::cloud`). For a folder inside one it shows "Free up
+//! space", or why no retention rule runs there, and a warning while the
+//! provider's sync program is not running.
+//!
 //! To add a setting: give it a field in the core's `Settings` and `Draft`,
 //! hold what its control shows here, put it in `draft` and `show`, and
 //! render the control with an element id.
@@ -16,9 +22,10 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Entity, PathPromptOptions, SharedString, Subscription, Window, div, px};
+use recorder_core::cloud::{self, Found, Provider};
 use recorder_core::engine::Status;
 use recorder_core::retention::{self, Limit, Usage};
 use recorder_core::settings::{Draft, Field, QualityDraft, Refusal, RetentionRule, Settings};
@@ -59,6 +66,23 @@ pub const USAGE: &str = "library-usage";
 /// What the saved retention rule counts and where its limit is.
 pub const LIMIT: &str = "retention-limit";
 
+// Cloud folders (#47).
+/// The button that sets the recordings folder to the app's own inside a
+/// provider's folder. Shown for a provider found on the PC.
+pub fn use_provider(provider: Provider) -> &'static str {
+    match provider {
+        Provider::OneDrive => "use-onedrive",
+        Provider::Dropbox => "use-dropbox",
+        Provider::GoogleDrive => "use-google-drive",
+    }
+}
+/// The switch shown while the folder is in OneDrive or Dropbox.
+pub const FREE_UP_SPACE: &str = "free-up-space";
+/// Why no retention rule runs in the folder, shown for Google Drive.
+pub const CLOUD_NOTE: &str = "cloud-note";
+/// Says that the saved folder's provider is not running.
+pub const CLOUD_WARNING: &str = "cloud-warning";
+
 pub const NO_FOLDER: &str = "Not set. Nothing is recorded until one is chosen.";
 pub const NO_CONSOLE_LOG: &str = "Found through Steam.";
 pub const SAVED: &str = "Saved.";
@@ -96,6 +120,10 @@ pub struct SettingsPage {
     measurings: u64,
     /// "Free up space" (#47), part of the draft.
     free_up_space: bool,
+    /// The cloud providers found on the PC when it was last asked.
+    found: Vec<Found>,
+    /// Says that the saved folder's provider is not running.
+    cloud_warning: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -147,6 +175,8 @@ impl SettingsPage {
             start_with_windows_error: None,
             sound,
             free_up_space: draft.free_up_space,
+            found: Vec::new(),
+            cloud_warning: None,
             _subscriptions,
         };
         page.measure(cx);
@@ -165,25 +195,41 @@ impl SettingsPage {
         self.measurings += 1;
         let turn = self.measurings;
         self.measured_folder = self.store.read(cx).saved.recordings_folder.clone();
-        let Some(folder) = self.measured_folder.clone() else {
+        let folder = self.measured_folder.clone();
+        if folder.is_none() {
             self.usage = None;
-            return;
-        };
+        }
         let library = self.library.clone();
+        // The PC is asked about cloud folders in the same turn (#47): that
+        // reads the registry and a file.
         let measured = cx.background_spawn(async move {
-            let items = library.items(std::path::Path::new(&folder))?;
-            Some(Usage::of(&items))
+            let found = cloud::find(&*library.cloud);
+            let folder = folder.as_deref().map(std::path::Path::new);
+            let warning = folder
+                .and_then(|folder| cloud::provider_of(&found, folder))
+                .and_then(|provider| cloud::not_running(&*library.cloud, provider));
+            let usage = folder
+                .and_then(|folder| library.items(folder))
+                .map(|items| Usage::of(&items));
+            (found, warning, usage)
         });
         cx.spawn(async move |this, cx| {
-            let usage = measured.await;
+            let (found, warning, usage) = measured.await;
             let _ = this.update(cx, |this, cx| {
                 if this.measurings == turn {
+                    this.found = found;
+                    this.cloud_warning = warning;
                     this.usage = usage;
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// The cloud provider whose folder `folder` is in, as last found.
+    fn provider_of(&self, folder: Option<&String>) -> Option<Provider> {
+        cloud::provider_of(&self.found, std::path::Path::new(folder?))
     }
 
     /// What the saved retention rule counts of the library and where its
@@ -200,7 +246,8 @@ impl SettingsPage {
                     .map(|storage| (storage.disk.as_str(), storage.reserve_gb)),
             },
         };
-        retention::limit_text(usage, limit)
+        let provider = self.provider_of(saved.recordings_folder.as_ref());
+        retention::limit_text_in(usage, limit, provider)
     }
 
     /// What the controls hold now.
@@ -263,6 +310,7 @@ impl SettingsPage {
         self.refusals.clear();
         match saved {
             Ok(()) => {
+                self.make_cloud_folder(cx);
                 // What was saved can differ from what was typed, such as a
                 // folder moved down into the game's own.
                 let settings = self.store.read(cx).saved.clone();
@@ -276,6 +324,19 @@ impl SettingsPage {
             Err(SaveError::Failed(message)) => self.message = Some((message.into(), true)),
         }
         cx.notify();
+    }
+
+    /// Makes the saved recordings folder when it is inside a cloud
+    /// provider's folder and not there yet, as the one a provider's button
+    /// names is until now.
+    fn make_cloud_folder(&mut self, cx: &mut Context<Self>) {
+        let saved = self.store.read(cx).saved.recordings_folder.clone();
+        if self.provider_of(saved.as_ref()).is_some()
+            && let Some(folder) = saved
+            && let Err(e) = std::fs::create_dir_all(&folder)
+        {
+            log::warn!("could not make the recordings folder: {e}");
+        }
     }
 
     /// Asks for a folder or a file with the OS's own picker and hands the
@@ -425,6 +486,59 @@ impl Render for SettingsPage {
                         })),
                 ),
         );
+        // Cloud folders (#47): a button for each provider found, and what
+        // holds for a folder inside one.
+        let in_provider = self.provider_of(self.recordings_folder.as_ref());
+        let folder = folder
+            .when(!self.found.is_empty(), |section| {
+                section.child(h_flex().gap_2().children(self.found.iter().map(|found| {
+                    let suggestion = found.suggestion().to_string_lossy().into_owned();
+                    Button::new(use_provider(found.provider))
+                        .outline()
+                        .small()
+                        .label(format!("Use {}", found.provider.name()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.recordings_folder = Some(suggestion.clone());
+                            this.edited(cx);
+                        }))
+                })))
+            })
+            .when(
+                in_provider.is_some_and(|provider| provider.frees_space()),
+                |section| {
+                    section
+                        .child(
+                            Switch::new(FREE_UP_SPACE)
+                                .label("Free up space")
+                                .checked(self.free_up_space)
+                                .on_change(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.free_up_space = *checked;
+                                    this.edited(cx);
+                                })),
+                        )
+                        .child(hint(
+                            "Once a recording is uploaded its local copy is freed. The library \
+                             still shows it, and it is downloaded when you play it.",
+                            cx,
+                        ))
+                },
+            )
+            .children(
+                in_provider
+                    .and_then(retention::does_nothing_text)
+                    .map(|why| {
+                        Label::new(why)
+                            .id(CLOUD_NOTE)
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                    }),
+            )
+            .children(self.cloud_warning.clone().map(|warning| {
+                Label::new(warning)
+                    .id(CLOUD_WARNING)
+                    .text_sm()
+                    .text_color(cx.theme().warning)
+            }));
 
         let console_log = v_flex()
             .gap_2()
@@ -1256,5 +1370,152 @@ mod tests {
             f.shown(USAGE, cx).unwrap(),
             "The library uses 3.0 MB. Nothing in it is kept."
         );
+    }
+
+    // Cloud folders (#47).
+
+    use recorder_core::cloud::{Presence, Provider};
+
+    /// A fixture whose PC has OneDrive, running, with its folder made.
+    fn with_onedrive(saved: Settings, cx: &mut TestAppContext) -> (Fixture, PathBuf) {
+        let f = Fixture::new(saved, cx);
+        let onedrive = f.folder("OneDrive");
+        f.library.pc.set_variable("OneDrive", &onedrive);
+        f.library.pc.run(Provider::OneDrive, true);
+        reopen(&f, cx);
+        (f, onedrive)
+    }
+
+    /// Leaves the page and comes back, which looks at the PC again.
+    fn reopen(f: &Fixture, cx: &mut TestAppContext) {
+        f.in_window(cx, |window, cx| {
+            open_page(crate::pages::status::PAGE, window, cx);
+        });
+        f.in_window(cx, |window, cx| open_page(PAGE, window, cx));
+    }
+
+    #[gpui_kit::test]
+    fn there_is_a_button_for_each_provider_found_and_none_for_the_others(cx: &mut TestAppContext) {
+        let f = Fixture::new(Settings::default(), cx);
+        for provider in Provider::ALL {
+            assert_eq!(f.shown(use_provider(provider), cx), None);
+        }
+
+        let onedrive = f.folder("OneDrive");
+        f.library.pc.set_variable("OneDrive", &onedrive);
+        let disk = f.folder("G");
+        f.folder("G/My Drive");
+        f.library.pc.add_drive(&disk, "Google Drive");
+        reopen(&f, cx);
+
+        let label = |id: &'static str, cx: &mut TestAppContext| {
+            f.in_window(cx, |window, _| window.find(id).label().unwrap().to_string())
+        };
+        assert_eq!(label(use_provider(Provider::OneDrive), cx), "Use OneDrive");
+        assert_eq!(
+            label(use_provider(Provider::GoogleDrive), cx),
+            "Use Google Drive"
+        );
+        assert_eq!(f.shown(use_provider(Provider::Dropbox), cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_provider_s_button_sets_the_folder_to_the_app_s_own_inside_it(cx: &mut TestAppContext) {
+        let (f, onedrive) = with_onedrive(Settings::default(), cx);
+
+        f.click(use_provider(Provider::OneDrive), cx);
+
+        let folder = onedrive.join("ShadowPlay Recorder");
+        assert_eq!(f.shown(FOLDER, cx).unwrap(), text(&folder));
+        assert_eq!(f.file().recordings_folder, None, "not saved yet");
+        f.save(cx);
+        assert_eq!(f.file().recordings_folder, Some(text(&folder)));
+        assert!(folder.is_dir(), "the folder is made");
+    }
+
+    #[gpui_kit::test]
+    fn free_up_space_is_offered_in_onedrive_and_saved(cx: &mut TestAppContext) {
+        let (f, _) = with_onedrive(Settings::default(), cx);
+        assert_eq!(f.shown(FREE_UP_SPACE, cx), None, "no cloud folder chosen");
+
+        f.click(use_provider(Provider::OneDrive), cx);
+        assert!(f.checked(FREE_UP_SPACE, cx), "on until switched off");
+        assert_eq!(f.shown(CLOUD_NOTE, cx), None);
+
+        f.click(FREE_UP_SPACE, cx);
+        f.save(cx);
+
+        assert!(!f.file().free_up_space);
+        assert!(!f.applied().last().unwrap().free_up_space);
+        assert!(!f.checked(FREE_UP_SPACE, cx));
+    }
+
+    #[gpui_kit::test]
+    fn in_google_drive_the_page_says_why_no_rule_runs_and_offers_no_free_up_space(
+        cx: &mut TestAppContext,
+    ) {
+        let f = Fixture::new(Settings::default(), cx);
+        let disk = f.folder("G");
+        f.folder("G/My Drive");
+        f.library.pc.add_drive(&disk, "Google Drive");
+        f.library.pc.run(Provider::GoogleDrive, true);
+        reopen(&f, cx);
+
+        f.click(use_provider(Provider::GoogleDrive), cx);
+
+        assert_eq!(f.shown(FREE_UP_SPACE, cx), None);
+        const WHY: &str = "The retention rule does nothing in a Google Drive folder, because \
+                           deleting a file there deletes it from the cloud.";
+        assert_eq!(f.shown(CLOUD_NOTE, cx).unwrap(), WHY);
+
+        // Saved, the rule's own line says it too.
+        video(&disk.join("My Drive/ShadowPlay Recorder"), "a.mp4", 1);
+        f.save(cx);
+        assert_eq!(f.shown(LIMIT, cx).unwrap(), WHY);
+        assert_eq!(f.shown(CLOUD_WARNING, cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn in_onedrive_the_page_says_that_the_rule_frees_local_copies(cx: &mut TestAppContext) {
+        let saved = Settings {
+            max_size_gb: 1.0,
+            ..Settings::default()
+        };
+        let (f, videos) = library(saved, cx);
+        let online = video(videos.path(), "Deadlock/Deadlock 2026-12-07 20-00-00.mp4", 8);
+        f.library.index(|index| {
+            index.made(&online, recorder_core::library::Kind::Recording);
+        });
+        f.library.pc.set_variable("OneDrive", videos.path());
+        f.library.pc.run(Provider::OneDrive, true);
+        f.library.pc.set_presence(&online, Presence::OnlineOnly);
+        reopen(&f, cx);
+
+        assert_eq!(
+            f.shown(USAGE, cx).unwrap(),
+            "The library uses 24.0 MB. 2.0 MB of that is kept. 8.0 MB of it is online only."
+        );
+        assert_eq!(
+            f.shown(LIMIT, cx).unwrap(),
+            "The size cap counts 4.0 MB: the local copies of what the app recorded and you have \
+             not kept. Past 1.0 GB it frees the oldest, which stay in OneDrive."
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_provider_that_is_not_running_is_warned_about(cx: &mut TestAppContext) {
+        let (f, onedrive) = with_onedrive(Settings::default(), cx);
+        f.click(use_provider(Provider::OneDrive), cx);
+        f.save(cx);
+        assert_eq!(f.shown(CLOUD_WARNING, cx), None, "OneDrive runs");
+
+        f.library.pc.run(Provider::OneDrive, false);
+        reopen(&f, cx);
+
+        assert_eq!(
+            f.shown(CLOUD_WARNING, cx).unwrap(),
+            "OneDrive is not running, so recordings will not upload."
+        );
+        let _ = onedrive;
     }
 }

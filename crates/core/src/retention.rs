@@ -397,11 +397,8 @@ pub fn limit_text_in(usage: &Usage, limit: Limit, provider: Option<Provider>) ->
         return plain_limit_text(&counted, usage, limit);
     };
     let cloud = provider.name();
-    if !provider.frees_space() {
-        return format!(
-            "The retention rule does nothing in a {cloud} folder, because deleting a file \
-             there deletes it from the cloud."
-        );
+    if let Some(why) = does_nothing_text(provider) {
+        return why;
     }
     match limit {
         Limit::SizeCap(cap) => {
@@ -425,6 +422,18 @@ pub fn limit_text_in(usage: &Usage, limit: Limit, provider: Option<Provider>) ->
             when_text(disk)
         ),
     }
+}
+
+/// Why no retention rule runs in `provider`'s folder, for a provider that
+/// frees nothing. `None` for one where a rule frees local copies.
+pub fn does_nothing_text(provider: Provider) -> Option<String> {
+    (!provider.frees_space()).then(|| {
+        format!(
+            "The retention rule does nothing in a {} folder, because deleting a file there \
+             deletes it from the cloud.",
+            provider.name()
+        )
+    })
 }
 
 /// When fill the disk acts, in words.

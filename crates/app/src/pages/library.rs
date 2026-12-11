@@ -1225,10 +1225,13 @@ impl LibraryPage {
         });
         // #47: the file's content is only in the cloud.
         let online_only = item.is_online_only().then(|| {
+            // Above the match's badge, which has the corner.
+            let above_the_match = item.match_id.is_some();
             div()
                 .absolute()
-                .top_1()
-                .right_1()
+                .when(above_the_match, |mark| mark.bottom_6())
+                .when(!above_the_match, |mark| mark.bottom_1())
+                .left_1()
                 .px_1()
                 .rounded_sm()
                 .bg(gpui_kit::black().opacity(0.7))
