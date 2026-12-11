@@ -7,6 +7,8 @@
 //! It also notes each recording the engine saved in the library's index as
 //! one the app made, and gives the engine the library's items for its
 //! retention rule to work on.
+//! In a OneDrive or Dropbox folder, with "Free up space" on, each file it
+//! saved is handed to the provider to free once its thumbnail is cached.
 //!
 //! A screenshot that was taken is answered here with the shutter sound.
 //! While one is being taken the engine is stepped many times a second, so
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use async_channel::Sender;
 use recorder_core::built_in::BuiltInRecorder;
-use recorder_core::engine::{Engine, Host, STEP_INTERVAL, Status, SystemHost};
+use recorder_core::engine::{ClipNews, Engine, Host, STEP_INTERVAL, Status, SystemHost};
 use recorder_core::game::{DEADLOCK, KNOWN_GAMES};
 use recorder_core::hotkeys::Action;
 use recorder_core::library::Kind;
@@ -124,6 +126,8 @@ fn run(
         let library = library.clone();
         move |root| library.items(root)
     });
+    // In a cloud folder the rule frees local copies or does nothing.
+    engine.manage_cloud(library.cloud.clone());
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();
@@ -156,6 +160,7 @@ fn run(
         }
         for screenshot in engine.take_screenshots() {
             library.index(|index| index.made(&screenshot.file, Kind::Screenshot));
+            free_up(&settings, library, &screenshot.file);
             // Kept out of a recording: the recorder process records no
             // sound of the app's, and says when it cannot help it.
             if !screenshot.silent {
@@ -165,7 +170,7 @@ fn run(
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
-        note_saved(&mut engine, library);
+        note_saved(&mut engine, library, &settings);
         if others_looked.is_none_or(|at| at.elapsed() >= OTHER_RECORDERS_INTERVAL) {
             others_looked = Some(Instant::now());
             let game_running = sent.phase != Phase::Idle;
@@ -190,6 +195,8 @@ fn run(
             capture_notice = engine.recorder().capture_notice().map(str::to_string);
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
+        // Instant replay (#81).
+        note_clips(engine.take_clip_news(), library, events);
         // Wait for the next step, or for a request, whichever is first.
         let wait = match engine.is_taking_screenshot() {
             true => SCREENSHOT_STEP,
@@ -221,7 +228,9 @@ fn run(
             }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
-                note_saved(&mut engine, library);
+                note_saved(&mut engine, library, &settings);
+                // A clip the app waited for on its way out.
+                note_clips(engine.take_clip_news(), library, events);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -243,10 +252,35 @@ fn run(
 fn note_saved<R: Recorder, W: GameWindow, H: Host>(
     engine: &mut Engine<R, W, H>,
     library: &LibraryFiles,
+    settings: &Settings,
 ) {
     for saved in engine.take_saved_recordings() {
         library.index(|index| index.made(&saved.file, Kind::Recording));
         note_match(&saved, library);
+        free_up(settings, library, &saved.file);
+    }
+}
+
+/// "Free up space" for a file the app has just saved (#47): in a OneDrive
+/// or Dropbox folder its thumbnail is cached and the provider is asked to
+/// free its local copy. Does nothing with the setting off or anywhere
+/// else.
+fn free_up(settings: &Settings, library: &LibraryFiles, file: &Path) {
+    if let Some(root) = settings.recordings_folder.as_deref()
+        && settings.free_up_space
+    {
+        crate::library::free_up_saved(library, Path::new(root), file);
+    }
+}
+
+/// Instant replay (#81): notes the clips the engine has just saved in the
+/// library's index, and tells the window what became of each save.
+fn note_clips(clips: Vec<ClipNews>, library: &LibraryFiles, events: &Sender<AppEvent>) {
+    for news in clips {
+        if let ClipNews::Saved { file } = &news {
+            library.index(|index| index.made(file, Kind::Clip));
+        }
+        let _ = events.send_blocking(AppEvent::Clip(news));
     }
 }
 
@@ -295,5 +329,113 @@ mod tests {
             Some("81038409")
         );
         assert_eq!(noted("by hand.mp4"), None);
+    }
+
+    // Cloud folders (#47).
+
+    use recorder_core::cloud::Presence;
+    use recorder_core::cloud::testing::FakePc;
+
+    /// A screenshot saved in a game's folder under `root`.
+    fn saved_picture(root: &Path) -> PathBuf {
+        let file = root
+            .join("Deadlock")
+            .join("Deadlock 2026-12-10 21-03-11.png");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::new(64, 36).save(&file).unwrap();
+        file
+    }
+
+    fn settings_in(root: &Path) -> Settings {
+        Settings {
+            recordings_folder: Some(root.to_string_lossy().into_owned()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_file_saved_in_onedrive_has_its_thumbnail_cached_and_is_then_freed() {
+        let root = tempfile::TempDir::new().unwrap();
+        let data = tempfile::TempDir::new().unwrap();
+        let pc = FakePc::with_onedrive(root.path());
+        let library = LibraryFiles::in_folder(data.path()).with_pc(pc.clone());
+        let file = saved_picture(root.path());
+
+        free_up(&settings_in(root.path()), &library, &file);
+
+        assert_eq!(pc.freed(), std::slice::from_ref(&file));
+        let items = library.items(root.path()).unwrap();
+        assert_eq!(items[0].presence, Presence::OnlineOnly);
+        assert!(library.thumbnails.file(&items[0]).exists());
+        assert_eq!(items[0].facts.unwrap().picture, Some((64, 36)));
+        // What the library page shows of it comes from the cache alone.
+        assert!(
+            crate::library::thumbnail(&items[0], &library)
+                .picture
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_saved_file_is_freed_only_with_free_up_space_on_and_where_the_provider_frees() {
+        let root = tempfile::TempDir::new().unwrap();
+        let file = saved_picture(root.path());
+        let on = settings_in(root.path());
+        let off = Settings {
+            free_up_space: false,
+            ..on.clone()
+        };
+
+        // Switched off, in OneDrive.
+        let pc = FakePc::with_onedrive(root.path());
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&off, &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+
+        // No cloud folder.
+        let pc = FakePc::new();
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&on, &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+
+        // Google Drive, whose disk holds `My Drive`.
+        let disk = tempfile::TempDir::new().unwrap();
+        let my_drive = disk.path().join("My Drive");
+        let file = saved_picture(&my_drive);
+        let pc = FakePc::with_google_drive(disk.path());
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&settings_in(&my_drive), &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+    }
+
+    // Instant replay (#81).
+    #[test]
+    fn a_saved_clip_is_noted_as_a_clip_and_every_save_is_told() {
+        let folder = tempfile::TempDir::new().unwrap();
+        let file = folder.path().join("Hollow Mole 2026-12-10 21-04-09.mp4");
+        fs::write(&file, b"video").unwrap();
+        let library = LibraryFiles::in_memory();
+        let (events, told) = async_channel::unbounded();
+        let refused = ClipNews::NotSaved {
+            why: "Instant replay is off.".into(),
+        };
+
+        note_clips(
+            vec![ClipNews::Saved { file: file.clone() }, refused.clone()],
+            &library,
+            &events,
+        );
+
+        assert_eq!(
+            library.index(|index| index.made_as(&file)),
+            Some(Kind::Clip)
+        );
+        let told: Vec<_> = std::iter::from_fn(|| told.try_recv().ok())
+            .map(|event| match event {
+                AppEvent::Clip(news) => news,
+                other => panic!("told {other:?}"),
+            })
+            .collect();
+        assert_eq!(told, [ClipNews::Saved { file }, refused]);
     }
 }

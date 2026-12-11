@@ -9,8 +9,10 @@
 //! are down with the hotkeys Windows reports, the controller buttons that
 //! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
-//! a window. Also a file put on the clipboard, and a file dragged out of
-//! the window into another app.
+//! a window, and what it knows about cloud folders: OneDrive's accounts,
+//! the built-in disks' names, and whether a file's content is on the PC.
+//! Also a file put on the clipboard, and a file dragged out of the window
+//! into another app.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -30,6 +32,10 @@ mod imp;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod imp;
+
+// The clipboard, for copying a picture with its file (#41).
+#[cfg(windows)]
+mod windows_clipboard;
 
 /// True if a process with this executable name exists (case-insensitive).
 pub fn is_process_running(name: &str) -> bool {
@@ -319,6 +325,37 @@ impl crate::hotkeys::Keyboard for Keys {
     }
 }
 
+// Cloud folders (#47). See `docs/apis/cloud-folders.md`.
+
+/// The folders of the accounts OneDrive is signed into, as its registry
+/// key lists them. Empty off Windows.
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    imp::onedrive_account_folders()
+}
+
+/// The built-in disks with the names they were given. Empty off Windows.
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    imp::fixed_drives()
+}
+
+/// Where the content of a file in a cloud folder is, from its attributes.
+/// The file is not opened. Off Windows every file is here.
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    imp::cloud_presence(file)
+}
+
+/// Asks the cloud provider to free `file`'s local copy once it is
+/// uploaded, as Explorer's "Free up space" does.
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    imp::free_up_cloud_file(file)
+}
+
+/// Takes back [`free_up_cloud_file`], so that a file about to be
+/// downloaded is not freed again at once.
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    imp::keep_cloud_file_here(file)
+}
+
 // Sharing (#49).
 
 /// Puts `file` on the clipboard as a file, as copying it in Explorer
@@ -327,6 +364,13 @@ impl crate::hotkeys::Keyboard for Keys {
 /// clipboard to put a file on.
 pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
     imp::copy_file_to_clipboard(file)
+}
+
+// Instant replay (#81).
+/// The PC's memory, all of it and what is free now. `None` where it cannot
+/// be read, which is everywhere but Windows.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    imp::memory()
 }
 
 // HDR recordings (#88).
@@ -443,4 +487,28 @@ impl crate::controller::Pads for Controllers {
 /// no such drag.
 pub fn drag_file_out(file: &Path) -> io::Result<bool> {
     imp::drag_file_out(file)
+}
+
+// The picture viewer (#41).
+
+/// Puts a picture on the clipboard together with its file (#41), so that
+/// it can be pasted where pictures go and where files go. `bgra` is the
+/// picture as `width * height` pixels, rows from the top, and `png` the
+/// same picture as a PNG file's bytes. GPUI's clipboard carries no file on
+/// Windows, which is why this is here. Off Windows it answers
+/// `Unsupported`, and the caller uses the window's own clipboard.
+pub fn copy_picture(
+    file: &Path,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+    png: &[u8],
+) -> io::Result<()> {
+    #[cfg(windows)]
+    return windows_clipboard::copy_picture(file, width, height, bgra, png);
+    #[cfg(not(windows))]
+    {
+        let _ = (file, width, height, bgra, png);
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }

@@ -21,7 +21,9 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    FILE_FLAGS_AND_ATTRIBUTES, FindClose, FindFirstFileW, GetDiskFreeSpaceExW, GetDriveTypeW,
+    GetFileAttributesW, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetLogicalDrives,
+    GetVolumeInformationW, SetFileAttributesW, VerQueryValueW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
@@ -1127,6 +1129,124 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     pressed
 }
 
+// Cloud folders (#47). What is relied on is in `docs/apis/cloud-folders.md`.
+
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    use windows_registry::CURRENT_USER;
+
+    let Ok(accounts) = CURRENT_USER.open("Software\\Microsoft\\OneDrive\\Accounts") else {
+        return Vec::new();
+    };
+    let Ok(names) = accounts.keys() else {
+        return Vec::new();
+    };
+    names
+        .filter_map(|name| accounts.open(name).ok())
+        .filter_map(|account| account.get_string("UserFolder").ok())
+        .filter(|folder| !folder.trim().is_empty())
+        .map(PathBuf::from)
+        .collect()
+}
+
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    /// `GetDriveTypeW`'s answer for a disk that cannot be removed.
+    const DRIVE_FIXED: u32 = 3;
+    // SAFETY: the call takes nothing and returns a bit for each letter.
+    let letters = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|bit| letters & (1 << bit) != 0)
+        .filter_map(|bit| {
+            let root = format!("{}:\\", char::from(b'A' + bit));
+            let root_wide = wide(&root);
+            let mut label = [0u16; 261];
+            // SAFETY: `root_wide` is NUL-terminated and outlives both
+            // calls, and `label` is a writable buffer whose length the
+            // slice carries.
+            let named = unsafe {
+                if GetDriveTypeW(PCWSTR(root_wide.as_ptr())) != DRIVE_FIXED {
+                    return None;
+                }
+                GetVolumeInformationW(
+                    PCWSTR(root_wide.as_ptr()),
+                    Some(&mut label),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            named.ok()?;
+            Some(crate::cloud::Drive {
+                root: PathBuf::from(root),
+                label: text(&label),
+            })
+        })
+        .collect()
+}
+
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x4_0000;
+const FILE_ATTRIBUTE_PINNED: u32 = 0x8_0000;
+const FILE_ATTRIBUTE_UNPINNED: u32 = 0x10_0000;
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    use crate::cloud::Presence;
+
+    let path = wide(file);
+    let mut found = WIN32_FIND_DATAW::default();
+    // The attributes come from the folder's listing, not from the file:
+    // one of the recall attributes shows only there, and the file itself
+    // is never opened.
+    // SAFETY: `path` is NUL-terminated and outlives the call, `found` is
+    // writable, and the search is closed as soon as it is opened.
+    let listed = unsafe {
+        FindFirstFileW(PCWSTR(path.as_ptr()), &mut found).map(|search| {
+            let _ = FindClose(search);
+        })
+    };
+    if listed.is_err() {
+        return Presence::Here;
+    }
+    let attributes = found.dwFileAttributes;
+    const NOT_HERE: u32 = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN
+        | FILE_ATTRIBUTE_OFFLINE;
+    if attributes & NOT_HERE != 0 {
+        Presence::OnlineOnly
+    } else if attributes & FILE_ATTRIBUTE_UNPINNED != 0 {
+        Presence::Leaving
+    } else {
+        Presence::Here
+    }
+}
+
+/// Sets and clears pin attributes of `file`, leaving its others alone.
+fn change_pin(file: &Path, set: u32, clear: u32) -> io::Result<()> {
+    let path = wide(file);
+    // SAFETY: `path` is NUL-terminated and outlives both calls.
+    unsafe {
+        let attributes = GetFileAttributesW(PCWSTR(path.as_ptr()));
+        if attributes == u32::MAX {
+            return Err(io::Error::last_os_error());
+        }
+        let wanted = (attributes | set) & !clear;
+        if wanted == attributes {
+            return Ok(());
+        }
+        SetFileAttributesW(PCWSTR(path.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(wanted))
+            .map_err(io::Error::from)
+    }
+}
+
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    change_pin(file, FILE_ATTRIBUTE_UNPINNED, FILE_ATTRIBUTE_PINNED)
+}
+
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    change_pin(file, 0, FILE_ATTRIBUTE_UNPINNED)
+}
+
 // Sharing (#49).
 
 /// The clipboard format of a list of files, and of what pasting them is
@@ -1380,4 +1500,23 @@ pub fn drag_file_out(file: &Path) -> io::Result<bool> {
     dropped
         .map(|effect| effect != DROPEFFECT_NONE)
         .map_err(failed)
+}
+
+// Instant replay (#81).
+/// The PC's memory, from `GlobalMemoryStatusEx`: all of it, and what is
+/// free now.
+pub fn memory() -> Option<crate::instant_replay::Memory> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: u32::try_from(std::mem::size_of::<MEMORYSTATUSEX>()).ok()?,
+        ..MEMORYSTATUSEX::default()
+    };
+    // SAFETY: `status` is a valid structure with its length set, which is
+    // all the call asks for.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(crate::instant_replay::Memory {
+        total: status.ullTotalPhys,
+        free: status.ullAvailPhys,
+    })
 }

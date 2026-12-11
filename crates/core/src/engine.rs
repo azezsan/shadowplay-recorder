@@ -18,15 +18,22 @@
 //! A screenshot is asked for the same way and is the engine's own: one at a
 //! time, into the recordings folder, given up when the recorder takes too
 //! long. It needs no recording and starts none.
+//! Instant replay is the engine's own: on every step it tells the recorder
+//! whether to keep the last minutes (the setting, the player's pause, and
+//! whether a game is in front), and a save asked for through `Engine::act`
+//! is judged, named and confirmed here by the rules of `instant_replay`.
+//! What came of each save is handed over with `Engine::take_clip_news`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
 
+use crate::cloud::{self, Pc, Provider};
 use crate::detector::{Detector, Signals};
 use crate::game::{self, GameIdentity, KnownGame};
 use crate::hotkeys::Action;
+use crate::instant_replay::{self, Facts, Gate, LastGame};
 use crate::library::Item;
 use crate::platform::DiskSpace;
 use crate::recognise::{self, AppFiles, FrontApp};
@@ -47,6 +54,8 @@ const CLEANUP_DELAY: Duration = Duration::from_secs(30);
 const SWITCH_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 /// How often fill the disk checks the free-space reserve.
 const RESERVE_CHECK_INTERVAL: Duration = Duration::from_secs(60);
+/// How long quitting waits for a clip that is being written.
+const CLIP_WAIT_ON_QUIT: Duration = Duration::from_secs(30);
 
 /// How long a screenshot may take. One that takes longer is given up, and
 /// the key works again.
@@ -211,12 +220,72 @@ fn label(name: &str, phase: Phase, match_id: Option<&str>) -> String {
 }
 
 /// What the retention rule works on: the library's items when there are
-/// some, else the one folder.
-fn scope(listed: &Option<Vec<Item>>) -> Scope<'_> {
-    match listed {
-        Some(items) => Scope::Library(items),
-        None => Scope::Folder,
+/// some, else the one folder. `cloud` is the provider whose folder the
+/// library is in, where a rule never deletes.
+fn scope<'a>(listed: &'a Option<Vec<Item>>, cloud: Option<(Provider, &'a dyn Pc)>) -> Scope<'a> {
+    match (listed, cloud) {
+        (Some(items), Some((provider, pc))) => Scope::Cloud {
+            items,
+            provider,
+            pc,
+        },
+        (Some(items), None) => Scope::Library(items),
+        (None, _) => Scope::Folder,
     }
+}
+
+// Instant replay (#81).
+/// What came of a save of instant replay, for the confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClipNews {
+    /// The clip is whole, at `file`.
+    Saved { file: PathBuf },
+    /// Nothing was saved, and why, as a sentence.
+    NotSaved { why: String },
+}
+
+impl ClipNews {
+    /// The news as the short confirmation the player sees.
+    pub fn confirmation(&self) -> String {
+        match self {
+            ClipNews::Saved { file } => match file.file_stem() {
+                Some(name) => format!("Clip saved: {}", name.to_string_lossy()),
+                None => "Clip saved".into(),
+            },
+            ClipNews::NotSaved { why } => format!("No clip saved. {why}"),
+        }
+    }
+}
+
+/// A clip being written.
+struct ClipInFlight {
+    /// The name it has once it is whole.
+    file: PathBuf,
+}
+
+/// A file name in `folder` that no file has: `name`, or `name (2)` and so
+/// on, as an MP4.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => folder.join(format!("{name}.mp4")),
+            n => folder.join(format!("{name} ({n}).mp4")),
+        })
+        .find(|file| !file.exists())
+        .expect("some name is free")
+}
+
+/// A name no file in `folder` has, for a clip until it is whole. It starts
+/// with a dot, so the library does not list it, has nothing in it the
+/// recorder could misread, and ends as the video it is.
+fn working_clip_name(folder: &Path) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    (0..)
+        .map(|n| folder.join(format!(".clip-{stamp}-{n}.mp4")))
+        .find(|file| !file.exists())
+        .expect("some name is free")
 }
 
 /// The game being followed.
@@ -276,6 +345,22 @@ pub struct Engine<R: Recorder, W: GameWindow, H: Host> {
     warned_library_unreadable: bool,
     next_disk_watch: Duration,
     low_disk: LowDisk,
+    /// Asked about cloud folders, see [`Engine::manage_cloud`].
+    cloud: Option<Box<dyn Pc>>,
+    warned_cloud_not_running: bool,
+
+    // Instant replay (#81).
+    replay_gate: Gate,
+    /// A game is in front or was within the grace, or need not be.
+    in_a_game: bool,
+    /// The game a clip is filed under.
+    last_game: LastGame,
+    /// The player paused instant replay. Nothing is kept meanwhile.
+    replay_paused: bool,
+    /// Instant replay starts afresh at the next step, after a save.
+    replay_starts_afresh: bool,
+    clip: Option<ClipInFlight>,
+    clip_news: Vec<ClipNews>,
 }
 
 impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
@@ -316,6 +401,15 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             warned_library_unreadable: false,
             next_disk_watch: Duration::ZERO,
             low_disk: LowDisk::default(),
+            cloud: None,
+            warned_cloud_not_running: false,
+            replay_gate: Gate::default(),
+            in_a_game: false,
+            last_game: LastGame::default(),
+            replay_paused: false,
+            replay_starts_afresh: false,
+            clip: None,
+            clip_news: Vec::new(),
         };
         engine.apply_settings(Settings::default());
         engine
@@ -329,6 +423,31 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
     /// ShadowPlay saves in, as in today's app.
     pub fn manage_library(&mut self, list: impl FnMut(&Path) -> Option<Vec<Item>> + 'static) {
         self.library = Some(Box::new(list));
+    }
+
+    /// Makes the retention rule ask `pc`, every time it runs, whether the
+    /// library's recordings folder is in a cloud provider's folder. There
+    /// it frees local copies or does nothing, and never deletes
+    /// (`retention::Scope::Cloud`). `list` of [`Engine::manage_library`]
+    /// is to say where each item's content is (`cloud::mark`). The user is
+    /// warned when the provider's sync program is not running.
+    pub fn manage_cloud(&mut self, pc: impl Pc + 'static) {
+        self.cloud = Some(Box::new(pc));
+    }
+
+    /// The cloud provider `folder` is in, looked for now, with a warning
+    /// the first time its sync program is found not running.
+    fn cloud_provider(&mut self, folder: &Path) -> Option<Provider> {
+        let pc = self.cloud.as_deref()?;
+        let provider = cloud::provider_at(pc, folder);
+        let warning = provider.and_then(|provider| cloud::not_running(pc, provider));
+        if let Some(warning) = &warning
+            && !self.warned_cloud_not_running
+        {
+            log::warn!("{warning}");
+        }
+        self.warned_cloud_not_running = warning.is_some();
+        provider
     }
 
     pub fn session_mut(&mut self) -> &mut Session<R, W> {
@@ -446,9 +565,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             Action::PauseRecording => self.session.toggle_pause(now),
             Action::Mark => self.session.mark(now),
             Action::Screenshot => self.take_screenshot(now, wall),
-            Action::SaveClip | Action::PauseInstantReplay | Action::QuickClip => {
-                log::info!("\"{}\" is not part of the app yet", action.name());
-            }
+            // Instant replay (#81).
+            Action::SaveClip => self.save_clip(false, now),
+            Action::QuickClip => self.save_clip(true, now),
+            Action::PauseInstantReplay => self.toggle_replay_pause(now),
         }
         self.keep_marks();
     }
@@ -539,6 +659,150 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         std::mem::take(&mut self.screenshots)
     }
 
+    // Instant replay (#81).
+    /// What came of the saves of instant replay since the last call, oldest
+    /// first, for the app to confirm to the player.
+    pub fn take_clip_news(&mut self) -> Vec<ClipNews> {
+        std::mem::take(&mut self.clip_news)
+    }
+
+    /// Whether the player paused instant replay.
+    pub fn is_replay_paused(&self) -> bool {
+        self.replay_paused
+    }
+
+    /// Pauses instant replay, dropping what it kept, or lets it go on.
+    fn toggle_replay_pause(&mut self, now: Duration) {
+        if !self.settings.instant_replay.on || !self.recorder().capabilities().instant_replay {
+            log::info!("instant replay is off; there is nothing to pause");
+            return;
+        }
+        self.replay_paused = !self.replay_paused;
+        log::info!(
+            "instant replay is {}",
+            match self.replay_paused {
+                true => "paused; what it kept is dropped",
+                false => "going on",
+            }
+        );
+        self.keep_replay(now);
+    }
+
+    /// Tells the recorder whether to keep instant replay at `now`, and
+    /// finishes a save that is over.
+    fn keep_replay(&mut self, now: Duration) {
+        let replay = self.settings.instant_replay;
+        if self.in_front
+            && let Some(game) = self.followed()
+        {
+            let name = recognise::clean_name(&game.name);
+            self.last_game.in_front(&name, now);
+        }
+        self.in_a_game = self.replay_gate.is_open(self.in_front, now) || !replay.only_in_a_game;
+        self.finish_clip();
+        // A clip being written is not disturbed.
+        if self.clip.is_some() {
+            return;
+        }
+        let afresh = std::mem::take(&mut self.replay_starts_afresh);
+        let wanted = replay.on && !self.replay_paused && self.in_a_game && !afresh;
+        self.session
+            .recorder_mut()
+            .keep_replay(wanted.then(|| replay.lengths()), now);
+    }
+
+    /// Saves what instant replay holds as a clip, or says why not.
+    fn save_clip(&mut self, quick: bool, now: Duration) {
+        let replay = self.settings.instant_replay;
+        if quick && !replay.quick {
+            return self.no_clip("The quick clip is off.".into());
+        }
+        let seconds = match quick {
+            true => replay.quick_seconds,
+            false => replay.seconds,
+        };
+        self.take_up_folder();
+        let game = self.last_game.folder_for(seconds, now).to_string();
+        let folder = self
+            .folder
+            .as_ref()
+            .map(|folder| Path::new(folder).join(&game));
+        let folder_ok = folder
+            .as_ref()
+            .is_some_and(|folder| std::fs::create_dir_all(folder).is_ok());
+        let facts = Facts {
+            on: replay.on && self.recorder().capabilities().instant_replay,
+            paused: self.replay_paused || self.session.is_paused(),
+            in_a_game: self.in_a_game,
+            state: self.recorder().replay_state(),
+            now,
+            saving: self.clip.is_some(),
+            folder_ok,
+            free: folder
+                .as_ref()
+                .filter(|_| folder_ok)
+                .and_then(|folder| self.host.disk_space(folder))
+                .map(|space| space.free),
+            seconds,
+        };
+        if let Some(refusal) = instant_replay::refusal(&facts) {
+            return self.no_clip(refusal.sentence().into());
+        }
+        let Some(folder) = folder else {
+            return;
+        };
+        let name = instant_replay::clip_name(&game, platform::local_now());
+        let file = free_name(&folder, &name);
+        let working = working_clip_name(&folder);
+        match self.session.recorder_mut().save_replay(&working, quick) {
+            Ok(()) => {
+                log::info!("saving the last {seconds} s as a clip");
+                self.clip = Some(ClipInFlight { file });
+            }
+            Err(why) => self.no_clip(why),
+        }
+    }
+
+    fn no_clip(&mut self, why: String) {
+        log::warn!("no clip saved: {why}");
+        self.clip_news.push(ClipNews::NotSaved { why });
+    }
+
+    /// Gives a clip that was written its name, or says why it failed.
+    fn finish_clip(&mut self) {
+        if self.clip.is_none() {
+            return;
+        }
+        let Some(saved) = self.session.recorder_mut().saved_replay() else {
+            return;
+        };
+        let Some(ClipInFlight { file }) = self.clip.take() else {
+            return;
+        };
+        let working = match saved {
+            Ok(working) => working,
+            Err(why) => return self.no_clip(why),
+        };
+        let size = std::fs::metadata(&working).map_or(0, |facts| facts.len());
+        let free = working
+            .parent()
+            .and_then(|folder| self.host.disk_space(folder))
+            .map(|space| space.free);
+        if let Some(why) = instant_replay::failed_after_all(size, free) {
+            let _ = std::fs::remove_file(&working);
+            return self.no_clip(why.into());
+        }
+        if let Err(e) = std::fs::rename(&working, &file) {
+            let _ = std::fs::remove_file(&working);
+            return self.no_clip(format!("The clip could not be named: {e}."));
+        }
+        log::info!("clip saved: {}", file.display());
+        self.clip_news.push(ClipNews::Saved { file });
+        if self.settings.instant_replay.fresh_after_save {
+            self.replay_starts_afresh = true;
+        }
+    }
+
     /// Writes down the marks of the recordings saved since the last call.
     fn keep_marks(&mut self) {
         for saved in self.session.take_saved() {
@@ -615,6 +879,14 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         }
         self.session.end_now();
         self.keep_marks();
+        // A clip being written is waited for, then instant replay ends.
+        let waited = std::time::Instant::now();
+        while self.clip.is_some() && waited.elapsed() < CLIP_WAIT_ON_QUIT {
+            self.finish_clip();
+            if self.clip.is_some() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 
     /// The game being followed.
@@ -821,6 +1093,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
         self.watch_disk(now);
         self.session.tick(now);
         self.keep_marks();
+        self.keep_replay(now);
         // A match may have just ended.
         self.take_up_folder();
 
@@ -831,9 +1104,10 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
                 && let Some(listed) = self.list_library(Path::new(&folder))
             {
                 let cap = retention::gib_to_bytes(self.settings.max_size_gb);
+                let provider = self.cloud_provider(Path::new(&folder));
                 retention::enforce_size_cap(
                     Path::new(&folder),
-                    scope(&listed),
+                    scope(&listed, provider.zip(self.cloud.as_deref())),
                     cap,
                     self.session.recording_since(),
                 );
@@ -932,7 +1206,8 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
             self.storage = None;
             return;
         };
-        let scope = scope(&listed);
+        let provider = self.cloud_provider(folder_path);
+        let scope = scope(&listed, provider.zip(self.cloud.as_deref()));
         let reserve = manual.unwrap_or_else(|| retention::automatic_reserve(folder_path, scope));
         let outcome = retention::keep_reserve(
             folder_path,
@@ -1012,6 +1287,7 @@ mod tests {
     use crate::game::{DEADLOCK, GameIdentity};
     use crate::library::{self, Index, Kind};
     use crate::recorder::testing::{Call, FakeRecorder};
+    use crate::recorder::{ReplayLengths, ReplayState};
     use crate::recording_name;
     use crate::settings::GameChoice;
     use crate::test_log;
@@ -2512,19 +2788,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_action_the_app_cannot_do_yet_changes_nothing() {
-        let mut f = Fixture::new(true);
-        f.run(2);
-
-        for action in [Action::SaveClip, Action::Mark] {
-            f.engine.act(action, f.now, SystemTime::now());
-        }
-
-        assert_eq!(f.calls(), []);
-        assert_eq!(f.run(1).phase, Phase::Idle);
-    }
-
     // Screenshots (#83).
 
     /// An engine whose recorder takes screenshots and whose clock shows
@@ -2737,5 +3000,562 @@ mod tests {
             ]
         );
         assert!(f.recordings.join(&taken[2]).exists());
+    }
+
+    // Cloud folders (#47).
+
+    use crate::cloud::testing::FakePc;
+    use crate::cloud::{self, Provider};
+
+    /// A fixture with game folders whose engine asks `pc` about cloud
+    /// folders, and whose library is listed with what `pc` says of each
+    /// file.
+    fn with_cloud(pc: &FakePc) -> Fixture {
+        let mut f = Fixture::with_game_folders();
+        let index = f.index.clone();
+        let asked = pc.clone();
+        f.engine.manage_library(move |root| {
+            let mut items = library::items(root, &mut index.borrow_mut()).ok()?;
+            cloud::mark(&asked, root, &mut items);
+            Some(items)
+        });
+        f.engine.manage_cloud(pc.clone());
+        f
+    }
+
+    /// A fixture whose recordings folder is OneDrive's.
+    fn in_onedrive() -> (Fixture, FakePc) {
+        let pc = FakePc::new();
+        let f = with_cloud(&pc);
+        pc.set_variable("OneDrive", &f.recordings);
+        pc.run(Provider::OneDrive, true);
+        (f, pc)
+    }
+
+    fn lines_with(level: log::Level, part: &str) -> Vec<String> {
+        test_log::lines(level)
+            .into_iter()
+            .filter(|line| line.contains(part))
+            .collect()
+    }
+
+    #[test]
+    fn in_onedrive_the_size_cap_frees_the_oldest_local_copy_and_deletes_nothing() {
+        let (mut f, pc) = in_onedrive();
+        f.run(1);
+        // The cap is 1 GB.
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 1, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
+        assert!(old.exists() && new.exists());
+        assert_eq!(
+            lines_with(log::Level::Info, "size cap"),
+            [
+                r#"size cap: freed the local copy of "Hollow Mole 2026-12-08 19-03-00.mp4" (1.00 GB)"#
+            ]
+        );
+
+        // Online only now, it counts for nothing: the next run frees
+        // nothing more.
+        play_and_close(&mut f);
+        assert_eq!(pc.freed(), [old]);
+    }
+
+    #[test]
+    fn in_onedrive_fill_the_disk_frees_local_copies() {
+        let (mut f, pc) = in_onedrive();
+        let old = f.recording_of("Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
+        // 6 GB of videos and 91 of other things leave 3 GB free of 5.
+        f.fill_the_disk(5.0, 91);
+
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(!storage.short);
+        assert_eq!(pc.freed(), std::slice::from_ref(&old));
+        assert!(old.exists() && new.exists());
+    }
+
+    #[test]
+    fn in_google_drive_no_rule_does_anything() {
+        let pc = FakePc::new();
+        let mut f = with_cloud(&pc);
+        // Google Drive's disk holds `My Drive`, and the recordings in it.
+        let disk = f.recordings.clone();
+        f.recordings = disk.join("My Drive");
+        fs::create_dir(&f.recordings).unwrap();
+        pc.add_drive(&disk, "Google Drive");
+        pc.run(Provider::GoogleDrive, true);
+        let folder = f.recordings.to_string_lossy().into_owned();
+        f.change_settings(|s| s.recordings_folder = Some(folder));
+        let old = f.recording_of("Deadlock", "Deadlock 2026-12-08 19-03-00.mp4", 4, 3);
+        let new = f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 2, 2);
+        test_log::start();
+
+        play_and_close(&mut f);
+        f.fill_the_disk(50.0, 91);
+        let storage = f.run(1).storage.unwrap();
+
+        assert!(old.exists() && new.exists());
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+        assert!(
+            !storage.short,
+            "nothing to warn about: the rule is off here"
+        );
+        assert_eq!(test_log::lines(log::Level::Warn), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_provider_signed_into_later_is_found_before_the_next_rule_runs() {
+        let pc = FakePc::new();
+        let mut f = with_cloud(&pc);
+        f.run(1);
+        let old = f.recording_of("Deadlock", "Deadlock 2026-12-08 19-03-00.mp4", 1, 3);
+        f.recording_of("Deadlock", "Deadlock 2026-12-09 20-00-00.mp4", 1, 2);
+
+        // The user signs into OneDrive, whose folder the recordings are in.
+        pc.set_variable("OneDrive", &f.recordings);
+        pc.run(Provider::OneDrive, true);
+        play_and_close(&mut f);
+
+        assert!(old.exists(), "never deleted from the cloud");
+        assert_eq!(pc.freed(), [old]);
+    }
+
+    #[test]
+    fn a_provider_that_is_not_running_is_warned_about_once() {
+        let (mut f, pc) = in_onedrive();
+        pc.run(Provider::OneDrive, false);
+        test_log::start();
+        let warnings = || lines_with(log::Level::Warn, "not running");
+
+        play_and_close(&mut f);
+        play_and_close(&mut f);
+        assert_eq!(
+            warnings(),
+            ["OneDrive is not running, so recordings will not upload."]
+        );
+
+        // Started and stopped again: said again.
+        pc.run(Provider::OneDrive, true);
+        play_and_close(&mut f);
+        pc.run(Provider::OneDrive, false);
+        play_and_close(&mut f);
+        assert_eq!(warnings().len(), 2);
+    }
+
+    // Instant replay (#81).
+
+    /// A fixture whose recorder can keep instant replay, with a game in
+    /// front that is not recorded by itself.
+    fn replaying() -> Fixture {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.change_settings(|s| s.record_play_sessions = false);
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(4);
+        f
+    }
+
+    fn lengths(seconds: u32, quick_seconds: Option<u32>) -> Option<ReplayLengths> {
+        Some(ReplayLengths {
+            seconds,
+            quick_seconds,
+        })
+    }
+
+    fn act(f: &mut Fixture, action: Action) {
+        f.engine.act(action, f.now, SystemTime::now());
+    }
+
+    /// Why the last save came to nothing.
+    fn not_saved(f: &mut Fixture) -> String {
+        match f.engine.take_clip_news().pop() {
+            Some(ClipNews::NotSaved { why }) => why,
+            other => panic!("expected a save that came to nothing, got {other:?}"),
+        }
+    }
+
+    /// The files in the game's folder, sorted.
+    fn clips(f: &Fixture, game: &str) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(f.recordings.join(game)) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_last_five_minutes_are_kept_while_a_game_is_in_front() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.run(5);
+        assert_eq!(f.engine.recorder().keeping(), None);
+
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(4);
+
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+    }
+
+    #[test]
+    fn instant_replay_stops_fifteen_seconds_after_the_game_left_the_front() {
+        let mut f = replaying();
+
+        put_in_front(&f, 9, BROWSER, None);
+        f.run(12);
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+        f.run(8);
+        assert_eq!(f.engine.recorder().keeping(), None);
+
+        put_in_front(&f, 7, MOLE, Some("Hollow Mole"));
+        f.run(4);
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+    }
+
+    #[test]
+    fn with_the_setting_off_instant_replay_runs_without_a_game() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+
+        f.change_settings(|s| s.instant_replay.only_in_a_game = false);
+        f.run(1);
+
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+    }
+
+    #[test]
+    fn instant_replay_switched_off_keeps_nothing_and_a_save_says_so() {
+        let mut f = replaying();
+
+        f.change_settings(|s| s.instant_replay.on = false);
+        f.run(1);
+        assert_eq!(f.engine.recorder().keeping(), None);
+
+        act(&mut f, Action::SaveClip);
+        assert_eq!(not_saved(&mut f), "Instant replay is off.");
+    }
+
+    #[test]
+    fn the_chosen_length_is_what_is_kept() {
+        let mut f = replaying();
+
+        f.change_settings(|s| s.instant_replay.seconds = 1200);
+        f.run(1);
+
+        assert_eq!(f.engine.recorder().keeping(), lengths(1200, None));
+    }
+
+    #[test]
+    fn the_save_key_writes_a_clip_into_the_game_s_folder() {
+        let mut f = replaying();
+        f.engine.recorder_mut().slow_save = true;
+
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+        // Nothing the library would list until the clip is whole.
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+        assert_eq!(f.engine.take_clip_news(), []);
+
+        f.engine.recorder_mut().finish_save();
+        f.run(1);
+
+        let names = clips(&f, "Hollow Mole");
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert!(names[0].starts_with("Hollow Mole 2"), "{names:?}");
+        assert!(names[0].ends_with(".mp4"), "{names:?}");
+        let file = f.recordings.join("Hollow Mole").join(&names[0]);
+        assert_eq!(fs::read(&file).unwrap(), f.engine.recorder().clip);
+        let news = f.engine.take_clip_news();
+        assert_eq!(news, [ClipNews::Saved { file }]);
+        assert!(
+            news[0]
+                .confirmation()
+                .starts_with("Clip saved: Hollow Mole 2")
+        );
+        assert_eq!(f.calls().last(), Some(&Call::Save(false)));
+    }
+
+    #[test]
+    fn a_clip_being_written_has_a_name_the_library_does_not_list() {
+        let mut f = replaying();
+        f.engine.recorder_mut().slow_save = true;
+        f.engine.recorder_mut().clip = Vec::new();
+        act(&mut f, Action::SaveClip);
+        // An empty file stands for the one the recorder is writing.
+        f.engine.recorder_mut().finish_save();
+
+        let names = clips(&f, "Hollow Mole");
+
+        assert_eq!(names.len(), 1);
+        assert!(names[0].starts_with('.'), "{names:?}");
+        assert_eq!(crate::library::scan(&f.recordings).unwrap(), []);
+    }
+
+    #[test]
+    fn saving_a_clip_does_not_interrupt_the_recording() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        assert_eq!(f.run(4).phase, Phase::Recording);
+
+        act(&mut f, Action::SaveClip);
+        let status = f.run(2);
+
+        assert_eq!(status.phase, Phase::Recording);
+        assert_eq!(f.engine.recorder().stops(), 0);
+        assert_eq!(clips(&f, "Hollow Mole").len(), 1);
+        assert!(matches!(
+            f.engine.take_clip_news()[..],
+            [ClipNews::Saved { .. }]
+        ));
+    }
+
+    #[test]
+    fn a_save_with_no_game_in_front_is_refused() {
+        let mut f = Fixture::new(true);
+        f.engine.recorder_mut().capabilities.instant_replay = true;
+        f.run(2);
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(not_saved(&mut f), "Instant replay is waiting for a game.");
+        assert!(!f.calls().contains(&Call::Save(false)));
+    }
+
+    #[test]
+    fn a_save_while_the_previous_clip_is_written_is_refused() {
+        let mut f = replaying();
+        f.engine.recorder_mut().slow_save = true;
+        act(&mut f, Action::SaveClip);
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(not_saved(&mut f), "Still saving the previous clip.");
+        f.engine.recorder_mut().finish_save();
+        f.run(1);
+        assert_eq!(clips(&f, "Hollow Mole").len(), 1);
+    }
+
+    #[test]
+    fn a_save_is_refused_while_instant_replay_starts_or_is_behind() {
+        let mut f = replaying();
+
+        f.engine.recorder_mut().replay = ReplayState::Starting;
+        act(&mut f, Action::SaveClip);
+        assert_eq!(not_saved(&mut f), "Instant replay is still starting.");
+
+        // Kept for one second so far.
+        f.engine.recorder_mut().replay = ReplayState::Keeping {
+            since: f.now - Duration::from_secs(1),
+            kbps: 16_000,
+        };
+        act(&mut f, Action::SaveClip);
+        assert_eq!(not_saved(&mut f), "Instant replay is still starting.");
+
+        f.engine.recorder_mut().replay = ReplayState::Behind;
+        act(&mut f, Action::SaveClip);
+        assert_eq!(
+            not_saved(&mut f),
+            "The recorder is behind: no new picture is coming."
+        );
+    }
+
+    #[test]
+    fn a_save_is_refused_when_the_disk_has_no_room_for_the_clip() {
+        let mut f = replaying();
+        // 500 MB free: five minutes at 16 Mbps need 607 MB and 300 more.
+        f.disk.set(Some((GIB, GIB / 2)));
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(not_saved(&mut f), "The disk has no room for the clip.");
+    }
+
+    #[test]
+    fn a_save_is_refused_without_a_folder_to_write_to() {
+        let mut f = replaying();
+        f.change_settings(|s| s.recordings_folder = None);
+        f.run(1);
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(
+            not_saved(&mut f),
+            "The recordings folder cannot be written to."
+        );
+    }
+
+    #[test]
+    fn a_save_is_refused_while_the_recording_is_paused() {
+        let mut f = replaying();
+        f.engine.recorder_mut().capabilities.pause = true;
+        act(&mut f, Action::Record);
+        f.run(3);
+        act(&mut f, Action::PauseRecording);
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(not_saved(&mut f), "Instant replay is paused.");
+    }
+
+    #[test]
+    fn a_save_the_recorder_cannot_do_says_why() {
+        let mut f = replaying();
+        f.engine.recorder_mut().save_failure = Some("The clip could not be written.".into());
+
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+
+        assert_eq!(not_saved(&mut f), "The clip could not be written.");
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_clip_that_comes_out_empty_is_a_failed_save() {
+        let mut f = replaying();
+        f.engine.recorder_mut().clip = Vec::new();
+
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+
+        assert_eq!(not_saved(&mut f), "The clip came out empty.");
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_clip_that_leaves_the_disk_under_64_mb_is_a_failed_save() {
+        let mut f = replaying();
+        f.engine.recorder_mut().slow_save = true;
+        act(&mut f, Action::SaveClip);
+        // Something else filled the disk while the clip was written.
+        f.disk.set(Some((GIB, GIB - 1024 * 1024)));
+        f.engine.recorder_mut().finish_save();
+
+        f.run(1);
+
+        assert_eq!(
+            not_saved(&mut f),
+            "The disk filled up while the clip was saved."
+        );
+        assert_eq!(clips(&f, "Hollow Mole"), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_quick_clip_has_its_own_key_and_is_off_until_switched_on() {
+        let mut f = replaying();
+
+        act(&mut f, Action::QuickClip);
+        assert_eq!(not_saved(&mut f), "The quick clip is off.");
+
+        f.change_settings(|s| s.instant_replay.quick = true);
+        f.run(1);
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, Some(30)));
+        act(&mut f, Action::QuickClip);
+        f.run(1);
+
+        assert_eq!(f.calls().last(), Some(&Call::Save(true)));
+        assert_eq!(clips(&f, "Hollow Mole").len(), 1);
+    }
+
+    #[test]
+    fn two_clips_saved_in_the_same_second_keep_both() {
+        let mut f = replaying();
+
+        for _ in 0..2 {
+            act(&mut f, Action::SaveClip);
+            f.engine.keep_replay(f.now);
+        }
+
+        assert_eq!(clips(&f, "Hollow Mole").len(), 2);
+    }
+
+    #[test]
+    fn instant_replay_starts_afresh_after_a_save_when_asked_to() {
+        let mut f = replaying();
+        f.change_settings(|s| s.instant_replay.fresh_after_save = true);
+
+        act(&mut f, Action::SaveClip);
+        f.run(3);
+
+        let kept: Vec<_> = f
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Keep(_)))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                Call::Keep(lengths(300, None)),
+                Call::Keep(None),
+                Call::Keep(lengths(300, None)),
+            ]
+        );
+    }
+
+    #[test]
+    fn instant_replay_goes_on_after_a_save_unless_asked_to_start_afresh() {
+        let mut f = replaying();
+
+        act(&mut f, Action::SaveClip);
+        f.run(3);
+
+        assert!(!f.calls().contains(&Call::Keep(None)));
+    }
+
+    #[test]
+    fn the_pause_key_stops_instant_replay_until_it_is_pressed_again() {
+        let mut f = replaying();
+
+        act(&mut f, Action::PauseInstantReplay);
+        f.run(1);
+        assert_eq!(f.engine.recorder().keeping(), None);
+        assert!(f.engine.is_replay_paused());
+        act(&mut f, Action::SaveClip);
+        assert_eq!(not_saved(&mut f), "Instant replay is paused.");
+
+        act(&mut f, Action::PauseInstantReplay);
+        f.run(1);
+        assert_eq!(f.engine.recorder().keeping(), lengths(300, None));
+    }
+
+    #[test]
+    fn a_clip_saved_from_the_desktop_goes_to_the_game_that_was_just_in_front() {
+        let mut f = replaying();
+        f.change_settings(|s| {
+            s.instant_replay.only_in_a_game = false;
+            s.instant_replay.quick = true;
+        });
+        put_in_front(&f, 9, BROWSER, None);
+        f.run(60);
+
+        // A minute ago is within five minutes, and not within 30 s.
+        act(&mut f, Action::SaveClip);
+        f.run(1);
+        act(&mut f, Action::QuickClip);
+        f.run(1);
+
+        assert_eq!(clips(&f, "Hollow Mole").len(), 1);
+        assert_eq!(clips(&f, "Desktop").len(), 1);
+    }
+
+    #[test]
+    fn a_recorder_without_instant_replay_is_never_asked_for_one() {
+        let mut f = Fixture::new(true);
+        play(&f, 7, MOLE, Some("Hollow Mole"));
+        f.change_settings(|s| s.record_play_sessions = false);
+        f.run(4);
+
+        act(&mut f, Action::SaveClip);
+
+        assert_eq!(f.calls(), []);
+        assert_eq!(not_saved(&mut f), "Instant replay is off.");
     }
 }

@@ -323,6 +323,15 @@ impl Listing {
         }
         rows
     }
+
+    // Cloud folders (#47).
+    /// The online-only item at `path` was downloaded: its content is here,
+    /// ahead of the next scan.
+    pub fn downloaded(&mut self, path: &Path) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+            item.presence = crate::cloud::Presence::Here;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -363,6 +372,7 @@ mod tests {
             made_by_the_app: false,
             kept: false,
             match_id: None,
+            presence: crate::cloud::Presence::Here,
             path,
         }
     }
@@ -738,5 +748,21 @@ mod tests {
 
         assert_eq!(listing.filter().search, "penta");
         assert_eq!(page(&listing, 4), ["# Today", "the pentakill"]);
+    }
+
+    // Cloud folders (#47).
+
+    #[test]
+    fn a_downloaded_item_is_here_ahead_of_the_next_scan() {
+        let online = Item {
+            presence: crate::cloud::Presence::OnlineOnly,
+            ..item("Deadlock/a.mp4", "2026-12-10T20:00:00")
+        };
+        let mut listing = listing(vec![online]);
+        assert!(listing.items()[0].is_online_only());
+
+        listing.downloaded(Path::new("Deadlock/a.mp4"));
+
+        assert!(!listing.items()[0].is_online_only());
     }
 }

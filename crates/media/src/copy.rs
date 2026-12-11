@@ -50,6 +50,10 @@ pub struct Recipe {
     /// The picture's bits a second.
     pub video_bits: u64,
     pub sound: CopySound,
+    /// Encode the picture on the processor, whatever else could. Its
+    /// encoder is the one known to hold the bits a second asked for, so
+    /// the rewrite of a copy that came out too big uses it.
+    pub on_the_processor: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -586,6 +590,9 @@ impl PictureEncoder {
         let frames_a_second = f64::from(rate.numerator()) / f64::from(rate.denominator());
         let mut refused = ffmpeg::Error::EncoderNotFound;
         for candidate in ENCODERS {
+            if recipe.on_the_processor && candidate.ffmpeg_name != "libx264" {
+                continue;
+            }
             let Some(codec) = encoder::find_by_name(candidate.ffmpeg_name) else {
                 continue;
             };

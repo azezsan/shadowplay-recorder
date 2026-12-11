@@ -11,12 +11,14 @@
 
 pub mod activity;
 pub mod built_in;
+pub mod cloud;
 pub mod controller;
 pub mod detector;
 pub mod encoders;
 pub mod engine;
 pub mod game;
 pub mod hotkeys;
+pub mod instant_replay;
 pub mod library;
 pub mod lighter;
 pub mod marks;
@@ -52,3 +54,7 @@ pub mod update;
 
 // The editor's data (#60 and the editor tickets).
 pub mod edit;
+// The player's extras and the picture viewer (#41).
+pub mod pictures;
+pub mod seek_bar;
+pub mod sound_choice;
