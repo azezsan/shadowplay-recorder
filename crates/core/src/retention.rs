@@ -287,7 +287,10 @@ pub fn usage_text(usage: &Usage) -> String {
     if usage.library == 0 {
         "The library is empty.".into()
     } else if usage.kept == 0 {
-        format!("The library uses {}. Nothing in it is kept.", size(usage.library))
+        format!(
+            "The library uses {}. Nothing in it is kept.",
+            size(usage.library)
+        )
     } else {
         format!(
             "The library uses {}. {} of that is kept.",
@@ -408,7 +411,13 @@ mod tests {
         let root = dir.path();
         let recordings = [
             video_in(root, "Deadlock", "Deadlock 2026-12-07 20-00-00.mp4", 2, 5),
-            video_in(root, "Hollow Mole", "Hollow Mole 2026-12-08 19-03-00.mp4", 4, 4),
+            video_in(
+                root,
+                "Hollow Mole",
+                "Hollow Mole 2026-12-08 19-03-00.mp4",
+                4,
+                4,
+            ),
             video_in(
                 root,
                 "Deadlock",
@@ -440,7 +449,13 @@ mod tests {
     fn a_rule_deletes_and_counts_only_recordings_and_clips_the_app_made() {
         let (dir, mut index, [oldest, mole, newest]) = library();
         let root = dir.path();
-        let clip = video_in(root, "Deadlock", "Deadlock 2026-12-06 20-00-00 clip.mp4", 1, 6);
+        let clip = video_in(
+            root,
+            "Deadlock",
+            "Deadlock 2026-12-06 20-00-00 clip.mp4",
+            1,
+            6,
+        );
         index.made(&clip, Kind::Clip);
         // All older and larger than any recording. First what the app made
         // and no rule may delete: an export, a shared copy, a kept
@@ -602,7 +617,10 @@ mod tests {
         ];
         let mut index = Index::in_memory();
 
-        assert_eq!(adopt_todays_recordings(&root.join("Deadlock"), &mut index), 2);
+        assert_eq!(
+            adopt_todays_recordings(&root.join("Deadlock"), &mut index),
+            2
+        );
         let items = listed(root, &mut index);
         enforce_size_cap(root, Scope::Library(&items), 2 * MIB, None);
 

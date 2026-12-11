@@ -1153,8 +1153,16 @@ mod tests {
         use recorder_core::library::Kind;
 
         let videos = tempfile::tempdir().unwrap();
-        let recording = video(videos.path(), "Deadlock/Deadlock 2026-12-09 20-00-00.mp4", 4);
-        let kept = video(videos.path(), "Deadlock/Deadlock 2026-12-08 20-00-00.mp4", 2);
+        let recording = video(
+            videos.path(),
+            "Deadlock/Deadlock 2026-12-09 20-00-00.mp4",
+            4,
+        );
+        let kept = video(
+            videos.path(),
+            "Deadlock/Deadlock 2026-12-08 20-00-00.mp4",
+            2,
+        );
         video(videos.path(), "wedding.mp4", 10);
         let saved = Settings {
             recordings_folder: Some(text(videos.path())),
@@ -1175,9 +1183,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_page_says_how_much_the_library_uses_and_where_the_size_cap_is(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_page_says_how_much_the_library_uses_and_where_the_size_cap_is(cx: &mut TestAppContext) {
         let saved = Settings {
             max_size_gb: 1.0,
             ..Settings::default()

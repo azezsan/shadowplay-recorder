@@ -79,7 +79,13 @@ impl MainWindow {
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
         let settings_page = cx.new(|cx| {
-            SettingsPage::new(settings.clone(), status.clone(), library_files.clone(), window, cx)
+            SettingsPage::new(
+                settings.clone(),
+                status.clone(),
+                library_files.clone(),
+                window,
+                cx,
+            )
         });
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         let status_settings = settings.clone();
