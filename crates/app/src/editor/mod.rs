@@ -28,6 +28,8 @@ mod tests;
 pub mod drafts;
 // Speed, reverse and hold (#64).
 pub mod pace;
+// Zoom (#66).
+pub mod zoom;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -49,7 +51,7 @@ use recorder_core::edit::{self, Edit, History};
 use recorder_core::library::Kind;
 use recorder_core::share::time_text;
 use recorder_media::Direction;
-use recorder_render::Exported;
+use recorder_render::{Exported, ShownEdit};
 
 use crate::library::LibraryFiles;
 use crate::player::Playback;
@@ -161,6 +163,13 @@ struct Open {
     drafting: drafts::Drafting,
     // Speed, reverse and hold (#64).
     pacing: pace::Pacing,
+
+    // ---- Zoom (#66) ----
+    /// The edit as the preview draws it, shared with the preview's
+    /// renderer: see `zoom`.
+    shown: ShownEdit,
+    /// The zoom sheet, while it is open.
+    zoom: Option<zoom::Sheet>,
 }
 
 /// What became of the last export.
@@ -194,8 +203,9 @@ impl Open {
             old.close(cx);
         }
         self.runs = self.history.edit().runs();
+        self.shown.set(self.edit_to_show());
         let pieces = recorder_render::pieces(self.history.edit());
-        match Playback::open_paced(&self.video, pieces, cx) {
+        match Playback::open_paced(&self.video, pieces, &self.shown, cx) {
             Ok(playback) => {
                 if !at.is_zero() {
                     playback.player().seek(at);
@@ -246,6 +256,8 @@ impl EditorView {
             _subscriptions: subscriptions,
             sliders: pace::Sliders::new(cx),
         };
+        #[cfg(test)]
+        zoom::note_editor(cx);
         view.take_asked(&asked, cx);
         view
     }
@@ -282,6 +294,8 @@ impl EditorView {
         let mut open = Open {
             drafting: drafts::Drafting::of(&untouched, draft),
             pacing: pace::Pacing::of(&video),
+            shown: ShownEdit::new(untouched.clone()),
+            zoom: None,
             history: History::new(untouched),
             video,
             title,
@@ -348,7 +362,16 @@ impl EditorView {
             }
             Request::Undo => return self.change(History::undo, cx),
             Request::Redo => return self.change(History::redo, cx),
-            Request::StepBack => return open.step_back(),
+            Request::StepBack => {
+                // Out of the zoom sheet first (#66), then out of the speed
+                // sheet (#64), then out of the choice.
+                if !self.zoom_steps_back(cx)
+                    && let Some(open) = &mut self.open
+                {
+                    open.step_back();
+                }
+                return;
+            }
             // Speed, reverse and hold (#64).
             Request::SpeedSheet
             | Request::Speed(_)
@@ -356,6 +379,20 @@ impl EditorView {
             | Request::Smooth(_)
             | Request::Hold
             | Request::HoldLength(_) => return self.pace(request, cx),
+            // Zoom (#66).
+            Request::ZoomSheet | Request::DrawZoom => {
+                // One sheet is beside the picture at a time (#64).
+                if let Some(open) = &mut self.open {
+                    open.close_speed_sheet();
+                }
+                return match request {
+                    Request::ZoomSheet => self.zoom_sheet(cx),
+                    _ => self.draw_zoom(cx),
+                };
+            }
+            Request::ZoomBy(times) => return self.zoom_to(Some(edit::Area::times(times)), cx),
+            Request::ZoomTo(area) => return self.zoom_to(Some(area), cx),
+            Request::RemoveZoom => return self.zoom_to(None, cx),
             _ => {}
         }
         let Some(playback) = &open.playback else {
@@ -392,6 +429,12 @@ impl EditorView {
             | Request::Smooth(_)
             | Request::Hold
             | Request::HoldLength(_) => {}
+            // Zoom (#66).
+            Request::ZoomSheet
+            | Request::ZoomBy(_)
+            | Request::DrawZoom
+            | Request::ZoomTo(_)
+            | Request::RemoveZoom => {}
         }
     }
 
@@ -407,13 +450,18 @@ impl EditorView {
         if !change(&mut open.history) {
             return;
         }
-        // The places are those of other parts now.
-        open.chosen.clear();
+        let after = open.history.edit().clone();
+        if after.parts.len() != before.parts.len() {
+            // The places are those of other parts now.
+            open.chosen.clear();
+        }
         open.said = None;
-        let after = open.history.edit();
         if after.runs() != open.runs {
             let to = after.edit_time(before.source_time(at));
             open.preview(edit::time(to), cx);
+        } else if after != before {
+            // Zoom (#66): the same footage, drawn another way.
+            open.show();
         }
         self.save_soon(cx);
         cx.notify();
@@ -571,10 +619,12 @@ impl EditorView {
         let cards = edit.parts.iter().enumerate().map(|(place, part)| {
             let chosen = open.chosen.contains(&place);
             let text = pace::card_text(part, lengths[place]);
+            // Zoom (#66).
+            let zoomed = zoom::card_note(part);
             div()
                 .id(part_id(place))
                 .role(gpui_kit::Role::Button)
-                .aria_label(format!("Part {} of {count}, {text}", place + 1))
+                .aria_label(format!("Part {} of {count}, {text}{zoomed}", place + 1))
                 .aria_selected(chosen)
                 .test_support()
                 .w(relative((lengths[place] / length) as f32))
@@ -588,6 +638,10 @@ impl EditorView {
                 .cursor_pointer()
                 .p_1()
                 .child(Label::new(text).text_xs())
+                .children(
+                    (!zoomed.is_empty())
+                        .then(|| Label::new(zoomed.trim_start_matches(", ").to_string()).text_xs()),
+                )
                 .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     let modifiers = event.modifiers();
                     this.choose(place, modifiers.control || modifiers.shift, cx);
@@ -724,10 +778,27 @@ impl Render for EditorView {
             .overflow_hidden()
             .bg(gpui_kit::black())
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // Zoom (#66): the end of a drag that drew an area.
+                if this.zoom_took_the_click() {
+                    return;
+                }
                 this.ask(Request::PlayOrPause, cx);
             }))
             .children(picture)
             .children(error);
+        // Zoom (#66): an area drawn over the picture, and the sheet
+        // beside it.
+        let preview = self.zoom_over(preview, open, cx);
+        let preview = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .gap_3()
+            .child(preview.min_w_0())
+            .children(self.zoom_sheet_shown(open, cx))
+            // The speed sheet opens beside the picture too (#64).
+            .children(self.speed_sheet(open, cx));
 
         let playing = self.player().is_some_and(|player| player.is_playing());
         let (play_icon, play_name) = if playing {
@@ -780,7 +851,9 @@ impl Render for EditorView {
                     .on_click(ask(Request::Delete)),
             )
             // Speed, reverse and hold (#64).
-            .children(self.pace_tiles(open, cx));
+            .children(self.pace_tiles(open, cx))
+            // Zoom (#66).
+            .child(self.zoom_tile(open, cx));
         let timeline = editable.then(|| self.parts(open, cx));
 
         v_flex()
@@ -801,8 +874,7 @@ impl Render for EditorView {
                     .gap_3()
                     .px_4()
                     .pb_4()
-                    // The speed sheet opens beside the picture (#64).
-                    .child(pace::beside(preview, self.speed_sheet(open, cx)))
+                    .child(preview)
                     .child(transport)
                     .child(tiles)
                     .children(timeline),

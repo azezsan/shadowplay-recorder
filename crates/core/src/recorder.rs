@@ -105,6 +105,17 @@ pub enum ReplayState {
     Behind,
 }
 
+// Instant replay on disk (#82).
+/// An instant replay file left by a crash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftoverReplay {
+    pub ring: PathBuf,
+    /// When it was last written, in seconds since 1970.
+    pub stopped_at: u64,
+    /// How many seconds it was made to keep.
+    pub seconds: u32,
+}
+
 /// What the engine and the match session need from a recorder.
 pub trait Recorder {
     fn capabilities(&self) -> Capabilities;
@@ -210,6 +221,44 @@ pub trait Recorder {
     /// on every step.
     fn shots(&mut self) -> Vec<Shot> {
         Vec::new()
+    }
+
+    // Look back (#89).
+    /// The file the recording in progress is being written to, for a
+    /// recorder whose file can be read while it grows. `None` while nothing
+    /// records, and always for a recorder whose file cannot be read yet.
+    fn recording_file(&self) -> Option<PathBuf> {
+        None
+    }
+
+    /// Whether the app's own sounds are being recorded just now, so that
+    /// the look-back window must stay silent. May wait a moment for the
+    /// recorder's answer. A recorder that cannot tell says they are.
+    fn hears_the_app(&mut self) -> bool {
+        true
+    }
+
+    // Instant replay on disk (#82).
+    /// The instant replay files nothing uses that still hold something:
+    /// those an earlier run of the app left when it crashed, told at the
+    /// first call, and those of a recorder process that died since. Each
+    /// is told once, and must then be recovered or discarded.
+    fn leftover_replays(&mut self) -> Vec<LeftoverReplay> {
+        Vec::new()
+    }
+
+    /// Begins writing what `leftover` holds into the video `file`, which
+    /// does not exist yet. Does not block; [`Recorder::recovered_replay`]
+    /// says how it went. What it held is removed afterwards.
+    fn recover_replay(&mut self, _leftover: &LeftoverReplay, _file: &Path) {}
+
+    /// Removes `leftover` and what it held.
+    fn discard_replay(&mut self, _leftover: &LeftoverReplay) {}
+
+    /// How the recovery asked for went, once it is over: the file, whole,
+    /// or a sentence saying why there is none.
+    fn recovered_replay(&mut self) -> Option<Result<PathBuf, String>> {
+        None
     }
 }
 
@@ -388,9 +437,21 @@ pub(crate) mod testing {
         pub slow_save: bool,
         /// What a saved clip holds.
         pub clip: Vec<u8>,
+        /// Look back (#89): the app's own sounds are being recorded.
+        pub hears_the_app: bool,
+        /// Look back (#89): the recording's file can be read as it grows.
+        pub readable_while_recording: bool,
         keeping: Option<ReplayLengths>,
         saving: Option<PathBuf>,
         saved: Option<Result<PathBuf, String>>,
+        // On disk (#82).
+        /// The instant replay files a crash left, until asked.
+        pub leftovers: Vec<LeftoverReplay>,
+        /// The leftovers that were removed unread.
+        pub discarded: Vec<LeftoverReplay>,
+        /// Why a recovery fails; `None` lets it work.
+        pub recovery_failure: Option<String>,
+        recovered: Option<Result<PathBuf, String>>,
         folder: PathBuf,
         state: StartState,
         in_progress: Option<PathBuf>,
@@ -424,9 +485,15 @@ pub(crate) mod testing {
                 save_failure: None,
                 slow_save: false,
                 clip: vec![b'c'; 2048],
+                hears_the_app: false,
+                readable_while_recording: true,
                 keeping: None,
                 saving: None,
                 saved: None,
+                leftovers: Vec::new(),
+                discarded: Vec::new(),
+                recovery_failure: None,
+                recovered: None,
                 folder: PathBuf::new(),
                 state: StartState::Failed,
                 in_progress: None,
@@ -576,6 +643,29 @@ pub(crate) mod testing {
             self.saved.take()
         }
 
+        // On disk (#82).
+        fn leftover_replays(&mut self) -> Vec<LeftoverReplay> {
+            std::mem::take(&mut self.leftovers)
+        }
+
+        fn recover_replay(&mut self, _leftover: &LeftoverReplay, file: &Path) {
+            self.recovered = Some(match &self.recovery_failure {
+                Some(why) => Err(why.clone()),
+                None => {
+                    std::fs::write(file, &self.clip).expect("the clip's folder exists");
+                    Ok(file.to_path_buf())
+                }
+            });
+        }
+
+        fn discard_replay(&mut self, leftover: &LeftoverReplay) {
+            self.discarded.push(leftover.clone());
+        }
+
+        fn recovered_replay(&mut self) -> Option<Result<PathBuf, String>> {
+            self.recovered.take()
+        }
+
         fn stop(&mut self) -> bool {
             self.state = StartState::Failed;
             self.paused = false;
@@ -603,6 +693,15 @@ pub(crate) mod testing {
 
         fn shots(&mut self) -> Vec<Shot> {
             std::mem::take(&mut self.shots)
+        }
+
+        fn recording_file(&self) -> Option<PathBuf> {
+            let running = self.state == StartState::Started && self.readable_while_recording;
+            self.in_progress.clone().filter(|_| running)
+        }
+
+        fn hears_the_app(&mut self) -> bool {
+            self.hears_the_app
         }
 
         fn test_recording(&mut self) -> Result<PathBuf, TestRecordingError> {

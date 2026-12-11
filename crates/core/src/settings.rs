@@ -152,6 +152,10 @@ pub struct InstantReplay {
     /// After a save instant replay starts over, so two clips never show
     /// the same moment.
     pub fresh_after_save: bool,
+
+    // On disk (#82).
+    /// Where it is kept: in a ring file on disk, or in memory.
+    pub kept_in: crate::replay_disk::KeptIn,
 }
 
 impl Default for InstantReplay {
@@ -163,6 +167,7 @@ impl Default for InstantReplay {
             quick: false,
             quick_seconds: instant_replay::DEFAULT_QUICK_LENGTH,
             fresh_after_save: false,
+            kept_in: crate::replay_disk::KeptIn::Disk,
         }
     }
 }
@@ -1554,5 +1559,18 @@ mod tests {
             Settings::load(&path).controller_buttons,
             crate::controller::Combinations::none()
         );
+    }
+
+    // Instant replay on disk (#82).
+    #[test]
+    fn instant_replay_is_kept_on_disk_unless_the_file_says_memory() {
+        use crate::replay_disk::KeptIn;
+
+        assert_eq!(Settings::default().instant_replay.kept_in, KeptIn::Disk);
+        // A settings file from before the choice.
+        let old: InstantReplay = serde_json::from_str("{\"on\":true,\"seconds\":120}").unwrap();
+        assert_eq!((old.seconds, old.kept_in), (120, KeptIn::Disk));
+        let chosen: InstantReplay = serde_json::from_str("{\"keptIn\":\"memory\"}").unwrap();
+        assert_eq!(chosen.kept_in, KeptIn::Memory);
     }
 }

@@ -10,6 +10,14 @@
 
 pub mod x;
 
+// TikTok (#54).
+pub mod tiktok;
+
+// Instagram (#55).
+pub mod instagram;
+// #56.
+pub mod youtube;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -71,15 +79,59 @@ impl Listed {
     pub fn address(&self) -> String {
         format!("https://{}/", self.host)
     }
+
+    /// Whether a post to the site leaves nothing for the user to do: no
+    /// step of its list puts the window in front of them (#54).
+    pub fn posts_by_itself(&self) -> bool {
+        let post = Post {
+            file: Path::new(""),
+            caption: "",
+        };
+        (self.steps)(&post).iter().all(|step| !step.shown)
+    }
 }
 
 /// Every site, in the order the share panel and the accounts page show
 /// them. A new site is a line at the end.
-pub const ALL: &[&Listed] = &[&x::X];
+pub const ALL: &[&Listed] = &[
+    &x::X,
+    // TikTok (#54).
+    &tiktok::TIKTOK,
+    // Instagram (#55).
+    &instagram::INSTAGRAM,
+    // #56.
+    &youtube::YOUTUBE,
+];
 
 /// The site with this name.
 pub fn named(name: &str) -> Option<&'static Listed> {
     ALL.iter().copied().find(|site| site.name == name)
+}
+
+// #56: what the window says of a site whose last step is not a press of
+// Post. `Listed` has no field for it while other sites are being added
+// beside this one; these two look the site up by its name instead.
+
+/// What the user does in `listed`'s window at its last step, as the status
+/// line says it.
+pub fn last_step(listed: &Listed) -> &'static str {
+    if listed.name == youtube::YOUTUBE.name {
+        youtube::LAST_STEP
+    } else {
+        "Press Post there."
+    }
+}
+
+/// What the share panel says under its main button with `listed` chosen.
+pub fn note(listed: &Listed) -> String {
+    if listed.name == youtube::YOUTUBE.name {
+        youtube::NOTE.to_string()
+    } else {
+        format!(
+            "The video is put in {}'s own page. You press Post there.",
+            listed.label
+        )
+    }
 }
 
 /// `text` as it goes into an address's query: everything but letters,
@@ -125,11 +177,33 @@ mod tests {
     }
 
     #[test]
+    fn a_site_posts_by_itself_unless_a_step_is_the_users() {
+        assert!(!x::X.posts_by_itself(), "the user presses Post on X");
+        assert!(tiktok::TIKTOK.posts_by_itself());
+        assert!(instagram::INSTAGRAM.posts_by_itself());
+    }
+
+    #[test]
     fn text_in_a_query_keeps_only_what_an_address_takes_as_it_is() {
         assert_eq!(in_query("gg wp"), "gg%20wp");
         assert_eq!(in_query("#EldenRing #gaming"), "%23EldenRing%20%23gaming");
         assert_eq!(in_query("a&b=c?d/e"), "a%26b%3Dc%3Fd%2Fe");
         assert_eq!(in_query("é\n"), "%C3%A9%0A");
         assert_eq!(in_query("A-z_0.9~"), "A-z_0.9~");
+    }
+
+    // #56.
+    #[test]
+    fn each_site_says_what_the_user_does_at_its_last_step() {
+        assert_eq!(last_step(&x::X), "Press Post there.");
+        assert_eq!(
+            last_step(&youtube::YOUTUBE),
+            "Choose the audience and the visibility and press Publish there."
+        );
+        assert_eq!(
+            note(&x::X),
+            "The video is put in X's own page. You press Post there."
+        );
+        assert!(note(&youtube::YOUTUBE).ends_with("press Publish there."));
     }
 }

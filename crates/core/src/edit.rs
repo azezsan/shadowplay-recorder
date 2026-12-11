@@ -16,6 +16,8 @@
 //! - `keys` is what each key asks of the editor.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
+//! - `zoom` is a part's zoom: the area it shows, and how the frame eases
+//!   to it and back.
 //!
 //! The renderer (`recorder-render`) draws whatever an edit holds, for the
 //! preview and for the export alike. An edit is stored as JSON (serde), and
@@ -29,6 +31,8 @@ pub mod keys;
 pub mod drafts;
 // Speed, reverse and hold (#64).
 pub mod pace;
+// Zoom (#66).
+pub mod zoom;
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -37,6 +41,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use history::History;
+pub use zoom::Area;
 
 /// A cut this close to another cut, in seconds, is ignored.
 pub const CUTS_APART: f64 = 1.0 / 60.0;
@@ -76,6 +81,11 @@ pub struct Part {
     /// Whether its speed eases into a neighbour's that plays at another.
     #[serde(default, skip_serializing_if = "pace::is_off")]
     pub smooth: bool,
+    // ---- Zoom (#66) ----
+    /// The area of the picture the part shows, filling the frame. `None`
+    /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zoom: Option<Area>,
 }
 
 impl Part {
@@ -88,6 +98,7 @@ impl Part {
             reversed: false,
             hold: 0.0,
             smooth: false,
+            zoom: None,
         }
     }
 

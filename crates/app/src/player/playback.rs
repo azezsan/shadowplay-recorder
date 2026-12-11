@@ -31,7 +31,7 @@ use gpui_kit::{App, RenderImage, Window};
 use recorder_media::{
     Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Piece, Player, PlayerOptions,
 };
-use recorder_render::{Renderer, Size};
+use recorder_render::{EditCanvas, Renderer, ShownEdit, Size};
 
 use super::sound;
 
@@ -75,10 +75,19 @@ impl Room {
 /// frame of its own shape, no larger than the room.
 fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
     let mut canvas = renderer.canvas();
+    finished_by(move |picture, size| canvas.draw(picture, size), room)
+}
+
+/// A player's pictures, each drawn by `draw` into a frame of its own
+/// shape, no larger than the room.
+fn finished_by(
+    mut draw: impl FnMut(&Picture, Size) -> Result<Picture, recorder_render::Error> + Send + 'static,
+    room: Room,
+) -> PictureFinish {
     let mut failed = false;
     Box::new(move |picture| {
         let size = Size::of(&picture).within(room.get());
-        match canvas.draw(&picture, size) {
+        match draw(&picture, size) {
             Ok(frame) => frame,
             Err(e) => {
                 if !failed {
@@ -114,6 +123,21 @@ fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player
     }
 }
 
+/// Look back (#89): as [`player_of`], for a recording that is still being
+/// written.
+fn follower_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::follow(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::follow(video, options, Box::new(|picture| picture)),
+    }
+}
+
 impl Playback {
     /// Opens `video` paused on its first picture. A `heard` video plays
     /// through the app's sound output in place of whatever played there,
@@ -133,7 +157,24 @@ impl Playback {
         Ok(playback)
     }
 
+    /// Look back (#89): opens a recording that is still being written, as
+    /// [`open`](Self::open) does. Its player's length grows as the
+    /// recorder writes, and playing waits at the end of what is written.
+    pub fn follow(video: &Path, heard: bool, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, MAX_PICTURE_WIDTH, true, cx)
+    }
+
     fn open_at_most(video: &Path, heard: bool, widest: u32, cx: &mut App) -> Result<Self, Error> {
+        Self::over(video, heard, widest, false, cx)
+    }
+
+    fn over(
+        video: &Path,
+        heard: bool,
+        widest: u32,
+        following: bool,
+        cx: &mut App,
+    ) -> Result<Self, Error> {
         let options = PlayerOptions {
             sound: if heard { sound::format(cx) } else { None },
             max_width: widest,
@@ -144,7 +185,10 @@ impl Playback {
             sound::connect(None, cx);
         }
         let room = Room::unknown();
-        let player = player_of(video, options, &room)?;
+        let player = match following {
+            true => follower_of(video, options, &room)?,
+            false => player_of(video, options, &room)?,
+        };
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);
@@ -248,9 +292,15 @@ impl Playback {
     /// first picture and heard, as [`open`](Self::open) does a whole
     /// video. Every time its player takes or gives is a time in that
     /// result. This is the preview of an edit.
+    ///
+    /// Each picture is drawn as `shown` has it when the picture is
+    /// decoded (#66): the edit the pieces are of, which its owner may
+    /// change while this plays. A picture already drawn stays as it is
+    /// until the player is sent to its time again.
     pub fn open_paced(
         video: &Path,
         pieces: Vec<Piece>,
+        shown: &ShownEdit,
         cx: &mut App,
     ) -> Result<Self, Error> {
         // Whatever played before stops before this starts.
@@ -263,7 +313,13 @@ impl Playback {
             ..PlayerOptions::default()
         };
         let finish = match &renderer {
-            Some(renderer) => drawn_by(renderer, room.clone()),
+            Some(renderer) => {
+                let mut canvas = EditCanvas::new(renderer, shown.clone());
+                finished_by(
+                    move |picture, size| canvas.draw(picture, size),
+                    room.clone(),
+                )
+            }
             None => Box::new(|picture| picture),
         };
         let player = Player::open_paced(video, options, pieces, finish)?;

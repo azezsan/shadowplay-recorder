@@ -147,22 +147,13 @@ pub(super) fn card_text(part: &Part, length: f64) -> String {
     text
 }
 
-/// The picture with the sheet beside it, when one is open.
-pub(super) fn beside(
-    preview: impl IntoElement,
-    sheet: Option<impl IntoElement>,
-) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_row()
-        .flex_1()
-        .min_h_0()
-        .gap_3()
-        .child(preview)
-        .children(sheet)
-}
-
 impl Open {
+    /// Closes the speed sheet: another sheet takes its place.
+    pub(super) fn close_speed_sheet(&mut self) {
+        self.pacing.sheet = false;
+        self.pacing.said = None;
+    }
+
     /// Escape: out of the sheet, then out of the choice of parts.
     pub(super) fn step_back(&mut self) {
         if std::mem::take(&mut self.pacing.sheet) {
@@ -203,6 +194,7 @@ impl EditorView {
         if request == Request::SpeedSheet {
             open.pacing.sheet = !open.pacing.sheet;
             open.pacing.said = None;
+            self.one_sheet(cx);
             return;
         }
         let chosen = open.chosen.clone();
@@ -267,6 +259,16 @@ impl EditorView {
             if let Some(playback) = &open.playback {
                 playback.player().seek(starts);
             }
+            self.one_sheet(cx);
+        }
+    }
+
+    /// One sheet is beside the picture at a time: the zoom sheet (#66)
+    /// closes when the speed sheet has opened.
+    fn one_sheet(&mut self, cx: &mut Context<Self>) {
+        let both = |open: &Open| open.pacing.sheet && open.zoom.is_some();
+        if self.open.as_ref().is_some_and(both) {
+            self.zoom_sheet(cx);
         }
     }
 

@@ -3,9 +3,9 @@
 //!
 //! This is the one place that turns what an edit holds into a frame. Its
 //! parts come from the media crate as one unbroken video, each at its
-//! speed (`recorder_media::PacedDecoder`), and each picture is drawn by a
-//! [`Canvas`]. An edit that holds more than parts (text, a zoom, a look)
-//! is drawn here.
+//! speed (`recorder_media::PacedDecoder`), and each picture is drawn by an
+//! [`EditCanvas`], which is where an edit that holds more than parts (a
+//! zoom, text, a look) is drawn, for the preview's player as well.
 
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use recorder_core::edit;
 use recorder_core::edit::Edit;
 use recorder_media::{DecodeOptions, Decoded, FrameRate, PacedDecoder, Picture};
 
-use crate::{Canvas, Error, Renderer, Size};
+use crate::{EditCanvas, Error, Renderer, ShownEdit, Size};
 
 /// How far ahead of the picture in hand a frame is reached by decoding on
 /// rather than by seeking. Decoding on is what an export and a playing
@@ -23,7 +23,7 @@ const DECODE_ON: Duration = Duration::from_secs(1);
 /// An edit opened for drawing. Ask it for the frame at any time, in any
 /// order; frames asked for in order are decoded in one pass.
 pub struct EditFrames {
-    canvas: Canvas,
+    canvas: EditCanvas,
     decoder: PacedDecoder,
     size: Size,
     length: Duration,
@@ -56,7 +56,7 @@ impl EditFrames {
         // direction (#64): every time from here on is a time in the edit.
         let decoder = PacedDecoder::open(&edit.source, options, crate::pieces(edit))?;
         Ok(Self {
-            canvas: renderer.canvas(),
+            canvas: EditCanvas::new(renderer, ShownEdit::new(edit.clone())),
             decoder,
             size: Size::new(picture.width, picture.height),
             length: edit::time(edit.length()),
