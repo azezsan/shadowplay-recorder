@@ -37,6 +37,8 @@ pub mod zoom;
 pub mod blur;
 // Text over the video (#65).
 pub mod text;
+// The chips of blurs and texts, in shared rows (#65).
+pub mod chips;
 
 // Export options (#63).
 pub mod export_options;

@@ -228,26 +228,6 @@ impl Edit {
             .map(|blur| blur.area)
             .collect()
     }
-
-    /// The row of the timeline each blur's chip goes in, counted from the
-    /// top, with at most `rows` rows. A chip goes in the first row where
-    /// it overlaps none before it; with every row taken it shares the
-    /// last. `None` for a blur that hides nowhere.
-    pub fn blur_rows(&self, rows: usize) -> Vec<Option<usize>> {
-        let mut taken: Vec<Vec<(f64, f64)>> = vec![Vec::new(); rows.max(1)];
-        (0..self.blurs.len())
-            .map(|place| {
-                let (start, end) = self.blur_span(place)?;
-                let free = |row: &Vec<(f64, f64)>| {
-                    row.iter()
-                        .all(|(from, to)| end <= *from + 1e-9 || start >= *to - 1e-9)
-                };
-                let row = taken.iter().position(free).unwrap_or(taken.len() - 1);
-                taken[row].push((start, end));
-                Some(row)
-            })
-            .collect()
-    }
 }
 
 #[cfg(test)]
