@@ -384,10 +384,11 @@ impl Canvas {
             if shown.opacity <= 0.0 || shown.scale <= 0.0 {
                 continue;
             }
-            // When it shows is no part of how it looks.
+            // When and on which video it shows is no part of how it looks.
             let looks = Text {
                 start: 0.0,
                 end: 0.0,
+                video: 0,
                 ..shown.text.clone()
             };
             let was = kept.iter().position(|laid| {
