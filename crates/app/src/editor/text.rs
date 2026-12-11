@@ -8,9 +8,11 @@
 //! - The Text tile (or T) adds a text at the playhead, chooses it and
 //!   puts the keyboard in its words. While words are typed the editor's
 //!   keys are the field's; Escape and Enter give them back.
-//! - A chip on the timeline is one text. A press chooses it, a drag of
-//!   its middle moves it and a drag of an edge trims it. Delete removes
-//!   the chosen text.
+//! - A chip on the timeline is one text. It sits in blur's chip area
+//!   (#69), in a row the core packs for both kinds (`edit::chips`). A
+//!   press chooses it, a drag of its middle moves it and a drag of an
+//!   edge trims it. Delete removes the chosen text. One chip is chosen at
+//!   a time, a text's or a blur's.
 //! - The panel sets the chosen text's words, font, size, colour, style,
 //!   place and motions.
 //! - What is done in many small moves (typing, a drag) is one undo step:
@@ -32,6 +34,7 @@ use recorder_core::edit::text::{
     Colour, Edge, Font, LARGEST_SIZE, Motion, Place, SMALLEST_SIZE, Style, Text,
 };
 
+use super::blur::{ROW_HEIGHT, ROWS};
 use super::*;
 
 /// Element ids of what the editor shows for texts.
@@ -73,9 +76,6 @@ pub fn motion_in_id(place: usize) -> ElementId {
 pub fn motion_out_id(place: usize) -> ElementId {
     ("editor-text-out", place).into()
 }
-
-/// The most rows of chips the timeline shows.
-const ROWS: usize = 3;
 
 /// What the editor keeps for texts about the video that is open.
 #[derive(Default)]
@@ -475,18 +475,22 @@ impl EditorView {
             .on_click(cx.listener(|this, _, _, cx| this.ask(Request::Text, cx)))
     }
 
-    /// The rows of chips under the parts, one chip for each text, on the
-    /// parts' scale.
-    pub(super) fn text_rows(&self, open: &Open, cx: &Context<Self>) -> Vec<AnyElement> {
+    /// The chips of the texts, one for each, on the parts' scale, each in
+    /// its row of the chip area that blurs' chips (#69) are in too.
+    pub(super) fn text_chips(
+        &self,
+        open: &Open,
+        edit: &Edit,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
         let theme = cx.theme();
-        let edit = open.history.edit();
         let length = edit.length().max(0.001);
         let timeline = self.texts.timeline.clone();
         // Measures the timeline; takes no room and no clicks.
         let measure = canvas(move |bounds, _, _| timeline.set(bounds), |_, _, _, _| {})
             .absolute()
             .size_full();
-        let mut rows: Vec<Vec<AnyElement>> = Vec::new();
+        let mut chips = vec![measure.into_any_element()];
         for (place, row) in edit.text_rows(ROWS).into_iter().enumerate() {
             let (Some(row), Some((start, end))) = (row, edit.text_span(place)) else {
                 continue;
@@ -529,8 +533,8 @@ impl EditorView {
                 .aria_selected(chosen)
                 .test_support()
                 .absolute()
-                .top_0()
-                .bottom_0()
+                .top(px(row as f32 * ROW_HEIGHT))
+                .h(px(ROW_HEIGHT - 2.))
                 .left(relative((start / length) as f32))
                 .w(relative(((end - start) / length) as f32))
                 .min_w(px(14.))
@@ -556,17 +560,9 @@ impl EditorView {
                 )
                 .child(edge(chip_start_id(place), Grab::Start).left_0())
                 .child(edge(chip_end_id(place), Grab::End).right_0());
-            if rows.len() <= row {
-                rows.resize_with(row + 1, Vec::new);
-            }
-            rows[row].push(chip.into_any_element());
+            chips.push(chip.into_any_element());
         }
-        let rows = rows
-            .into_iter()
-            .map(|chips| div().relative().w_full().h(px(24.)).children(chips));
-        std::iter::once(measure.into_any_element())
-            .chain(rows.map(IntoElement::into_any_element))
-            .collect()
+        chips
     }
 
     /// The panel beside the preview, while a text is chosen.

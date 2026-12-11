@@ -290,7 +290,7 @@ fn the_text_panel_and_the_zoom_sheet_take_each_other_s_place(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn one_chip_is_chosen_at_a_time_a_text_s_or_a_blur_s(cx: &mut TestAppContext) {
+fn a_text_s_chip_and_a_blur_s_share_the_rows_and_one_is_chosen_at_a_time(cx: &mut TestAppContext) {
     use crate::editor::blur;
 
     let mut f = Fixture::new();
@@ -317,6 +317,17 @@ fn one_chip_is_chosen_at_a_time_a_text_s_or_a_blur_s(cx: &mut TestAppContext) {
     assert!(blur_is_picked(cx));
     assert!(!is_picked(chip_id(0), cx));
     assert!(!is_shown(PANEL, cx));
+
+    // Both chips are in the one chip area, in rows of their own.
+    let (area, text, blur) = in_window(cx, |window, _| {
+        (
+            window.find(blur::CHIPS).bounds(),
+            window.find(chip_id(0)).bounds(),
+            window.find(blur::chip_id(0)).bounds(),
+        )
+    });
+    assert!(area.contains(&text.center()) && area.contains(&blur.center()));
+    assert_ne!(text.top(), blur.top());
 
     // Delete takes the blur, not the text and not a letter of it.
     press("delete", cx);

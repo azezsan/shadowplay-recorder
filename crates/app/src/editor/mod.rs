@@ -688,22 +688,18 @@ impl EditorView {
                 }))
         });
         let at = (open.position().as_secs_f64() / length).clamp(0., 1.) as f32;
-        // The parts, and under them the chips of the texts (#65), with
-        // the playhead over all of it.
-        v_flex()
+        div()
             .relative()
             .w_full()
-            .gap_1()
+            .h(px(64.))
             .child(
                 h_flex()
                     .id(PARTS)
                     .test_support()
-                    .w_full()
-                    .h(px(64.))
+                    .size_full()
                     .gap_1()
                     .children(cards),
             )
-            .children(self.text_rows(open, cx))
             .child(
                 div()
                     .id(PLAYHEAD)
@@ -910,7 +906,8 @@ impl Render for EditorView {
             // Text (#65).
             .child(self.text_tile(editable, cx));
         let timeline = editable.then(|| self.parts(open, cx));
-        // Blur (#69): the chips, in rows under the parts.
+        // Blur (#69): the chips, in rows under the parts. A text's
+        // (#65) are among them.
         let chips = editable.then(|| self.blur_chips(open, cx)).flatten();
 
         v_flex()
