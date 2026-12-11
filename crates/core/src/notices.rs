@@ -33,7 +33,8 @@ pub enum Notice {
     DriverTooOld,
     /// Windows refused the recorder a sound device.
     SoundDeviceRefused,
-    /// The PC cannot keep up: pictures are being skipped.
+    /// The PC cannot keep up: pictures are being skipped, and no lighter
+    /// step is left for the game, or the last one did not help.
     FallingBehind,
     /// The game could not be captured directly, so the screen is recorded.
     /// `why` is the recorder process's reason, without a full stop.
@@ -71,7 +72,10 @@ impl Notice {
                 "Windows refused the recorder a sound device, so a recording may be silent.".into()
             }
             Self::FallingBehind => {
-                "The PC is not keeping up with the recording, so pictures are being skipped.".into()
+                "The PC is not keeping up with the recording, so pictures are being skipped. \
+                 Recording this game lighter did not fix it; lower graphics settings in the \
+                 game may."
+                    .into()
             }
             Self::CaptureFallback { why } => {
                 format!("The screen is recorded instead of the game itself: {why}.")

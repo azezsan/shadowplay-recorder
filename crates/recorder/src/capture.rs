@@ -56,7 +56,7 @@ use libobs_wrapper::{run_with_obs, sys};
 use recorder_core::encoders::{in_order, is_hardware};
 use recorder_core::platform;
 use recorder_core::recorder_process::protocol::{
-    Attempt, EngineKind, Event, FollowedGame, VideoSettings,
+    Attempt, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
 
@@ -105,6 +105,8 @@ pub struct Obs {
     recording: Option<usize>,
     /// The encoders the last start tried in vain, each with its reason.
     failures: Vec<(String, String)>,
+    /// The recording being started asks for lighter encoder settings (#85).
+    lighter: bool,
     /// How many times the capture was built again. It goes into the names
     /// of the encoders and writers, so a rebuild's are new ones.
     rebuilds: u32,
@@ -186,6 +188,7 @@ impl Obs {
             pipelines: Vec::new(),
             recording: None,
             failures: Vec::new(),
+            lighter: false,
             rebuilds: 0,
         })
     }
@@ -248,7 +251,11 @@ impl Obs {
         let pipeline = &self.pipelines[index];
         let mut settings = pipeline.kind.default_settings_mut()?;
         let schema = pipeline.kind.settings_schema_for(&settings)?;
-        for (name, value) in encoder::settings(attempt) {
+        let mut wanted = encoder::settings(attempt);
+        if self.lighter {
+            wanted = encoder::lighter(wanted, &attempt.encoder);
+        }
+        for (name, value) in wanted {
             let value = match value {
                 Value::Text(text) => PropertyValue::String(text.into()),
                 Value::Number(number) => PropertyValue::Integer(number),
@@ -390,6 +397,10 @@ impl Engine for Obs {
             .capabilities()
             .map_err(explain("could not list the encoders"))?;
         let found = capabilities.select_video_encoder().matches();
+        self.lighter = video.lighter;
+        if self.lighter {
+            log::info!("recording with lighter encoder settings");
+        }
         let attempts = if video.attempts.is_empty() {
             let ids: Vec<String> = found.iter().map(|kind| kind.id().to_string()).collect();
             encoder::default_plan(self.screen.0, self.screen.1, &ids)
@@ -472,6 +483,29 @@ impl Engine for Obs {
             .inspect_err(|e| log::warn!("could not read the recording's progress: {e}"))
             .ok()
             .map(|status| status.total_output_frames)
+    }
+
+    // Recording lighter (#85).
+    /// OBS's own counters, the ones its Stats window shows as "frames
+    /// missed due to rendering lag" and "skipped frames due to encoding
+    /// lag". They start from nothing whenever OBS's video is set up again.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        // SAFETY: each call only reads counters OBS keeps atomically for
+        // any thread to read, and OBS's video exists for as long as its
+        // context, which `self` holds.
+        let counts = unsafe {
+            let video = sys::obs_get_video();
+            if video.is_null() {
+                return None;
+            }
+            FrameCounts {
+                rendered: sys::obs_get_total_frames().into(),
+                lagged: sys::obs_get_lagged_frames().into(),
+                encoded: sys::video_output_get_total_frames(video).into(),
+                skipped: sys::video_output_get_skipped_frames(video).into(),
+            }
+        };
+        Some(counts)
     }
 
     // Hotkeys (#80).

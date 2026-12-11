@@ -149,6 +149,30 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 - **Intel**: OBS stores bitrates as 16-bit numbers of kilobits, so the recorder never sends more than 65,000. `ICQ` is not offered before Haswell; the schema then refuses it and the encoder stays on its default (`CBR` at `bitrate`). In `CBR` and `VBR` OBS's default latency (`normal`) turns Intel's look-ahead on; `ICQ` does not.
 - **B-frames**: an encoder without the setting (AMD's AV1) gets it reported in the log as a name it does not have, and both of its attempts are then the same.
 - **Two quality scales.** OBS lets NVIDIA's `target_quality` and the `cqp` settings run from 1 to 63 for AV1 and 1 to 51 for H.264 and HEVC; Intel's `icq_quality` and x264's `crf` stop at 51 for every codec. The levels' quality values (22 to 34) and Custom's (12 to 45) are on AV1's scale, as the reference's table is for AV1. For an encoder that counts to 51 the recorder sends the value × 51 ÷ 63, rounded: Balanced's 30 is 24 for H.264. **This conversion is the project's own reading**, not something the reference states; a recorded match shows whether it lands where the comparison did.
+- **Lighter settings**, for a game that makes recording fall behind (#85): the encoder's own speed setting, one notch or more towards less work. Names and values **read** from OBS 32.1.0's source on 2026-12-11 (`nvenc-properties.c`, `texture-amf.cpp`, `obs-qsv11.c`, `obs-x264.c`), none tried on a card. `encoder::lighter` holds them.
+
+| Card      | Setting        | Usual                  | Lighter     |
+| --------- | -------------- | ---------------------- | ----------- |
+| NVIDIA    | `preset`       | `p5`                   | `p3`        |
+| AMD       | `preset`       | `quality` (OBS's own)  | `speed`     |
+| Intel     | `target_usage` | `TU4` (OBS's own)      | `TU7`       |
+| Processor | `preset`       | `veryfast` (OBS's own) | `superfast` |
+
+## Frame counters
+
+What the app watches to tell that a game makes recording fall behind (`recorder_core::lighter`). They are the numbers OBS Studio's Stats window shows. The bindings' `status_snapshot` has none of them (its dropped frames are a stream's network drops), so `capture.rs` reads the raw calls through `libobs_wrapper::sys`. **None has been read from a real engine.**
+
+| Count      | Call                                               | What OBS counts                                                                 |
+| ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `rendered` | `obs_get_total_frames()`                           | pictures its drawing thread was due to draw                                     |
+| `lagged`   | `obs_get_lagged_frames()`                          | those it did not draw in time ("frames missed due to rendering lag")            |
+| `encoded`  | `video_output_get_total_frames(obs_get_video())`   | pictures due to go to the encoders                                              |
+| `skipped`  | `video_output_get_skipped_frames(obs_get_video())` | those the encoders were too slow to take ("skipped frames due to encoding lag") |
+
+- All four are OBS's own, not one output's, and are kept in atomics, so they are read from the recorder process's own thread.
+- They start from nothing when OBS's video is reset (a new size or frame rate, a rebuild). The app only ever uses how much they grew between two readings, and starts its watch over when one goes down.
+- They are sent as the `frame_counts` event after each `progress` while a recording runs.
+- A game that takes the whole graphics card shows as `lagged`; an encoder that cannot keep up shows as `skipped`. Whether the two stay near zero in a game that runs well is what a real match must show before the tenth that counts as falling behind can be trusted.
 
 ## Screenshots
 
@@ -216,6 +240,7 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 - What a quality level averages in real play. The top bitrate is a ceiling; the comparison's 16 Mbps at 1080p60 should fall under Balanced's 24 Mbps, and only a recorded match can say where.
 - Whether `reset_video` to a smaller output size or another frame rate between recordings works with the scene and the encoders already made.
 - How long OBS takes to come up on a real PC. The app waits 30 s.
+- Whether the frame counters under "Frame counters" read as described, and whether each lighter setting under "Video encoders" is taken (the log says `<encoder>: preset = "p3"` or `refused`).
 - Everything under "HDR recordings": whether OBS's video resets to P010 and back between recordings, whether each maker's encoder takes it, and what the file's boxes say.
 - Whether the game capture attaches to a real game from the recorder process, and how long that takes. A try is 7 s.
 - Whether a look gets a frame. If three in a row get none the recorder stops looking and says so in its log; a black picture then goes unnoticed.

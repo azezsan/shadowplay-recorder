@@ -145,6 +145,29 @@ impl Picture {
     }
 }
 
+/// NVIDIA's preset for a game that makes recording fall behind: less work
+/// for a picture than `NVIDIA_PRESET`.
+pub const NVIDIA_LIGHTER_PRESET: &str = "p3";
+
+/// `settings` with each maker's lighter setting in place: the encoder works
+/// less for a picture, for a game that makes recording fall behind. The
+/// defaults they take the place of are NVIDIA's `p5`, AMD's `quality`,
+/// Intel's `TU4` and x264's `veryfast`.
+pub fn lighter(
+    mut settings: Vec<(&'static str, Value)>,
+    encoder: &str,
+) -> Vec<(&'static str, Value)> {
+    let (name, value) = match card(encoder) {
+        Some(Card::Nvidia) => ("preset", NVIDIA_LIGHTER_PRESET),
+        Some(Card::Amd) => ("preset", "speed"),
+        Some(Card::Intel) => ("target_usage", "TU7"),
+        Some(Card::Processor) | None => ("preset", "superfast"),
+    };
+    settings.retain(|(setting, _)| *setting != name);
+    settings.push((name, Value::Text(value)));
+    settings
+}
+
 /// How bright the brightest picture an HDR recording says it holds is, in
 /// nits. It is written into the file for players; 1000 is what HDR10
 /// content is commonly made for, and OBS's own default.
@@ -456,6 +479,54 @@ mod tests {
         );
         // The first started.
         assert_eq!(failed_encoders(&attempts, &[Ok(())]), []);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn lighter_settings_ask_each_maker_s_encoder_for_less_work() {
+        // An encoder, the setting that makes it lighter, and its value.
+        let cases = [
+            ("obs_nvenc_h264_tex", "preset", "p3"),
+            ("obs_nvenc_av1_tex", "preset", "p3"),
+            ("h265_texture_amf", "preset", "speed"),
+            ("obs_qsv11_v2", "target_usage", "TU7"),
+            ("obs_x264", "preset", "superfast"),
+        ];
+        for (encoder, name, value) in cases {
+            let usual = settings(&attempt(encoder, 2));
+
+            let lightened = lighter(usual.clone(), encoder);
+
+            assert_eq!(
+                setting(&lightened, name),
+                Some(Value::Text(value)),
+                "{encoder}"
+            );
+            // The setting is there once, and nothing else changed.
+            let others = |settings: &[(&'static str, Value)]| -> Vec<(&'static str, Value)> {
+                settings
+                    .iter()
+                    .filter(|(setting, _)| *setting != name)
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(others(&lightened).len() + 1, lightened.len(), "{encoder}");
+            assert_eq!(others(&lightened), others(&usual), "{encoder}");
+        }
+    }
+
+    #[test]
+    fn nvidia_s_lighter_settings_keep_look_ahead_off() {
+        for encoder in NVIDIA {
+            let lightened = lighter(settings(&attempt(encoder, 2)), encoder);
+
+            assert_eq!(setting(&lightened, "lookahead"), Some(Value::Flag(false)));
+            assert_eq!(
+                setting(&lightened, "multipass"),
+                Some(Value::Text("disabled"))
+            );
+        }
     }
 
     // HDR recordings (#88).

@@ -128,6 +128,14 @@ One way to make a recording: an encoder with a picture size, a frame rate, a qua
 Said of an encoder that failed and is not tried for a while: 30 minutes, doubling to a day, and a week once it failed in two runs of the app.
 _Avoid_: Blacklisted, disabled, banned
 
+**Falling behind**:
+Said of a recording when, for a minute, over a tenth of its pictures lagged or were skipped: the PC cannot both run the game and record it as asked.
+_Avoid_: Overloaded, dropping frames, lagging
+
+**Lighter step**:
+One way a game that makes recording fall behind is recorded with less work: lighter encoder settings, then 60 frames a second, then 1080p, then 30 frames a second, then the processor's encoder. Steps are taken one at a time, for that game only, and each takes effect at the game's next recording.
+_Avoid_: Downgrade, degrade, fallback (that is an encoder that did not start)
+
 **HDR recording**:
 A recording that keeps the game's brightness: HDR10, in ten bits, as HEVC or AV1. It is made only when HDR is chosen on the Quality page and the screen is in Windows HDR; any other recording is a normal one.
 _Avoid_: HDR video, 10-bit recording
