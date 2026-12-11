@@ -418,9 +418,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn turning_instant_replay_off_is_saved_and_reaches_the_engine_at_once(
-        cx: &mut TestAppContext,
-    ) {
+    fn turning_instant_replay_off_is_saved_and_reaches_the_engine_at_once(cx: &mut TestAppContext) {
         let f = Fixture::new(Settings::default(), cx);
 
         app::tests::click(ON, cx);

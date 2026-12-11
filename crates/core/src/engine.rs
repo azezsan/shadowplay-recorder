@@ -1060,8 +1060,8 @@ mod tests {
     use crate::detector::deadlock;
     use crate::game::{DEADLOCK, GameIdentity};
     use crate::recorder::testing::{Call, FakeRecorder};
-    use crate::recording_name;
     use crate::recorder::{ReplayLengths, ReplayState};
+    use crate::recording_name;
     use crate::settings::GameChoice;
     use crate::update;
 
@@ -2537,7 +2537,11 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), f.engine.recorder().clip);
         let news = f.engine.take_clip_news();
         assert_eq!(news, [ClipNews::Saved { file }]);
-        assert!(news[0].confirmation().starts_with("Clip saved: Hollow Mole 2"));
+        assert!(
+            news[0]
+                .confirmation()
+                .starts_with("Clip saved: Hollow Mole 2")
+        );
         assert_eq!(f.calls().last(), Some(&Call::Save(false)));
     }
 

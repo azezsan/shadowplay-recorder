@@ -264,7 +264,10 @@ fn the_stand_in_keeps_instant_replay_in_name_and_saves_no_clip() {
     process.send(&Command::Replay { keep: Some(keep) }).unwrap();
     assert_eq!(next_event(&mut process), Event::ReplayStarted);
     process.send(&Command::Progress).unwrap();
-    assert_eq!(next_event(&mut process), Event::Progress { frames: Some(0) });
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
     assert_eq!(
         next_event(&mut process),
         Event::ReplayProgress { frames: Some(0) }

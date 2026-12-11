@@ -69,9 +69,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::encoders::{self, LeftOut, LeftOutFor, PcFacts, Remembered};
 use crate::game::GameIdentity;
+use crate::instant_replay::{self, Memory};
 use crate::platform::{self, DiskSpace};
 use crate::quality::{Quality, Screen};
-use crate::instant_replay::{self, Memory};
 use crate::recorder::{
     Capabilities, Recorder, RecorderCheck, ReplayLengths, ReplayState, StartState,
 };
@@ -718,7 +718,9 @@ impl<L: ProcessLink, P: Pc> BuiltInRecorder<L, P> {
             }
             Kept {
                 seconds,
-                megabytes: u32::try_from(cap / (1024 * 1024)).unwrap_or(u32::MAX).max(1),
+                megabytes: u32::try_from(cap / (1024 * 1024))
+                    .unwrap_or(u32::MAX)
+                    .max(1),
             }
         };
         ReplayKeep {
@@ -1659,7 +1661,10 @@ impl<L: ProcessLink, P: Pc> Recorder for BuiltInRecorder<L, P> {
         {
             self.hear(notice);
         }
-        if let Some(clip) = self.clip.take_if(|clip| clip.asked.elapsed() >= CLIP_WITHIN) {
+        if let Some(clip) = self
+            .clip
+            .take_if(|clip| clip.asked.elapsed() >= CLIP_WITHIN)
+        {
             // What there is of it is not a clip.
             let _ = std::fs::remove_file(&clip.file);
             self.clip_done = Some(Err(format!(
@@ -2043,10 +2048,9 @@ mod tests {
                             .push_back(Notice::Event(Event::Stopped { file }));
                     }
                     if wire.keeping.take().is_some() {
-                        wire.notices
-                            .push_back(Notice::Event(Event::ReplayEnded {
-                                reason: "the capture is built again".into(),
-                            }));
+                        wire.notices.push_back(Notice::Event(Event::ReplayEnded {
+                            reason: "the capture is built again".into(),
+                        }));
                     }
                     Some(Event::Rebuilt)
                 }

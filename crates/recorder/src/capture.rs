@@ -499,9 +499,8 @@ impl Engine for Obs {
         // as it is.
         if let Some(index) = self.replay.as_ref().map(|keeping| keeping.index) {
             self.failures.clear();
-            self.start_file(index, file).map_err(explain(
-                "the recording did not start beside instant replay",
-            ))?;
+            self.start_file(index, file)
+                .map_err(explain("the recording did not start beside instant replay"))?;
             self.recording = Some(index);
             let id = self.pipelines[index].kind.id().to_string();
             return Ok(Started {

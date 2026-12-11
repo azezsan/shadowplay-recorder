@@ -150,6 +150,20 @@ Read from OBS 32.1.0's source (`plugins/obs-nvenc`, `plugins/obs-ffmpeg/texture-
 - **B-frames**: an encoder without the setting (AMD's AV1) gets it reported in the log as a name it does not have, and both of its attempts are then the same.
 - **Two quality scales.** OBS lets NVIDIA's `target_quality` and the `cqp` settings run from 1 to 63 for AV1 and 1 to 51 for H.264 and HEVC; Intel's `icq_quality` and x264's `crf` stop at 51 for every codec. The levels' quality values (22 to 34) and Custom's (12 to 45) are on AV1's scale, as the reference's table is for AV1. For an encoder that counts to 51 the recorder sends the value × 51 ÷ 63, rounded: Balanced's 30 is 24 for H.264. **This conversion is the project's own reading**, not something the reference states; a recorded match shows whether it lands where the comparison did.
 
+## Instant replay: the replay buffer
+
+Read from OBS 32.1.0's source (`plugins/obs-ffmpeg/obs-ffmpeg-mux.c`, the output with the id `replay_buffer`) and libobs-wrapper 10.0.2's `ObsReplayBufferOutputRef` on 2026-12-10. **None of it has run.** The code is `crates/recorder/src/capture.rs`.
+
+- **What it is**: an output that takes encoded packets and keeps them in memory, dropping the oldest once it holds more than `max_time_sec` seconds or `max_size_mb` megabytes. Both are read when the output starts, so another length means stopping and starting it, which empties it.
+- **One encode**: a replay buffer is attached to the same video encoder object as the pipeline's file writer (`mp4_output`). OBS runs an encoder once for all the outputs that hold it, so a recording started while instant replay is kept, and the other way round, costs no second encode. The one that starts second takes the encoder as it is: its settings, and OBS's picture size and frame rate, cannot change while an output is active.
+- **Sound**: each output gets its own sound encoders, one per sound track (`Obs::set_tracks`), made when it starts. The replay buffer's flags include multi-track.
+- **Saving**: the output's `save` procedure, called through the wrapper's `save_buffer_with_timeout`, which blocks until the output's `saved` signal; the recorder calls it on a thread. The file is written by `obs-ffmpeg-mux.exe`, which must be in the OBS runtime beside the exe, without encoding again. It starts at the oldest keyframe kept, so a clip can be a little longer than asked.
+- **The file's name** is read from the output's settings at each save: `directory`, `format`, `extension` and `allow_spaces`. `format` is a date pattern in which `%` starts a specifier, so a literal `%` in a name is sent as `%%`. The muxer picks the container from the extension, which is why the working name ends in `.mp4`.
+- **No word on failure**: OBS sends `saved` only for a file it wrote. A save that fails gives nothing, so the recorder waits (`CLIP_WITHIN`) and then says it failed.
+- **Paused**: the flags include `OBS_OUTPUT_CAN_PAUSE`, and pausing the recording pauses the encoder the two share. A save asked for while the encoder is paused is dropped by OBS without a word; the recorder refuses it itself.
+- **The shorter save** is a second replay buffer on the same video encoder, with its own length. It costs its length again in memory and no encode.
+- **Progress**: `total_output_frames` of the replay buffer, as for a recording.
+
 ## What a first run must show
 
 CI's `recorder` job runs `crates/recorder/tests/record.rs` on a Windows runner and puts each step's outcome in the job summary. No step can fail the job yet.
@@ -164,6 +178,9 @@ If step 2 or 3 fails on `fragmented`, OBS's hybrid MP4 does not look the way `re
 
 ## Not known yet
 
+- Whether a replay buffer and `mp4_output` on one video encoder really share the encode, start and stop independently, and leave the other untouched. Whether `total_output_frames` grows on a replay buffer.
+- How long a save of five minutes takes, whether the clip plays, and whether `obs-ffmpeg-mux.exe` is among the files the build script places.
+- How much memory instant replay really takes at each level, against the cap the app sends.
 - Whether `total_output_frames` grows as described above on `mp4_output`.
 - Whether a paused and resumed recording plays back without a jump in its sound, and what length the file states.
 - How long a real stop takes. The app waits 40 s for the answer, then ends the recorder process and keeps the fragments.

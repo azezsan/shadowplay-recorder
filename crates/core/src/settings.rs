@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::{GameIdentity, KnownGame};
 use crate::hotkeys::Hotkeys;
-use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
 use crate::instant_replay;
+use crate::quality::{CUSTOM_QUALITY, CUSTOM_TOP_MBPS, Codec, Level, Quality, Resolution};
 use crate::recorder::ReplayLengths;
 use crate::recorder_process::protocol::MOST_APPS;
 use crate::retention::{GIB, gib_to_bytes};

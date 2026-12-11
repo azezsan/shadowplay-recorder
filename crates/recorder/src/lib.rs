@@ -332,7 +332,10 @@ pub fn serve<E: Engine>(
                 said.into_iter().for_each(&mut say);
             }
             Command::Replay { keep: Some(keep) } => {
-                replay.keep(&mut engine, keep).into_iter().for_each(&mut say);
+                replay
+                    .keep(&mut engine, keep)
+                    .into_iter()
+                    .for_each(&mut say);
             }
             Command::SaveReplay { file, quick } => {
                 if let Err(reason) = replay.save(&mut engine, file, quick) {
@@ -412,7 +415,12 @@ impl Replay {
         said
     }
 
-    fn save<E: Engine>(&mut self, engine: &mut E, file: PathBuf, quick: bool) -> Result<(), String> {
+    fn save<E: Engine>(
+        &mut self,
+        engine: &mut E,
+        file: PathBuf,
+        quick: bool,
+    ) -> Result<(), String> {
         let Some(keep) = &self.keeping else {
             return Err("instant replay is not running".into());
         };
@@ -1179,7 +1187,9 @@ mod tests {
         let asked = engine.asked.clone();
         let mut script = Script::of(&[keep(300, None), save("clip.mp4", false)]);
         script.0.extend([Next::Quiet, Next::Quiet, Next::Quiet]);
-        script.0.push_back(Next::Line(protocol::encode(&Command::Shutdown)));
+        script
+            .0
+            .push_back(Next::Line(protocol::encode(&Command::Shutdown)));
 
         let events = served_script(engine, script);
 
@@ -1228,7 +1238,11 @@ mod tests {
         );
 
         assert_eq!(events[2], save_failed("still saving the previous clip"));
-        let saves = asked.borrow().iter().filter(|a| a.starts_with("save")).count();
+        let saves = asked
+            .borrow()
+            .iter()
+            .filter(|a| a.starts_with("save"))
+            .count();
         assert_eq!(saves, 1);
     }
 
@@ -1365,10 +1379,7 @@ mod tests {
         let engine = FakeEngine::default();
         let asked = engine.asked.clone();
 
-        let events = served(
-            engine,
-            &[keep(300, None), start("a.mp4"), Command::Rebuild],
-        );
+        let events = served(engine, &[keep(300, None), start("a.mp4"), Command::Rebuild]);
 
         assert_eq!(
             events[3..],
@@ -1391,7 +1402,9 @@ mod tests {
         };
         let mut script = Script::of(&[keep(300, None)]);
         script.0.push_back(Next::Quiet);
-        script.0.push_back(Next::Line(protocol::encode(&save("clip.mp4", false))));
+        script
+            .0
+            .push_back(Next::Line(protocol::encode(&save("clip.mp4", false))));
 
         let events = served_script(engine, script);
 
