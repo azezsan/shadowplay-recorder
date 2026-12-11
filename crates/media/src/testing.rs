@@ -113,7 +113,11 @@ impl TestVideo {
         if self.hdr {
             // Tagged in the filter: the output options alone do not reach
             // the file.
-            let signal = if self.hlg { "arib-std-b67" } else { "smpte2084" };
+            let signal = if self.hlg {
+                "arib-std-b67"
+            } else {
+                "smpte2084"
+            };
             filter += &format!(
                 ",setparams=color_primaries=bt2020:color_trc={signal}:colorspace=bt2020nc"
             );
