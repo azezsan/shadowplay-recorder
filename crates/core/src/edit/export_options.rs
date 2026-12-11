@@ -29,7 +29,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{Edit, Part};
+use super::Edit;
 use crate::library::{Bin, EDITED};
 use crate::platform::BinError;
 use crate::recognise::clean_name;
@@ -308,7 +308,7 @@ fn last_of(edit: &Edit, seconds: f64) -> Edit {
             skip -= length;
             continue;
         }
-        let mut kept = part.clone();
+        let mut kept = *part;
         if skip > 0. {
             let from = edit.source_time(starts[place] + skip);
             if part.is_hold() {
