@@ -56,6 +56,10 @@ pub enum AppEvent {
     /// A combination was pressed on a controller while a box of the Hotkeys
     /// page waited.
     ControllerButtons(recorder_core::controller::Combination),
+
+    // Sharing (#49).
+    /// Open the share panel on the newest video: the tray's "Share last".
+    ShareLast,
 }
 
 struct Shell {
@@ -189,6 +193,14 @@ fn handle(event: AppEvent, cx: &mut App) {
         }
         AppEvent::ControllerButtons(combination) => {
             cx.set_global(crate::pages::hotkeys::PressedButtons(Some(combination)));
+        }
+        // Sharing (#49).
+        AppEvent::ShareLast => {
+            match recordings_folder(cx) {
+                Some(folder) => crate::share::open_last(folder, cx),
+                None => log::warn!("no recordings folder is set"),
+            }
+            show_window(cx);
         }
     }
 }

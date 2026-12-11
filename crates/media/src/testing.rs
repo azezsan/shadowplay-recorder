@@ -33,6 +33,11 @@ pub struct TestVideo {
     pub hdr: bool,
     /// What the pictures show.
     pub shows: TestPicture,
+    // Sharing (#49).
+    /// Covers the picture in noise that changes with every frame, so that
+    /// the file is as big as a recording of a game and takes as long to
+    /// encode. The colours can no longer be told apart by one pixel.
+    pub noisy: bool,
 }
 
 /// What a test video's pictures show.
@@ -60,6 +65,7 @@ impl TestVideo {
             sound_tracks: 1,
             hdr: false,
             shows: TestPicture::Colours,
+            noisy: false,
         }
     }
 
@@ -109,6 +115,9 @@ impl TestVideo {
             // Tagged in the filter: the output options alone do not reach
             // the file.
             filter += ",setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc";
+        }
+        if self.noisy {
+            filter += ",noise=alls=40:allf=t";
         }
         filter += "[picture]";
         for track in 0..self.sound_tracks {

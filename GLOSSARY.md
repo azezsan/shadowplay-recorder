@@ -254,6 +254,18 @@ _Avoid_: Pinned, favourite, protected
 A copy of a video made to fit where it is being shared. It is cleaned up after a few days and no retention rule touches it.
 _Avoid_: Upload, export
 
+**Share panel**:
+What opens over the window to share one video: its picture, the trim strip, and a tile for each place it can go. Copy is the first tile.
+_Avoid_: Share dialog, share sheet
+
+**Trim strip**:
+The row of small pictures in the share panel with a handle at each end. What lies between the handles is what gets shared.
+_Avoid_: Timeline, scrubber
+
+**Copy size**:
+The size a shared copy is made to fit: Original, 20 MB, 50 MB or 500 MB. A megabyte here is a million bytes, as Discord counts.
+_Avoid_: Preset, quality
+
 ### Playing
 
 **Picture**:

@@ -318,6 +318,16 @@ impl crate::hotkeys::Keyboard for Keys {
     }
 }
 
+// Sharing (#49).
+
+/// Puts `file` on the clipboard as a file, as copying it in Explorer
+/// does, so that it can be pasted into a chat or a folder. An error means
+/// the clipboard did not take it. Off Windows and macOS there is no
+/// clipboard to put a file on.
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    imp::copy_file_to_clipboard(file)
+}
+
 // HDR recordings (#88).
 
 /// A screen in Windows HDR.

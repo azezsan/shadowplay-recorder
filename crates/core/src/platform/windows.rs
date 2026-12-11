@@ -1127,6 +1127,90 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     pressed
 }
 
+// Sharing (#49).
+
+/// The clipboard format of a list of files, and of what pasting them is
+/// to do with them.
+const CF_HDROP: u32 = 15;
+const DROPEFFECT_COPY: u32 = 1;
+/// Another program may hold the clipboard for a moment.
+const CLIPBOARD_TRIES: u32 = 10;
+const CLIPBOARD_WAIT: std::time::Duration = std::time::Duration::from_millis(20);
+
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, IsClipboardFormatAvailable, OpenClipboard,
+        RegisterClipboardFormatW,
+    };
+
+    // A DROPFILES header (20 bytes: where the names start, a point, and
+    // two flags of which the second says the names are wide), then each
+    // name ending in a NUL, then one more NUL.
+    let mut names = wide(file);
+    names.push(0);
+    let mut list = Vec::with_capacity(20 + names.len() * 2);
+    list.extend_from_slice(&20u32.to_le_bytes());
+    list.extend_from_slice(&[0; 12]);
+    list.extend_from_slice(&1u32.to_le_bytes());
+    list.extend(names.iter().flat_map(|unit| unit.to_le_bytes()));
+
+    let mut opened = Err(windows::core::Error::empty());
+    for _ in 0..CLIPBOARD_TRIES {
+        // SAFETY: no window owns the clipboard; it is closed below.
+        opened = unsafe { OpenClipboard(None) };
+        if opened.is_ok() {
+            break;
+        }
+        std::thread::sleep(CLIPBOARD_WAIT);
+    }
+    opened.map_err(io::Error::other)?;
+    // SAFETY: the clipboard is open on this thread until `CloseClipboard`.
+    let put = unsafe {
+        EmptyClipboard()
+            .and_then(|()| put_on_clipboard(CF_HDROP, &list))
+            .inspect(|()| {
+                // Explorer says what a paste does with the files. Without
+                // it a paste still copies, so a failure here is no loss.
+                let effect = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+                let _ = put_on_clipboard(effect, &DROPEFFECT_COPY.to_le_bytes());
+            })
+    };
+    // SAFETY: opened above by this thread.
+    let _ = unsafe { CloseClipboard() };
+    put.map_err(io::Error::other)?;
+    // SAFETY: a plain query.
+    unsafe { IsClipboardFormatAvailable(CF_HDROP) }.map_err(io::Error::other)
+}
+
+/// Hands `bytes` to the open clipboard as `format`.
+///
+/// # Safety
+/// The clipboard must be open on this thread.
+unsafe fn put_on_clipboard(format: u32, bytes: &[u8]) -> windows::core::Result<()> {
+    use windows::Win32::Foundation::{GlobalFree, HANDLE};
+    use windows::Win32::System::DataExchange::SetClipboardData;
+    use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+
+    // SAFETY: the block is `bytes.len()` long and locked while written.
+    // The clipboard owns it once it has taken it; until then it is ours
+    // to free.
+    unsafe {
+        let block = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let memory = GlobalLock(block);
+        if memory.is_null() {
+            let _ = GlobalFree(Some(block));
+            return Err(windows::core::Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), memory.cast::<u8>(), bytes.len());
+        let _ = GlobalUnlock(block);
+        if let Err(e) = SetClipboardData(format, Some(HANDLE(block.0))) {
+            let _ = GlobalFree(Some(block));
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 // HDR recordings (#88).
 
 /// The newer answer about a screen's colours (Windows 11 24H2), which the

@@ -182,6 +182,34 @@ pub fn pressed_hotkeys() -> Vec<i32> {
     Vec::new()
 }
 
+// Sharing (#49).
+
+pub fn copy_file_to_clipboard(file: &std::path::Path) -> std::io::Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(std::io::Error::other(
+            "files can be put on the clipboard only on Windows and macOS",
+        ));
+    }
+    // What agents run the app on. The file's path is an argument, never
+    // part of the script.
+    let done = std::process::Command::new("osascript")
+        .args(["-e", "on run argv"])
+        .args(["-e", "set the clipboard to (POSIX file (item 1 of argv))"])
+        .args(["-e", "end run"])
+        .arg(file)
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if done.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            String::from_utf8_lossy(&done.stderr).trim().to_string(),
+        ))
+    }
+}
+
+// HDR recordings (#88).
+
 pub fn main_screen_hdr() -> Option<super::HdrScreen> {
     None
 }

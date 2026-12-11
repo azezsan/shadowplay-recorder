@@ -1,6 +1,7 @@
 //! The tray icon and its menu. A left click opens the window; the menu
 //! opens the window, starts, pauses or stops a recording, takes a
-//! screenshot, opens the recordings folder, or quits.
+//! screenshot, shares the newest video, opens the recordings folder, or
+//! quits.
 //!
 //! GPUI has no tray, so this uses the `tray-icon` crate, which must be
 //! created on the main thread once GPUI's event loop runs.
@@ -18,6 +19,7 @@ const QUIT: &str = "quit";
 const RECORD: &str = "record";
 const PAUSE_RECORDING: &str = "pause-recording";
 const SCREENSHOT: &str = "screenshot";
+const SHARE_LAST: &str = "share-last";
 
 /// What the player chose on the tray icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,8 @@ pub enum TrayAction {
     Quit,
     /// Do what a hotkey would: the tray's items for recording by hand.
     Act(Action),
+    /// Open the share panel on the newest video.
+    ShareLast,
 }
 
 /// The tray icon. Dropping it removes the icon.
@@ -49,6 +53,7 @@ pub fn install(
         &MenuItem::with_id(PAUSE_RECORDING, Action::PauseRecording.name(), true, None),
         &MenuItem::with_id(SCREENSHOT, Action::Screenshot.name(), true, None),
         &PredefinedMenuItem::separator(),
+        &MenuItem::with_id(SHARE_LAST, "Share last", true, None),
         &MenuItem::with_id(OPEN_RECORDINGS, "Open recordings folder", true, None),
         &MenuItem::with_id(QUIT, "Quit", true, None),
     ])?;
@@ -67,6 +72,7 @@ pub fn install(
         RECORD => on_menu(TrayAction::Act(Action::Record)),
         PAUSE_RECORDING => on_menu(TrayAction::Act(Action::PauseRecording)),
         SCREENSHOT => on_menu(TrayAction::Act(Action::Screenshot)),
+        SHARE_LAST => on_menu(TrayAction::ShareLast),
         _ => {}
     }));
     TrayIconEvent::set_event_handler(Some(move |event| {
