@@ -5,6 +5,7 @@ members = [
   "crates/core",
   "crates/media",
   "crates/recorder",
+  "crates/render",
   "crates/site-window",
   "src-tauri",
 ]

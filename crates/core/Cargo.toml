@@ -40,6 +40,8 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
   "Win32_UI_Input_KeyboardAndMouse",
+  # Controller buttons (`docs/apis/windows-controllers.md`).
+  "Win32_UI_Input_XboxController",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
   # Sound devices and the apps playing sound (`platform/windows_sound.rs`).
@@ -49,7 +51,9 @@ windows = { version = "0.62", features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_UI_Shell_PropertiesSystem",
-  # The clipboard, for a picture copied with its file (#41).
+  # Whether the screen is in Windows HDR (`platform::main_screen_hdr`).
+  "Win32_Devices_Display",
+  # A file on the clipboard, for sharing.
   "Win32_System_DataExchange",
   "Win32_System_Memory",
 ] }

@@ -2,12 +2,16 @@
 //! what the recorder process runs on macOS, and anywhere when started with
 //! `--stand-in`, so that everything around the recorder can be built and
 //! tested without OBS.
+//!
+//! A screenshot is the one thing it makes a file for: a small made-up
+//! picture, so that what happens to a screenshot afterwards can be seen
+//! without OBS too.
 
 use std::path::Path;
 
 use recorder_core::recorder_process::protocol::{EngineKind, VideoSettings};
 
-use crate::{Engine, Started};
+use crate::{Engine, Picture, Started};
 
 pub struct StandIn;
 
@@ -20,10 +24,12 @@ impl Engine for StandIn {
         env!("CARGO_PKG_VERSION").to_string()
     }
 
-    fn start(&mut self, _file: &Path, _video: &VideoSettings) -> Result<Started, String> {
+    fn start(&mut self, _file: &Path, video: &VideoSettings) -> Result<Started, String> {
         Ok(Started {
             encoder: "none".into(),
             hardware: false,
+            // The first way asked for is taken at its word.
+            hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
         })
     }
 
@@ -41,5 +47,28 @@ impl Engine for StandIn {
 
     fn pause(&mut self, _paused: bool) -> Result<(), String> {
         Ok(())
+    }
+
+    /// Colour bars, 320 × 180.
+    fn picture(&mut self) -> Result<Picture, String> {
+        const BARS: [[u8; 3]; 8] = [
+            [255, 255, 255],
+            [255, 255, 0],
+            [0, 255, 255],
+            [0, 255, 0],
+            [255, 0, 255],
+            [255, 0, 0],
+            [0, 0, 255],
+            [0, 0, 0],
+        ];
+        let (width, height) = (320, 180);
+        let rgb = (0..width * height)
+            .flat_map(|pixel| BARS[(pixel % width) * BARS.len() / width])
+            .collect();
+        Ok(Picture {
+            width: width as u32,
+            height: height as u32,
+            rgb,
+        })
     }
 }

@@ -112,9 +112,19 @@ pub struct Item {
     /// The match a match recording is of (#44): from the file's name, or
     /// what the index kept when the name no longer says.
     pub match_id: Option<String>,
+
+    // Cloud folders (#47).
+    /// Where the file's content is. Always here until `cloud::mark` has
+    /// read it for a library in a cloud folder.
+    pub presence: crate::cloud::Presence,
 }
 
 impl Item {
+    /// The file's content is only in the cloud: opening it downloads it.
+    pub fn is_online_only(&self) -> bool {
+        self.presence == crate::cloud::Presence::OnlineOnly
+    }
+
     pub fn length(&self) -> Option<Duration> {
         self.facts.and_then(|facts| facts.length)
     }
@@ -188,6 +198,12 @@ fn kind_by_name(file: &File) -> Kind {
     } else {
         Kind::Recording
     }
+}
+
+/// The library under `root` as it is now: one [`scan`] brought in step
+/// with `index`. Fails when the folder cannot be read, as [`scan`] does.
+pub fn items(root: &Path, index: &mut Index) -> std::io::Result<Vec<Item>> {
+    Ok(index.list(root, scan(root)?))
 }
 
 #[cfg(test)]

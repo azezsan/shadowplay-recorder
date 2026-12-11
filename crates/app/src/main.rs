@@ -39,12 +39,16 @@ mod library;
 mod pages;
 mod player;
 mod settings;
+mod share;
 mod site_window;
 mod tray;
 mod update;
 // The picture viewer (#41).
 mod viewer;
 mod window;
+
+// The renderer (#60).
+mod renderer;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -77,6 +81,8 @@ use crate::tray::TrayAction;
 const DATA_FOLDER: &str = "recorder-app";
 /// How loud videos play, kept in the data folder between runs.
 const LOUDNESS_FILE: &str = "player.json";
+/// The size last chosen for a copy to share.
+const SHARE_FILE: &str = "share.json";
 /// The folder inside the app's own that holds the activity's log files.
 const LOG_FOLDER: &str = "logs";
 /// The file in the data folder that remembers which other recorders the
@@ -110,10 +116,10 @@ fn main() -> ExitCode {
 
     let settings_path =
         dirs::config_dir().map(|folder| folder.join(DATA_FOLDER).join(SETTINGS_FILE));
-    let settings = settings_path
+    let (settings, root_change) = settings_path
         .as_deref()
         .map(load_settings)
-        .unwrap_or_default();
+        .unwrap_or_else(|| (Settings::default(), RootChange::None));
     let report = Report::new(
         ReportSource {
             log_folder: log_folder.unwrap_or_default(),
@@ -148,6 +154,19 @@ fn main() -> ExitCode {
                 Some(folder) => LibraryFiles::in_folder(&folder.join(DATA_FOLDER)),
                 None => LibraryFiles::in_memory(),
             };
+            // The folder today's app recorded in has just become a game's
+            // folder: its match recordings stay the retention rule's to
+            // delete.
+            if let RootChange::MovedUp { from, .. } = &root_change {
+                let adopted = library.index(|index| {
+                    recorder_core::retention::adopt_todays_recordings(Path::new(from), index)
+                });
+                if adopted > 0 {
+                    log::info!(
+                        "{adopted} match recordings from before are counted by the retention rule"
+                    );
+                }
+            }
             let told_file =
                 dirs::data_local_dir().map(|folder| folder.join(DATA_FOLDER).join(TOLD_FILE));
             let marks_file = dirs::data_local_dir()
@@ -160,7 +179,13 @@ fn main() -> ExitCode {
                 library.clone(),
                 events.clone(),
             );
-            hotkeys::start(settings.hotkeys.clone(), engine.clone(), cx);
+            hotkeys::start(
+                settings.hotkeys.clone(),
+                settings.controller_buttons.clone(),
+                engine.clone(),
+                events.clone(),
+                cx,
+            );
             pages::test_recording::install(engine.clone(), cx);
             pages::capture::install(cx);
             update::start(engine.clone(), events.clone(), relaunch_marker, cx);
@@ -176,6 +201,7 @@ fn main() -> ExitCode {
                 let event = match action {
                     TrayAction::OpenWindow => AppEvent::ShowWindow,
                     TrayAction::OpenRecordingsFolder => AppEvent::OpenRecordingsFolder,
+                    TrayAction::ShareLast => AppEvent::ShareLast,
                     // The engine stops or saves a recording in progress,
                     // then sends `AppEvent::Quit` itself. If its thread is
                     // gone nothing can be recording.
@@ -194,6 +220,7 @@ fn main() -> ExitCode {
             .ok();
             if let Some(folder) = dirs::data_local_dir() {
                 player::sound::remember_in(folder.join(DATA_FOLDER).join(LOUDNESS_FILE), cx);
+                share::remember_in(folder.join(DATA_FOLDER).join(SHARE_FILE), cx);
                 // The seek bar's ticks (#41) are read from the file the
                 // engine writes marks to.
                 let marks_file = folder.join(DATA_FOLDER).join(recorder_core::marks::FILE);
@@ -217,7 +244,7 @@ fn main() -> ExitCode {
 /// names one game's folder, where this app's recordings folder holds every
 /// game's, so the first launch moves the setting up to that folder's
 /// parent and says so in the activity.
-fn load_settings(path: &Path) -> Settings {
+fn load_settings(path: &Path) -> (Settings, RootChange) {
     let replaced = path
         .parent()
         .and_then(Path::parent)
@@ -225,12 +252,13 @@ fn load_settings(path: &Path) -> Settings {
     let mut settings = Settings::load_or_import(path, replaced.as_deref(), || {
         default_recordings_folder(&DEADLOCK)
     });
-    if settings.take_library_root(KNOWN_GAMES) != RootChange::None
+    let change = settings.take_library_root(KNOWN_GAMES);
+    if change != RootChange::None
         && let Err(e) = settings.save(path)
     {
         log::warn!("could not save the settings file: {e}");
     }
-    settings
+    (settings, change)
 }
 
 /// `None` if the claim could not be made at all; the app then runs without

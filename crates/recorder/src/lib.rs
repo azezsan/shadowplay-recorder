@@ -17,6 +17,7 @@
 //! - `obs_runtime` pins the OBS build that ships with the app.
 //! - `sound` holds the rules for recording sound: which capture feeds
 //!   which sound row and track, and what stands in for one that fails.
+//! - `screenshot` writes a still of the picture as a PNG.
 //!
 //! The process ends when it is told to shut down or its input closes, which
 //! is what happens when the app dies. Either way a recording in progress is
@@ -30,6 +31,7 @@ mod capture_sound;
 pub mod choice;
 pub mod encoder;
 pub mod obs_runtime;
+pub mod screenshot;
 pub mod sound;
 pub mod stand_in;
 
@@ -40,9 +42,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use recorder_core::recorder_process::protocol::{
-    self, Command, EngineKind, Event, FollowedGame, VideoSettings,
+    self, Command, EngineKind, Event, FollowedGame, FrameCounts, VideoSettings,
 };
 use recorder_core::sound::SoundSettings;
+
+pub use crate::screenshot::Picture;
 
 /// How often an engine is given a moment of its own, commands or not. The
 /// capture rules count in tenths of seconds, so a few times a second.
@@ -108,6 +112,26 @@ pub trait Engine {
     fn pause(&mut self, _paused: bool) -> Result<(), String> {
         Err("this engine cannot pause a recording".into())
     }
+
+    // Screenshots (#83).
+    /// The picture as it is now, from whichever capture gives it and at
+    /// that capture's own size, recording or not. It must not change what
+    /// is captured: a game is never attached to for it.
+    fn picture(&mut self) -> Result<Picture, String> {
+        Err("this engine takes no screenshots".into())
+    }
+    /// Whether the app's own sounds are being recorded just now, so that a
+    /// shutter sound would be heard in a recording.
+    fn hears_the_app(&self) -> bool {
+        false
+    }
+
+    // Recording lighter (#85).
+    /// The engine's frame counters: pictures drawn late and pictures the
+    /// encoder did not take. `None` for an engine that keeps none.
+    fn frame_counts(&mut self) -> Option<FrameCounts> {
+        None
+    }
 }
 
 /// Where commands come from, a line each.
@@ -157,6 +181,8 @@ pub struct Started {
     /// The engine's name for the video encoder in use.
     pub encoder: String,
     pub hardware: bool,
+    /// The recording is HDR10 (#88).
+    pub hdr: bool,
 }
 
 /// Runs the recorder process's side of the conversation: starts the engine,
@@ -221,6 +247,7 @@ pub fn serve<E: Engine>(
                             file,
                             encoder: started.encoder,
                             hardware: started.hardware,
+                            hdr: started.hdr,
                         }
                     }
                     Err(reason) => Event::StartFailed { reason },
@@ -236,12 +263,21 @@ pub fn serve<E: Engine>(
                 },
             }),
             Command::Follow { game } => engine.follow(game),
-            Command::Progress => say(Event::Progress {
-                frames: match recording {
-                    Some(_) => engine.frames(),
-                    None => Some(0),
-                },
-            }),
+            Command::Progress => {
+                say(Event::Progress {
+                    frames: match recording {
+                        Some(_) => engine.frames(),
+                        None => Some(0),
+                    },
+                });
+                // Recording lighter (#85): the counters say nothing of a
+                // game while nothing is recorded.
+                if recording.is_some()
+                    && let Some(counts) = engine.frame_counts()
+                {
+                    say(Event::FrameCounts { counts });
+                }
+            }
             Command::Shutdown => break,
             // Recovery (#84).
             Command::Rebuild => {
@@ -269,6 +305,20 @@ pub fn serve<E: Engine>(
             }),
 
             Command::Sound { sound, game } => engine.sound(sound, game),
+
+            // Screenshots (#83).
+            Command::Screenshot { file } => {
+                let saved = engine
+                    .picture()
+                    .and_then(|picture| screenshot::save(&picture, &file));
+                say(match saved {
+                    Ok(()) => Event::Screenshot {
+                        file,
+                        silent: engine.hears_the_app(),
+                    },
+                    Err(reason) => Event::ScreenshotFailed { file, reason },
+                });
+            }
         }
         // Looked at after every command; the app asks for progress often
         // enough that a loss is told within seconds.
@@ -326,6 +376,12 @@ mod tests {
         lost_its_device: bool,
         /// The encoders it says the last start could not start.
         failed: Vec<(String, String)>,
+        /// The picture a screenshot gets; none is an engine with no picture.
+        picture: Option<Picture>,
+        /// The app's own sounds are being recorded.
+        hears_the_app: bool,
+        /// Its frame counters, if it keeps any.
+        counts: Option<FrameCounts>,
     }
 
     impl Engine for FakeEngine {
@@ -348,6 +404,7 @@ mod tests {
             Ok(Started {
                 encoder: "obs_nvenc_h264_tex".into(),
                 hardware: true,
+                hdr: video.attempts.first().is_some_and(|attempt| attempt.hdr),
             })
         }
 
@@ -379,6 +436,10 @@ mod tests {
             self.tells.pop_front().into_iter().collect()
         }
 
+        fn frame_counts(&mut self) -> Option<FrameCounts> {
+            self.counts
+        }
+
         fn sound(&mut self, sound: SoundSettings, game: Option<String>) {
             let muted = sound.rows.iter().filter(|row| row.muted).count();
             self.asked
@@ -407,6 +468,15 @@ mod tests {
         fn pause(&mut self, paused: bool) -> Result<(), String> {
             self.asked.borrow_mut().push(format!("pause {paused}"));
             Ok(())
+        }
+
+        fn picture(&mut self) -> Result<Picture, String> {
+            self.asked.borrow_mut().push("picture".into());
+            self.picture.clone().ok_or("there is no picture".into())
+        }
+
+        fn hears_the_app(&self) -> bool {
+            self.hears_the_app
         }
     }
 
@@ -455,6 +525,7 @@ mod tests {
                     file: "a.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
                 Event::Stopped {
                     file: "a.mp4".into()
@@ -513,6 +584,7 @@ mod tests {
                     file: "b.mp4".into(),
                     encoder: "obs_nvenc_h264_tex".into(),
                     hardware: true,
+                    hdr: false,
                 },
             ]
         );
@@ -649,7 +721,10 @@ mod tests {
             engine,
             &[Command::Start {
                 file: "a.mp4".into(),
-                video: VideoSettings { attempts: ways },
+                video: VideoSettings {
+                    attempts: ways,
+                    lighter: false,
+                },
             }],
         );
 
@@ -837,5 +912,210 @@ mod tests {
         );
         // Not answered, and the recording went on.
         assert_eq!(events.len(), 3);
+    }
+
+    // Screenshots (#83).
+
+    /// Three pixels by two: red, green, blue over black, white, grey.
+    fn six_pixels() -> Picture {
+        Picture {
+            width: 3,
+            height: 2,
+            rgb: vec![
+                255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 128, 128, 128,
+            ],
+        }
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_screenshot_is_the_engine_s_picture_as_a_png_at_its_own_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert_eq!(
+            events[1..],
+            [Event::Screenshot {
+                file: file.clone(),
+                silent: false
+            }]
+        );
+        let png = std::fs::read(&file).unwrap();
+        assert_eq!(png[..8], [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        assert_eq!(screenshot::read(&file).unwrap(), six_pixels());
+        // Nothing is left of the name it was written under.
+        assert_eq!(names_in(folder.path()), ["shot.png"]);
+    }
+
+    #[test]
+    fn a_screenshot_is_taken_while_nothing_records_and_while_something_does() {
+        let folder = tempfile::tempdir().unwrap();
+        let shot = |name: &str| Command::Screenshot {
+            file: folder.path().join(name),
+        };
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+        let asked = engine.asked.clone();
+
+        let events = served(
+            engine,
+            &[shot("a.png"), start("a.mp4"), shot("b.png"), Command::Stop],
+        );
+
+        assert_eq!(names_in(folder.path()), ["a.png", "b.png"]);
+        // The recording went on around the second one.
+        assert_eq!(
+            *asked.borrow(),
+            ["picture", "start a.mp4 in 0 ways", "picture", "stop"]
+        );
+        assert_eq!(events.len(), 5);
+    }
+
+    #[test]
+    fn a_screenshot_with_no_picture_fails_and_leaves_no_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+
+        let events = served(
+            FakeEngine::default(),
+            &[Command::Screenshot { file: file.clone() }],
+        );
+
+        assert_eq!(
+            events[1..],
+            [Event::ScreenshotFailed {
+                file,
+                reason: "there is no picture".into()
+            }]
+        );
+        assert_eq!(names_in(folder.path()), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_screenshot_never_replaces_a_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        std::fs::write(&file, b"mine").unwrap();
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert!(matches!(&events[1], Event::ScreenshotFailed { .. }));
+        assert_eq!(std::fs::read(&file).unwrap(), b"mine");
+        assert_eq!(names_in(folder.path()), ["shot.png"]);
+    }
+
+    #[test]
+    fn a_screenshot_says_when_the_shutter_sound_would_be_recorded() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("shot.png");
+        let engine = FakeEngine {
+            picture: Some(six_pixels()),
+            hears_the_app: true,
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[Command::Screenshot { file: file.clone() }]);
+
+        assert_eq!(events[1..], [Event::Screenshot { file, silent: true }]);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn frame_counts_follow_progress_only_while_recording() {
+        let counts = FrameCounts {
+            rendered: 600,
+            lagged: 90,
+            encoded: 600,
+            skipped: 4,
+        };
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            counts: Some(counts),
+            ..FakeEngine::default()
+        };
+        let ask = Command::Progress;
+
+        let events = served(
+            engine,
+            &[ask.clone(), start("a.mp4"), ask.clone(), Command::Stop, ask],
+        );
+
+        let after_ready: Vec<&Event> = events
+            .iter()
+            .filter(|event| matches!(event, Event::Progress { .. } | Event::FrameCounts { .. }))
+            .collect();
+        assert_eq!(
+            after_ready,
+            [
+                &Event::Progress { frames: Some(0) },
+                &Event::Progress { frames: Some(61) },
+                &Event::FrameCounts { counts },
+                &Event::Progress { frames: Some(0) },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_engine_that_keeps_no_counters_sends_none() {
+        let engine = FakeEngine {
+            frames: vec![Some(61)],
+            ..FakeEngine::default()
+        };
+
+        let events = served(engine, &[start("a.mp4"), Command::Progress]);
+
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::FrameCounts { .. }))
+        );
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn a_start_s_answer_says_whether_the_recording_is_hdr() {
+        let hdr = Command::Start {
+            file: "a.mp4".into(),
+            video: VideoSettings {
+                attempts: vec![protocol::Attempt {
+                    encoder: "obs_nvenc_hevc_tex".into(),
+                    height: 1440,
+                    frames_per_second: 60,
+                    quality: 30,
+                    top_kbps: 28_750,
+                    b_frames: 2,
+                    hdr: true,
+                }],
+                ..VideoSettings::default()
+            },
+        };
+
+        let events = served(FakeEngine::default(), &[hdr]);
+
+        assert!(
+            matches!(events[1], Event::Started { hdr: true, .. }),
+            "{events:?}"
+        );
     }
 }

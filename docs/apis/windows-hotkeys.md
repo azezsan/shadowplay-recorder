@@ -1,6 +1,6 @@
 # Windows: hearing a hotkey while a game is in front
 
-What `recorder-core` relies on from Windows to hear the hotkeys. The calls are in `crates/core/src/platform/windows.rs` (`key_is_down`, `register_hotkey`, `unregister_hotkey`, `pressed_hotkeys`); the rules that use them are in `crates/core/src/hotkeys.rs`. The hotkeys thread of the app (`crates/app/src/hotkeys.rs`) makes every call.
+What `recorder-core` relies on from Windows to hear the hotkeys. The calls are in `crates/core/src/platform/windows.rs` (`key_is_down`, `register_hotkey`, `unregister_hotkey`, `pressed_hotkeys`); the rules that use them are in `crates/core/src/hotkeys.rs`. The hotkeys thread of the app (`crates/app/src/hotkeys.rs`) makes every call. Controller buttons are heard on the same thread; see `windows-controllers.md`.
 
 The Win32 calls are documented by Microsoft. **None of this has run on Windows**: it type-checks and lints for the Windows target on macOS. The owner's check of the recorder (#90) is its first real run.
 

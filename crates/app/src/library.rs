@@ -6,6 +6,11 @@
 //! slow step of the library page: it opens an item's file, reads its
 //! facts, takes a picture from it and caches both. It runs on a background
 //! thread, for the cards on screen only.
+//!
+//! In a cloud folder a file can be online only: [`thumbnail`] never opens
+//! such a file, which would download it, and shows what was cached while
+//! the file was here. [`free_up_saved`] is "Free up space": it caches a
+//! newly saved file's thumbnail and then has the provider free the file.
 
 use std::io::Cursor;
 use std::path::Path;
@@ -14,7 +19,8 @@ use std::time::Duration;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, RgbaImage};
-use recorder_core::library::{Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
+use recorder_core::cloud::{self, Pc};
+use recorder_core::library::{self, Bin, Facts, Index, Item, THUMBNAIL_WIDTH, Thumbnails};
 
 /// The index file and the thumbnail folder inside the app's data folder.
 const INDEX_FILE: &str = "library.db";
@@ -31,6 +37,12 @@ pub struct LibraryFiles {
     pub thumbnails: Thumbnails,
     /// Where deleted items go.
     pub bin: Arc<dyn Bin>,
+    /// What is asked about cloud folders (#47).
+    pub cloud: Arc<dyn Pc>,
+    /// The PC a test's library asks: one with no cloud provider until the
+    /// test gives it one. A test never asks the real PC.
+    #[cfg(test)]
+    pub pc: cloud::testing::FakePc,
 }
 
 /// The computer's Recycle Bin. A test never reaches it: there the bin is a
@@ -50,21 +62,51 @@ fn bin(data_folder: &Path) -> Arc<dyn Bin> {
 impl LibraryFiles {
     /// The library's files under the app's data folder.
     pub fn in_folder(data_folder: &Path) -> Self {
+        Self::of(
+            Index::open(&data_folder.join(INDEX_FILE)),
+            data_folder.join(THUMBNAIL_FOLDER),
+            bin(data_folder),
+        )
+    }
+
+    #[cfg(not(test))]
+    fn of(index: Index, thumbnails: std::path::PathBuf, bin: Arc<dyn Bin>) -> Self {
         Self {
-            index: Arc::new(Mutex::new(Index::open(&data_folder.join(INDEX_FILE)))),
-            thumbnails: Thumbnails::new(data_folder.join(THUMBNAIL_FOLDER)),
-            bin: bin(data_folder),
+            index: Arc::new(Mutex::new(index)),
+            thumbnails: Thumbnails::new(thumbnails),
+            bin,
+            cloud: Arc::new(cloud::SystemPc),
+        }
+    }
+
+    #[cfg(test)]
+    fn of(index: Index, thumbnails: std::path::PathBuf, bin: Arc<dyn Bin>) -> Self {
+        let pc = cloud::testing::FakePc::new();
+        Self {
+            index: Arc::new(Mutex::new(index)),
+            thumbnails: Thumbnails::new(thumbnails),
+            bin,
+            cloud: Arc::new(pc.clone()),
+            pc,
         }
     }
 
     /// Files for a run with no data folder: nothing is kept past it.
     pub fn in_memory() -> Self {
         let folder = std::env::temp_dir().join(format!("recorder-app-{}", std::process::id()));
-        Self {
-            index: Arc::new(Mutex::new(Index::in_memory())),
-            thumbnails: Thumbnails::new(folder.join(THUMBNAIL_FOLDER)),
-            bin: bin(&folder),
-        }
+        Self::of(
+            Index::in_memory(),
+            folder.join(THUMBNAIL_FOLDER),
+            bin(&folder),
+        )
+    }
+
+    /// The same files asking another PC about cloud folders.
+    #[cfg(test)]
+    pub fn with_pc(mut self, pc: cloud::testing::FakePc) -> Self {
+        self.cloud = Arc::new(pc.clone());
+        self.pc = pc;
+        self
     }
 
     /// The same files with another Recycle Bin.
@@ -80,6 +122,54 @@ impl LibraryFiles {
         // A panic elsewhere leaves the index usable: each call is one
         // whole transaction.
         work(&mut self.index.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// The library under `root` as it is now, or `None` when the folder
+    /// cannot be read. The folder is walked before the index is taken, so
+    /// a slow disk holds nobody else up.
+    pub fn items(&self, root: &Path) -> Option<Vec<Item>> {
+        let files = library::scan(root).ok()?;
+        Some(self.list(root, files))
+    }
+
+    /// The items of the scanned `files` under `root`: what the index knows
+    /// of each and, in a cloud folder, where each one's content is.
+    pub fn list(&self, root: &Path, files: Vec<library::File>) -> Vec<Item> {
+        let mut items = self.index(|index| index.list(root, files));
+        cloud::mark(&*self.cloud, root, &mut items);
+        items
+    }
+}
+
+/// "Free up space": when `root` is in the folder of a provider that frees
+/// space, caches the thumbnail of the newly saved `file` and then asks the
+/// provider to free its local copy, which it does once the file is
+/// uploaded. Returns whether it was asked. A file whose thumbnail could
+/// not be looked for is left as it is: once it is online only no thumbnail
+/// can be made without downloading it.
+pub fn free_up_saved(files: &LibraryFiles, root: &Path, file: &Path) -> bool {
+    let frees =
+        cloud::provider_at(&*files.cloud, root).is_some_and(|provider| provider.frees_space());
+    if !frees {
+        return false;
+    }
+    let Some(item) = files
+        .items(root)
+        .and_then(|items| items.into_iter().find(|item| item.path == file))
+    else {
+        log::debug!("a saved file is not in the library, so it is not freed");
+        return false;
+    };
+    thumbnail(&item, files);
+    match files.cloud.free_up(file) {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!(
+                "could not free the local copy of {:?}: {e}",
+                file.file_name().unwrap_or_default()
+            );
+            false
+        }
     }
 }
 
@@ -102,6 +192,14 @@ pub fn thumbnail(item: &Item, files: &LibraryFiles) -> Made {
         return Made {
             facts,
             picture: Some(for_gpui(cached)),
+        };
+    }
+    // Opening an online-only file would download it. Nothing is remembered
+    // of it, so that it is read once it is here again.
+    if item.is_online_only() {
+        return Made {
+            facts: item.facts.unwrap_or_default(),
+            picture: None,
         };
     }
     let (facts, picture) = if item.kind.is_video() {
@@ -137,8 +235,16 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             .as_ref()
             .map(|picture| (picture.width, picture.height)),
     };
-    let still = media
-        .still((read.length / 10).min(LATEST_STILL), THUMBNAIL_WIDTH)
+    let at = (read.length / 10).min(LATEST_STILL);
+    // An HDR video's picture is brought down to normal brightness by the
+    // renderer. A normal one the renderer would hand back as it is.
+    let hdr = read.picture.as_ref().is_some_and(|picture| picture.hdr);
+    let drawn = crate::renderer::shared()
+        .filter(|_| hdr)
+        .and_then(|renderer| drawn_still(&renderer, file, at));
+    let still = drawn
+        .map(Ok)
+        .unwrap_or_else(|| media.still(at, THUMBNAIL_WIDTH))
         .inspect_err(|e| log::debug!("no thumbnail for a video: {e}"))
         .ok()
         .and_then(|picture| {
@@ -147,6 +253,23 @@ fn from_video(file: &Path) -> (Facts, Option<DynamicImage>) {
             RgbaImage::from_raw(picture.width, picture.height, pixels)
         });
     (facts, still.map(DynamicImage::ImageRgba8))
+}
+
+/// The frame of `file` at `at` as the renderer draws it, thumbnail sized.
+fn drawn_still(
+    renderer: &recorder_render::Renderer,
+    file: &Path,
+    at: std::time::Duration,
+) -> Option<recorder_media::Picture> {
+    use recorder_render::{EditFrames, Size};
+    let edit = recorder_core::edit::Edit::of(file);
+    let drawn = EditFrames::open(renderer, &edit, THUMBNAIL_WIDTH).and_then(|mut frames| {
+        let size = frames.size().within(Size::new(THUMBNAIL_WIDTH, u32::MAX));
+        frames.frame(at, size)
+    });
+    drawn
+        .inspect_err(|e| log::debug!("no drawn thumbnail for a video: {e}"))
+        .ok()
 }
 
 fn from_picture(file: &Path) -> (Facts, Option<DynamicImage>) {
@@ -188,5 +311,31 @@ fn for_gpui(picture: DynamicImage) -> RgbaImage {
 fn swap_red_and_blue(pixels: &mut [u8]) {
     for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
+    }
+}
+
+#[cfg(test)]
+mod renderer_tests {
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
+
+    use super::from_video;
+
+    #[test]
+    fn an_hdr_video_s_thumbnail_is_at_normal_brightness() {
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let file = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        }
+        .make();
+
+        let (_, thumbnail) = from_video(file.path());
+
+        let thumbnail = thumbnail.expect("a thumbnail").into_rgba8();
+        assert_eq!(thumbnail.dimensions(), (320, 240));
+        let middle = thumbnail.get_pixel(160, 120).0;
+        assert!(middle[..3].iter().all(|&level| level > 230), "{middle:?}");
     }
 }

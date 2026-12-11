@@ -412,6 +412,19 @@ impl PlayerView {
         self.open.as_ref().map(|open| open.video.path.as_path())
     }
 
+    /// The share panel closed over the player: the keyboard and the
+    /// sound output are the player's again.
+    pub fn uncovered(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        if let Some(playback) = &open.playback {
+            playback.take_the_sound_back(cx);
+        }
+        self.wants_focus = true;
+        cx.notify();
+    }
+
     fn player(&self) -> Option<&recorder_media::Player> {
         let playback = self.open.as_ref()?.playback.as_ref()?;
         Some(playback.player())
@@ -614,6 +627,13 @@ impl PlayerView {
             _ => None,
         };
         if let Some(request) = about_the_item {
+            // The share panel opens over the player, with a preview of
+            // its own.
+            if request == ItemRequest::Share
+                && let Some(player) = self.player()
+            {
+                player.pause();
+            }
             if let Some(path) = self.playing() {
                 let path = path.to_path_buf();
                 cx.emit(PlayerEvent { request, path });
@@ -881,14 +901,14 @@ impl Render for PlayerView {
                     .text_sm()
                     .text_color(muted)
             }))
-            // Sharing and editing do not exist yet.
             .child(
                 Button::new(SHARE)
                     .ghost()
                     .icon(IconName::Share2)
                     .label("Share")
-                    .disabled(true),
+                    .on_click(ask(Request::Share)),
             )
+            // Editing does not exist yet.
             .child(
                 Button::new(EDIT)
                     .ghost()

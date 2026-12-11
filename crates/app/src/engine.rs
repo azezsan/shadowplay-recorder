@@ -5,7 +5,14 @@
 //! what the recorder lists and the other recorders found running, and sends
 //! it when it changes.
 //! It also notes each recording the engine saved in the library's index as
-//! one the app made.
+//! one the app made, and gives the engine the library's items for its
+//! retention rule to work on.
+//! In a OneDrive or Dropbox folder, with "Free up space" on, each file it
+//! saved is handed to the provider to free once its thumbnail is cached.
+//!
+//! A screenshot that was taken is answered here with the shutter sound.
+//! While one is being taken the engine is stepped many times a second, so
+//! the sound follows the press and not the next whole second.
 //!
 //! The thread owns the recorder, and with it the recorder process. Both end
 //! with the thread, after a recording in progress was saved.
@@ -40,8 +47,13 @@ use crate::pages::test_recording;
 const SETUP_RECHECK_INTERVAL: Duration = Duration::from_secs(3);
 /// How often other recorders are looked for. A look lists every process.
 const OTHER_RECORDERS_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the engine is stepped while a screenshot is being taken.
+const SCREENSHOT_STEP: Duration = Duration::from_millis(50);
 
 /// What the engine thread is asked to do between steps.
+// The settings are far larger than the other requests, and a request is
+// rare and read once, so they are not boxed.
+#[allow(clippy::large_enum_variant)]
 pub enum EngineRequest {
     /// Take these settings into use before the next step.
     ApplySettings(Settings),
@@ -108,6 +120,14 @@ fn run(
     if let Some(file) = marks_file {
         engine.keep_marks_in(file);
     }
+    // The retention rule works on what the library's index says the app
+    // made and the user has not kept.
+    engine.manage_library({
+        let library = library.clone();
+        move |root| library.items(root)
+    });
+    // In a cloud folder the rule frees local copies or does nothing.
+    engine.manage_cloud(library.cloud.clone());
     let videos = dirs::video_dir();
     let started = Instant::now();
     let mut sent = Status::idle();
@@ -138,10 +158,19 @@ fn run(
             sent = status.clone();
             let _ = events.send_blocking(AppEvent::Status(status));
         }
+        for screenshot in engine.take_screenshots() {
+            library.index(|index| index.made(&screenshot.file, Kind::Screenshot));
+            free_up(&settings, library, &screenshot.file);
+            // Kept out of a recording: the recorder process records no
+            // sound of the app's, and says when it cannot help it.
+            if !screenshot.silent {
+                recorder_media::shutter::play();
+            }
+        }
         if engine.take_window_request() {
             let _ = events.send_blocking(AppEvent::ShowWindow);
         }
-        note_saved(&mut engine, library);
+        note_saved(&mut engine, library, &settings);
         if others_looked.is_none_or(|at| at.elapsed() >= OTHER_RECORDERS_INTERVAL) {
             others_looked = Some(Instant::now());
             let game_running = sent.phase != Phase::Idle;
@@ -167,7 +196,11 @@ fn run(
             let _ = events.send_blocking(AppEvent::CaptureNotice(capture_notice.clone()));
         }
         // Wait for the next step, or for a request, whichever is first.
-        match requests.recv_timeout(STEP_INTERVAL) {
+        let wait = match engine.is_taking_screenshot() {
+            true => SCREENSHOT_STEP,
+            false => STEP_INTERVAL,
+        };
+        match requests.recv_timeout(wait) {
             Ok(EngineRequest::ApplySettings(saved)) => {
                 engine.apply_settings(saved.clone());
                 settings = saved;
@@ -193,7 +226,7 @@ fn run(
             }
             Ok(EngineRequest::Quit) => {
                 engine.quit();
-                note_saved(&mut engine, library);
+                note_saved(&mut engine, library, &settings);
                 // Ends the recorder process before the app goes.
                 drop(engine);
                 let _ = events.send_blocking(AppEvent::Quit);
@@ -215,10 +248,24 @@ fn run(
 fn note_saved<R: Recorder, W: GameWindow, H: Host>(
     engine: &mut Engine<R, W, H>,
     library: &LibraryFiles,
+    settings: &Settings,
 ) {
     for saved in engine.take_saved_recordings() {
         library.index(|index| index.made(&saved.file, Kind::Recording));
         note_match(&saved, library);
+        free_up(settings, library, &saved.file);
+    }
+}
+
+/// "Free up space" for a file the app has just saved (#47): in a OneDrive
+/// or Dropbox folder its thumbnail is cached and the provider is asked to
+/// free its local copy. Does nothing with the setting off or anywhere
+/// else.
+fn free_up(settings: &Settings, library: &LibraryFiles, file: &Path) {
+    if let Some(root) = settings.recordings_folder.as_deref()
+        && settings.free_up_space
+    {
+        crate::library::free_up_saved(library, Path::new(root), file);
     }
 }
 
@@ -267,5 +314,82 @@ mod tests {
             Some("81038409")
         );
         assert_eq!(noted("by hand.mp4"), None);
+    }
+
+    // Cloud folders (#47).
+
+    use recorder_core::cloud::Presence;
+    use recorder_core::cloud::testing::FakePc;
+
+    /// A screenshot saved in a game's folder under `root`.
+    fn saved_picture(root: &Path) -> PathBuf {
+        let file = root
+            .join("Deadlock")
+            .join("Deadlock 2026-12-10 21-03-11.png");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        image::RgbImage::new(64, 36).save(&file).unwrap();
+        file
+    }
+
+    fn settings_in(root: &Path) -> Settings {
+        Settings {
+            recordings_folder: Some(root.to_string_lossy().into_owned()),
+            ..Settings::default()
+        }
+    }
+
+    #[test]
+    fn a_file_saved_in_onedrive_has_its_thumbnail_cached_and_is_then_freed() {
+        let root = tempfile::TempDir::new().unwrap();
+        let data = tempfile::TempDir::new().unwrap();
+        let pc = FakePc::with_onedrive(root.path());
+        let library = LibraryFiles::in_folder(data.path()).with_pc(pc.clone());
+        let file = saved_picture(root.path());
+
+        free_up(&settings_in(root.path()), &library, &file);
+
+        assert_eq!(pc.freed(), std::slice::from_ref(&file));
+        let items = library.items(root.path()).unwrap();
+        assert_eq!(items[0].presence, Presence::OnlineOnly);
+        assert!(library.thumbnails.file(&items[0]).exists());
+        assert_eq!(items[0].facts.unwrap().picture, Some((64, 36)));
+        // What the library page shows of it comes from the cache alone.
+        assert!(
+            crate::library::thumbnail(&items[0], &library)
+                .picture
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_saved_file_is_freed_only_with_free_up_space_on_and_where_the_provider_frees() {
+        let root = tempfile::TempDir::new().unwrap();
+        let file = saved_picture(root.path());
+        let on = settings_in(root.path());
+        let off = Settings {
+            free_up_space: false,
+            ..on.clone()
+        };
+
+        // Switched off, in OneDrive.
+        let pc = FakePc::with_onedrive(root.path());
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&off, &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+
+        // No cloud folder.
+        let pc = FakePc::new();
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&on, &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
+
+        // Google Drive, whose disk holds `My Drive`.
+        let disk = tempfile::TempDir::new().unwrap();
+        let my_drive = disk.path().join("My Drive");
+        let file = saved_picture(&my_drive);
+        let pc = FakePc::with_google_drive(disk.path());
+        let library = LibraryFiles::in_memory().with_pc(pc.clone());
+        free_up(&settings_in(&my_drive), &library, &file);
+        assert_eq!(pc.freed(), [] as [PathBuf; 0]);
     }
 }

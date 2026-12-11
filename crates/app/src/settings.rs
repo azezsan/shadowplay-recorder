@@ -135,6 +135,35 @@ impl SettingsStore {
     }
 }
 
+// Screenshots (#83).
+impl SettingsStore {
+    /// Asks the engine to do what a hotkey would, for a button in the
+    /// window. Nothing happens without an engine, as in most tests.
+    pub fn act(&self, action: recorder_core::hotkeys::Action) {
+        if let Some(engine) = &self.engine {
+            // The engine thread is gone only while the app quits.
+            let _ = engine.send(EngineRequest::Act(action));
+        }
+    }
+}
+
+// Controller buttons (#87).
+impl SettingsStore {
+    /// Saves changed controller combinations, leaving every other setting
+    /// as it is saved. The Hotkeys page checks one before it gets here.
+    pub fn save_controller_buttons(
+        &mut self,
+        controller_buttons: recorder_core::controller::Combinations,
+        cx: &mut Context<Self>,
+    ) -> Result<(), SaveError> {
+        let settings = Settings {
+            controller_buttons,
+            ..self.saved.clone()
+        };
+        self.keep(settings, cx)
+    }
+}
+
 #[cfg(test)]
 pub mod testing {
     use std::cell::RefCell;

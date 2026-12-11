@@ -49,7 +49,7 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
     let quality = Value::Number(i64::from(quality));
     let top = Value::Number(i64::from(attempt.top_kbps));
     let b_frames = Value::Number(i64::from(attempt.b_frames));
-    match on {
+    let mut settings = match on {
         // Constant quality under a top bitrate. A single pass and no
         // look-ahead, as in the comparison.
         Some(Card::Nvidia) => vec![
@@ -90,8 +90,88 @@ pub fn settings(attempt: &Attempt) -> Vec<(&'static str, Value)> {
             ("bitrate", top),
             ("bf", b_frames),
         ],
+    };
+    // HDR (#88). NVIDIA's and Intel's HEVC encoders have a profile for ten
+    // bits. OBS forces it for a ten-bit picture anyway; naming it keeps
+    // the encoder's log free of that warning. AMD's HEVC and every AV1
+    // encoder go by the picture they are handed.
+    if records_hdr(attempt)
+        && codec(&attempt.encoder) == Codec::Hevc
+        && matches!(on, Some(Card::Nvidia | Card::Intel))
+    {
+        settings.push(("profile", Value::Text("main10")));
+    }
+    settings
+}
+
+// HDR recordings (#88).
+
+/// Whether the attempt's recording is HDR10: asked for, of an encoder
+/// whose codec can hold it.
+pub fn records_hdr(attempt: &Attempt) -> bool {
+    attempt.hdr && codec(&attempt.encoder).holds_hdr()
+}
+
+/// The colours a picture is recorded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Colours {
+    /// BT.709, what every player expects of a normal video.
+    Normal,
+    /// HDR10: BT.2020 colours with the PQ brightness curve.
+    Hdr10,
+}
+
+/// How OBS's video is set up for a recording, besides its size and frame
+/// rate. It is OBS's whole video that is HDR or not, never one encoder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    /// Ten bits a colour (P010) in place of eight (NV12).
+    pub ten_bit: bool,
+    pub colours: Colours,
+}
+
+impl Picture {
+    pub fn of(hdr: bool) -> Self {
+        match hdr {
+            true => Self {
+                ten_bit: true,
+                colours: Colours::Hdr10,
+            },
+            false => Self {
+                ten_bit: false,
+                colours: Colours::Normal,
+            },
+        }
     }
 }
+
+/// NVIDIA's preset for a game that makes recording fall behind: less work
+/// for a picture than `NVIDIA_PRESET`.
+pub const NVIDIA_LIGHTER_PRESET: &str = "p3";
+
+/// `settings` with each maker's lighter setting in place: the encoder works
+/// less for a picture, for a game that makes recording fall behind. The
+/// defaults they take the place of are NVIDIA's `p5`, AMD's `quality`,
+/// Intel's `TU4` and x264's `veryfast`.
+pub fn lighter(
+    mut settings: Vec<(&'static str, Value)>,
+    encoder: &str,
+) -> Vec<(&'static str, Value)> {
+    let (name, value) = match card(encoder) {
+        Some(Card::Nvidia) => ("preset", NVIDIA_LIGHTER_PRESET),
+        Some(Card::Amd) => ("preset", "speed"),
+        Some(Card::Intel) => ("target_usage", "TU7"),
+        Some(Card::Processor) | None => ("preset", "superfast"),
+    };
+    settings.retain(|(setting, _)| *setting != name);
+    settings.push((name, Value::Text(value)));
+    settings
+}
+
+/// How bright the brightest picture an HDR recording says it holds is, in
+/// nits. It is written into the file for players; 1000 is what HDR10
+/// content is commonly made for, and OBS's own default.
+pub const HDR_PEAK_NITS: u32 = 1000;
 
 /// The size of the picture an attempt records, on a screen of
 /// `base_width`×`base_height`: the screen's shape at the attempt's height,
@@ -145,6 +225,7 @@ mod tests {
             quality: 30,
             top_kbps: 24_357,
             b_frames,
+            hdr: false,
         }
     }
 
@@ -398,5 +479,130 @@ mod tests {
         );
         // The first started.
         assert_eq!(failed_encoders(&attempts, &[Ok(())]), []);
+    }
+
+    // Recording lighter (#85).
+
+    #[test]
+    fn lighter_settings_ask_each_maker_s_encoder_for_less_work() {
+        // An encoder, the setting that makes it lighter, and its value.
+        let cases = [
+            ("obs_nvenc_h264_tex", "preset", "p3"),
+            ("obs_nvenc_av1_tex", "preset", "p3"),
+            ("h265_texture_amf", "preset", "speed"),
+            ("obs_qsv11_v2", "target_usage", "TU7"),
+            ("obs_x264", "preset", "superfast"),
+        ];
+        for (encoder, name, value) in cases {
+            let usual = settings(&attempt(encoder, 2));
+
+            let lightened = lighter(usual.clone(), encoder);
+
+            assert_eq!(
+                setting(&lightened, name),
+                Some(Value::Text(value)),
+                "{encoder}"
+            );
+            // The setting is there once, and nothing else changed.
+            let others = |settings: &[(&'static str, Value)]| -> Vec<(&'static str, Value)> {
+                settings
+                    .iter()
+                    .filter(|(setting, _)| *setting != name)
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(others(&lightened).len() + 1, lightened.len(), "{encoder}");
+            assert_eq!(others(&lightened), others(&usual), "{encoder}");
+        }
+    }
+
+    #[test]
+    fn nvidia_s_lighter_settings_keep_look_ahead_off() {
+        for encoder in NVIDIA {
+            let lightened = lighter(settings(&attempt(encoder, 2)), encoder);
+
+            assert_eq!(setting(&lightened, "lookahead"), Some(Value::Flag(false)));
+            assert_eq!(
+                setting(&lightened, "multipass"),
+                Some(Value::Text("disabled"))
+            );
+        }
+    }
+
+    // HDR recordings (#88).
+
+    #[test]
+    fn an_hdr_attempt_asks_the_hevc_encoders_with_a_profile_for_ten_bits() {
+        let hdr = |encoder: &str| {
+            settings(&Attempt {
+                hdr: true,
+                ..attempt(encoder, 2)
+            })
+        };
+        // NVIDIA's and Intel's HEVC have a ten-bit profile to name. AMD's
+        // HEVC and every AV1 encoder go by the picture they are handed.
+        let table = [
+            ("obs_nvenc_hevc_tex", Some(Value::Text("main10"))),
+            ("obs_qsv11_hevc", Some(Value::Text("main10"))),
+            ("h265_texture_amf", None),
+            ("obs_nvenc_av1_tex", None),
+            ("av1_texture_amf", None),
+            ("obs_qsv11_av1", None),
+        ];
+        for (encoder, profile) in table {
+            assert_eq!(setting(&hdr(encoder), "profile"), profile, "{encoder}");
+            // Without HDR the profile is the encoder's own.
+            assert_eq!(
+                setting(&settings(&attempt(encoder, 2)), "profile"),
+                None,
+                "{encoder}"
+            );
+        }
+    }
+
+    #[test]
+    fn hdr_changes_nothing_else_an_encoder_is_asked_for() {
+        for encoder in ["obs_nvenc_hevc_tex", "obs_nvenc_av1_tex", "obs_qsv11_hevc"] {
+            let normal = settings(&attempt(encoder, 2));
+            let hdr = settings(&Attempt {
+                hdr: true,
+                ..attempt(encoder, 2)
+            });
+            assert_eq!(hdr[..normal.len()], normal[..], "{encoder}");
+        }
+    }
+
+    #[test]
+    fn an_hdr_picture_is_ten_bits_in_hdr10_s_colours_and_a_normal_one_is_not() {
+        assert_eq!(
+            Picture::of(true),
+            Picture {
+                ten_bit: true,
+                colours: Colours::Hdr10,
+            }
+        );
+        assert_eq!(
+            Picture::of(false),
+            Picture {
+                ten_bit: false,
+                colours: Colours::Normal,
+            }
+        );
+    }
+
+    #[test]
+    fn only_a_codec_that_holds_hdr_is_recorded_as_hdr() {
+        let hdr = |encoder: &str| {
+            records_hdr(&Attempt {
+                hdr: true,
+                ..attempt(encoder, 2)
+            })
+        };
+        assert!(hdr("obs_nvenc_hevc_tex"));
+        assert!(hdr("av1_texture_amf"));
+        // The app never asks; a plan that did would get a normal picture.
+        assert!(!hdr("obs_nvenc_h264_tex"));
+        assert!(!hdr("obs_x264"));
+        assert!(!records_hdr(&attempt("obs_nvenc_hevc_tex", 2)));
     }
 }

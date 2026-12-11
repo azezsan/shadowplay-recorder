@@ -9,6 +9,14 @@
 //! view is drawn once per refresh for as long as the video plays and not
 //! at all while it is paused.
 //!
+//! Every picture is drawn by the renderer before it is shown: brought down
+//! to normal brightness if the video is HDR, and made no larger than the
+//! window has room for. That happens on the player's decoder thread, so a
+//! draw of the window never waits for the graphics card. The room is the
+//! window's size as of the last draw; pictures already waiting when the
+//! window changes size are shown at the size they were drawn for, scaled
+//! by GPUI, until the newly drawn ones arrive.
+//!
 //! GPUI keeps a texture for every image it is handed until told to drop
 //! it. The playback drops the picture it replaces in the same step, and
 //! the last one in [`Playback::close`]: a view must call that when it is
@@ -16,9 +24,11 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui_kit::{App, RenderImage, Window};
-use recorder_media::{Error, Picture, Player, PlayerOptions};
+use recorder_media::{Error, MAX_PICTURE_WIDTH, Picture, PictureFinish, Player, PlayerOptions};
+use recorder_render::{Renderer, Size};
 
 use super::sound;
 
@@ -29,6 +39,74 @@ pub struct Playback {
     heard: bool,
     /// The video's file, for opening it again on another sound track.
     video: PathBuf,
+    /// The room the window has for a picture, which the renderer on the
+    /// decoder thread reads.
+    room: Room,
+}
+
+/// The largest size a picture is drawn at, shared between the window's
+/// thread, which knows it, and the decoder thread, which draws.
+#[derive(Clone)]
+struct Room(Arc<AtomicU64>);
+
+impl Room {
+    /// Room for any picture, until the window has said how much it has.
+    fn unknown() -> Self {
+        Self(Arc::new(AtomicU64::new(u64::MAX)))
+    }
+
+    fn set(&self, room: Size) {
+        let packed = u64::from(room.width) << 32 | u64::from(room.height);
+        self.0.store(packed, Ordering::Relaxed);
+    }
+
+    fn get(&self) -> Size {
+        let packed = self.0.load(Ordering::Relaxed);
+        Size::new((packed >> 32) as u32, packed as u32)
+    }
+}
+
+/// The renderer's place in a player: each decoded picture drawn into a
+/// frame of its own shape, no larger than the room.
+fn drawn_by(renderer: &Renderer, room: Room) -> PictureFinish {
+    let mut canvas = renderer.canvas();
+    let mut failed = false;
+    Box::new(move |picture| {
+        let size = Size::of(&picture).within(room.get());
+        match canvas.draw(&picture, size) {
+            Ok(frame) => frame,
+            Err(e) => {
+                if !failed {
+                    log::error!("a video's pictures are shown undrawn: {e}");
+                    failed = true;
+                }
+                if picture.hdr.is_none() {
+                    return picture;
+                }
+                // A kept HDR signal is nothing the window can show.
+                Picture {
+                    bgra: [0, 0, 0, 255].repeat(picture.bgra.len() / 4),
+                    hdr: None,
+                    ..picture
+                }
+            }
+        }
+    })
+}
+
+/// A player of `video` whose pictures the renderer draws, no larger than
+/// the room, or undrawn where there is no renderer.
+fn player_of(video: &Path, options: PlayerOptions, room: &Room) -> Result<Player, Error> {
+    match crate::renderer::shared() {
+        Some(renderer) => {
+            let options = PlayerOptions {
+                keep_hdr: true,
+                ..options
+            };
+            Player::open_through(video, options, drawn_by(&renderer, room.clone()))
+        }
+        None => Player::open(video, options),
+    }
 }
 
 impl Playback {
@@ -45,7 +123,8 @@ impl Playback {
             // Whatever played before stops before this starts.
             sound::connect(None, cx);
         }
-        let player = Player::open(video, options)?;
+        let room = Room::unknown();
+        let player = player_of(video, options, &room)?;
         if heard {
             let loudness = sound::loudness(cx);
             player.set_volume(loudness.volume);
@@ -57,6 +136,7 @@ impl Playback {
             picture: None,
             heard,
             video: video.to_path_buf(),
+            room,
         })
     }
 
@@ -71,7 +151,7 @@ impl Playback {
             sound_track: track,
             ..PlayerOptions::default()
         };
-        let player = Player::open(&self.video, options)?;
+        let player = player_of(&self.video, options, &self.room)?;
         let old = &self.player;
         player.set_speed(old.speed());
         player.set_looping(old.is_looping());
@@ -100,6 +180,7 @@ impl Playback {
     /// moved to is still being decoded. The next refresh is then already
     /// asked for.
     pub fn follow_the_clock(&mut self, window: &mut Window) -> bool {
+        self.room.set(room_in(window));
         if let Some(picture) = self.player.take_picture() {
             let old = self.picture.replace(render_image(picture));
             if let Some(old) = old {
@@ -119,6 +200,13 @@ impl Playback {
         self.picture.clone()
     }
 
+    /// Takes the app's sound output again, after another video had it.
+    pub fn take_the_sound_back(&self, cx: &mut App) {
+        if self.heard {
+            sound::connect(Some(self.player.sound_feed()), cx);
+        }
+    }
+
     /// Stops the video and gives back what it held in GPUI and on the
     /// sound output.
     pub fn close(self, cx: &mut App) {
@@ -131,10 +219,100 @@ impl Playback {
     }
 }
 
+/// The room a window has for a picture: its own size in the screen's
+/// pixels, and never wider than a preview is drawn.
+fn room_in(window: &Window) -> Size {
+    let (size, scale) = (window.viewport_size(), window.scale_factor());
+    let pixels = |length: gpui_kit::Pixels| (f32::from(length) * scale).ceil().max(1.0) as u32;
+    Size::new(
+        pixels(size.width).min(MAX_PICTURE_WIDTH),
+        pixels(size.height),
+    )
+}
+
 /// Wraps a decoded picture for GPUI, which draws BGRA bytes held in the
 /// `image` crate's RGBA type.
 fn render_image(picture: Picture) -> Arc<RenderImage> {
     let buffer = image::RgbaImage::from_raw(picture.width, picture.height, picture.bgra)
         .expect("a picture holds width by height pixels");
     Arc::new(RenderImage::new([image::Frame::new(buffer)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use recorder_media::testing::{TestCodec, TestPicture, TestVideo};
+
+    use super::*;
+
+    /// The first picture of `video` as a playback's player hands it out
+    /// while the window has `room`: its size and the colour (red, green,
+    /// blue) in its middle.
+    fn first_picture(video: &TestVideo, room: Size) -> (Size, [u8; 3]) {
+        let file = video.make();
+        let renderer = crate::renderer::shared().expect("a renderer");
+        let shared = Room::unknown();
+        shared.set(room);
+        let options = PlayerOptions {
+            keep_hdr: true,
+            ..PlayerOptions::default()
+        };
+        let player =
+            Player::open_through(file.path(), options, drawn_by(&renderer, shared)).unwrap();
+        let started = Instant::now();
+        let picture = loop {
+            if let Some(picture) = player.take_picture() {
+                break picture;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "no picture");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(picture.hdr, None);
+        let size = Size::of(&picture);
+        let middle = ((size.height / 2 * size.width + size.width / 2) * 4) as usize;
+        let bytes = &picture.bgra;
+        (size, [bytes[middle + 2], bytes[middle + 1], bytes[middle]])
+    }
+
+    #[test]
+    fn an_hdr_video_is_shown_at_normal_brightness() {
+        // 203 nits, the white of a page in HDR: mid grey as it is stored,
+        // near white once the renderer has brought it down.
+        let video = TestVideo {
+            hdr: true,
+            shows: TestPicture::Flat([148, 148, 148]),
+            ..TestVideo::new(TestCodec::Hevc)
+        };
+
+        let (size, colour) = first_picture(&video, Size::new(1920, 1080));
+
+        assert_eq!(size, Size::new(320, 240));
+        assert!(colour.iter().all(|&level| level > 230), "{colour:?}");
+    }
+
+    #[test]
+    fn a_picture_is_drawn_no_larger_than_the_window_has_room_for() {
+        let video = TestVideo {
+            width: 1280,
+            height: 720,
+            seconds: 1,
+            ..TestVideo::new(TestCodec::H264)
+        };
+
+        let (size, colour) = first_picture(&video, Size::new(800, 600));
+
+        assert_eq!(size, Size::new(800, 450));
+        assert!(
+            colour[0] > 200 && colour[1] < 60 && colour[2] < 60,
+            "{colour:?}"
+        );
+    }
+
+    #[test]
+    fn before_the_window_is_drawn_there_is_room_for_any_picture() {
+        let size = Size::new(1920, 1080);
+
+        assert_eq!(size.within(Room::unknown().get()), size);
+    }
 }

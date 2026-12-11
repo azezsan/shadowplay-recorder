@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["bmp", "jpeg",
 log = "0.4"
 recorder-core = { path = "../core" }
 recorder-media = { path = "../media" }
+# The renderer every picture from a video is drawn with.
+recorder-render = { path = "../render" }
 # The readout's processor and memory use of this process.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 recorder-site-window = { path = "../site-window" }

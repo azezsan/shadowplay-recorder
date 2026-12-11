@@ -6,9 +6,11 @@
 //! command with
 //! administrator rights, the command Windows runs at login, listing the
 //! windows that are open, the time of day where the PC is, the keys that
-//! are down with the hotkeys Windows reports, and what Windows knows about
+//! are down with the hotkeys Windows reports, the controller buttons that
+//! are down, and what Windows knows about
 //! sound: its recording devices, the apps playing sound and the apps with
-//! a window.
+//! a window, and what it knows about cloud folders: OneDrive's accounts,
+//! the built-in disks' names, and whether a file's content is on the PC.
 //!
 //! `windows` is the real implementation. `other` answers "not available" so
 //! the workspace builds and tests on macOS and Linux.
@@ -320,6 +322,151 @@ impl crate::hotkeys::Keyboard for Keys {
         imp::pressed_hotkeys()
     }
 }
+
+// Cloud folders (#47). See `docs/apis/cloud-folders.md`.
+
+/// The folders of the accounts OneDrive is signed into, as its registry
+/// key lists them. Empty off Windows.
+pub fn onedrive_account_folders() -> Vec<PathBuf> {
+    imp::onedrive_account_folders()
+}
+
+/// The built-in disks with the names they were given. Empty off Windows.
+pub fn fixed_drives() -> Vec<crate::cloud::Drive> {
+    imp::fixed_drives()
+}
+
+/// Where the content of a file in a cloud folder is, from its attributes.
+/// The file is not opened. Off Windows every file is here.
+pub fn cloud_presence(file: &Path) -> crate::cloud::Presence {
+    imp::cloud_presence(file)
+}
+
+/// Asks the cloud provider to free `file`'s local copy once it is
+/// uploaded, as Explorer's "Free up space" does.
+pub fn free_up_cloud_file(file: &Path) -> io::Result<()> {
+    imp::free_up_cloud_file(file)
+}
+
+/// Takes back [`free_up_cloud_file`], so that a file about to be
+/// downloaded is not freed again at once.
+pub fn keep_cloud_file_here(file: &Path) -> io::Result<()> {
+    imp::keep_cloud_file_here(file)
+}
+
+// Sharing (#49).
+
+/// Puts `file` on the clipboard as a file, as copying it in Explorer
+/// does, so that it can be pasted into a chat or a folder. An error means
+/// the clipboard did not take it. Off Windows and macOS there is no
+/// clipboard to put a file on.
+pub fn copy_file_to_clipboard(file: &Path) -> io::Result<()> {
+    imp::copy_file_to_clipboard(file)
+}
+
+// HDR recordings (#88).
+
+/// A screen in Windows HDR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HdrScreen {
+    /// How bright Windows draws normal white on it, in nits: the "SDR
+    /// content brightness" slider.
+    pub sdr_white_nits: u32,
+}
+
+/// What Windows takes for normal white on an HDR screen when it does not
+/// say, in nits: the slider's lowest.
+pub const SDR_WHITE_NITS: u32 = 80;
+
+/// The main screen's HDR, or `None` when it is not in Windows HDR ("Use
+/// HDR" is off, or the screen cannot show it) or Windows does not say.
+pub fn main_screen_hdr() -> Option<HdrScreen> {
+    imp::main_screen_hdr()
+}
+
+/// Whether what Windows says about a screen's colours means it is in HDR.
+/// `active_mode` is the newer answer (Windows 11 24H2): 0 normal, 1 wide
+/// colours, 2 HDR. `flags` is the older one, whose second bit says advanced
+/// colour is on and whose fourth that it is forced off. The older one is on
+/// for wide colours too, so the newer one is believed when there is one.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn colours_mean_hdr(active_mode: Option<u32>, flags: u32) -> bool {
+    const ENABLED: u32 = 1 << 1;
+    const FORCED_OFF: u32 = 1 << 3;
+    match active_mode {
+        Some(mode) => mode == 2,
+        None => flags & ENABLED != 0 && flags & FORCED_OFF == 0,
+    }
+}
+
+/// Windows's number for normal white on an HDR screen, in nits: it counts
+/// in thousandths of 80 nits.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn sdr_white_nits(level: u32) -> u32 {
+    match level {
+        0 => SDR_WHITE_NITS,
+        level => (u64::from(level) * 80 / 1000).clamp(80, 480) as u32,
+    }
+}
+
+#[cfg(test)]
+mod hdr_tests {
+    use super::*;
+
+    #[test]
+    fn a_screen_is_in_hdr_when_windows_says_its_colour_mode_is_hdr() {
+        // (the newer answer, the older flags, in HDR)
+        let table = [
+            (Some(2), 0b0011, true),
+            // Wide colours on a normal screen switch the older flag on too.
+            (Some(1), 0b0011, false),
+            (Some(0), 0b0001, false),
+            // An older Windows: supported and on.
+            (None, 0b0011, true),
+            // Supported and off, as most HDR screens are left.
+            (None, 0b0001, false),
+            (None, 0b0000, false),
+            // On and forced off.
+            (None, 0b1011, false),
+        ];
+        for (active_mode, flags, in_hdr) in table {
+            assert_eq!(
+                colours_mean_hdr(active_mode, flags),
+                in_hdr,
+                "{active_mode:?} {flags:#06b}"
+            );
+        }
+    }
+
+    #[test]
+    fn normal_white_is_counted_in_thousandths_of_80_nits() {
+        assert_eq!(sdr_white_nits(1000), 80);
+        assert_eq!(sdr_white_nits(2500), 200);
+        assert_eq!(sdr_white_nits(6000), 480);
+        // Not said, and out of the slider's range.
+        assert_eq!(sdr_white_nits(0), 80);
+        assert_eq!(sdr_white_nits(500), 80);
+        assert_eq!(sdr_white_nits(90_000), 480);
+    }
+}
+
+/// The real controllers, for hearing the controller combinations: the four
+/// places XInput has. Off Windows there is never a controller.
+#[derive(Default)]
+pub struct Controllers;
+
+impl crate::controller::Pads for Controllers {
+    fn buttons(&mut self, slot: usize) -> Option<crate::controller::Buttons> {
+        let (buttons, left_trigger, right_trigger) = imp::controller_state(slot)?;
+        Some(crate::controller::Buttons::from_xinput(
+            buttons,
+            left_trigger,
+            right_trigger,
+        ))
+    }
+}
+
+// The picture viewer (#41).
 
 /// Puts a picture on the clipboard together with its file (#41), so that
 /// it can be pasted where pictures go and where files go. `bgra` is the

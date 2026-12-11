@@ -62,6 +62,14 @@ pub enum Command {
         sound: SoundSettings,
         game: Option<String>,
     },
+
+    // Screenshots (#83).
+    /// Save a still of the picture as it is now into `file`, a PNG that
+    /// must not exist yet, at the size of whichever capture gives the
+    /// picture. It works while nothing records too, and changes nothing
+    /// about what is captured. Answered by [`Event::Screenshot`] or
+    /// [`Event::ScreenshotFailed`].
+    Screenshot { file: PathBuf },
 }
 
 /// How many apps can be chosen to record instead of the full screen.
@@ -112,6 +120,10 @@ pub enum Event {
         encoder: String,
         /// False when the processor encodes, the fallback.
         hardware: bool,
+        /// The recording is HDR10 (#88). Left out of the message when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hdr: bool,
     },
     StartFailed {
         reason: String,
@@ -172,6 +184,44 @@ pub enum Event {
         encoder: String,
         reason: String,
     },
+
+    // Screenshots (#83).
+    /// The screenshot is in `file`, whole.
+    Screenshot {
+        file: PathBuf,
+        /// The app's own sounds are being recorded just now, so a shutter
+        /// sound would be in the recording. Left out of the message when
+        /// false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        silent: bool,
+    },
+    /// No screenshot came of it, and nothing is left at `file`.
+    ScreenshotFailed {
+        file: PathBuf,
+        reason: String,
+    },
+
+    // Recording lighter (#85).
+    /// The engine's frame counters, sent after [`Event::Progress`] while a
+    /// recording runs, by an engine that keeps them.
+    FrameCounts {
+        counts: FrameCounts,
+    },
+}
+
+/// The engine's frame counters. Each only grows, until the engine sets its
+/// video up again and they start from nothing. What matters is how much
+/// they grew between two readings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameCounts {
+    /// The pictures the engine was due to draw.
+    pub rendered: u64,
+    /// Those of them it did not draw in time: the graphics card was busy.
+    pub lagged: u64,
+    /// The pictures the encoder was due to take.
+    pub encoded: u64,
+    /// Those of them it did not take: the encoder was busy.
+    pub skipped: u64,
 }
 
 /// What gives the recording its picture.
@@ -205,6 +255,13 @@ pub enum EngineKind {
 pub struct VideoSettings {
     #[serde(default)]
     pub attempts: Vec<Attempt>,
+
+    // Recording lighter (#85).
+    /// Each encoder is asked to work less for a picture than it usually
+    /// is, because the game makes recording fall behind. Left out of the
+    /// message when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lighter: bool,
 }
 
 /// One way to make a recording: an encoder and what it is asked for.
@@ -224,6 +281,12 @@ pub struct Attempt {
     pub top_kbps: u32,
     /// How many B-frames in a row the encoder may use.
     pub b_frames: u8,
+
+    // HDR recordings (#88).
+    /// Record HDR10: ten bits, BT.2020 colours, the PQ brightness curve.
+    /// Left out of the message when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hdr: bool,
 }
 
 /// A message as the line that carries it, newline included.
@@ -327,6 +390,7 @@ mod tests {
             file: PathBuf::from("a b/é.mp4"),
             encoder: "obs_nvenc_h264_tex".into(),
             hardware: true,
+            hdr: false,
         };
 
         assert_eq!(decode::<Event>(&encode(&started)), Some(started));
@@ -387,7 +451,9 @@ mod tests {
                     quality: 30,
                     top_kbps: 24_357,
                     b_frames: 2,
+                    hdr: false,
                 }],
+                lighter: false,
             },
         };
 
@@ -434,6 +500,103 @@ mod tests {
         assert_eq!(
             encode(&Event::Paused { paused: false }),
             "{\"event\":\"paused\",\"paused\":false}\n"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_names_its_file_both_ways() {
+        let file = PathBuf::from("C:/Videos/Deadlock 2026-12-10 14.03.22.png");
+        assert_eq!(
+            encode(&Command::Screenshot { file: file.clone() }),
+            "{\"command\":\"screenshot\",\"file\":\"C:/Videos/Deadlock 2026-12-10 14.03.22.png\"}\n"
+        );
+        assert_eq!(
+            encode(&Event::Screenshot {
+                file: PathBuf::from("a.png"),
+                silent: false
+            }),
+            "{\"event\":\"screenshot\",\"file\":\"a.png\"}\n"
+        );
+        assert_eq!(
+            decode::<Event>("{\"event\":\"screenshot\",\"file\":\"a.png\",\"silent\":true}"),
+            Some(Event::Screenshot {
+                file: PathBuf::from("a.png"),
+                silent: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_lighter_start_says_so_and_frame_counts_are_an_event() {
+        let start = Command::Start {
+            file: PathBuf::from("a.mp4"),
+            video: VideoSettings {
+                attempts: Vec::new(),
+                lighter: true,
+            },
+        };
+        assert_eq!(
+            encode(&start),
+            "{\"command\":\"start\",\"file\":\"a.mp4\",\"video\":{\"attempts\":[],\
+             \"lighter\":true}}\n"
+        );
+        assert_eq!(decode::<Command>(&encode(&start)), Some(start));
+
+        let counts = Event::FrameCounts {
+            counts: FrameCounts {
+                rendered: 600,
+                lagged: 12,
+                encoded: 590,
+                skipped: 3,
+            },
+        };
+        assert_eq!(
+            encode(&counts),
+            "{\"event\":\"frame_counts\",\"counts\":{\"rendered\":600,\"lagged\":12,\
+             \"encoded\":590,\"skipped\":3}}\n"
+        );
+        assert_eq!(decode::<Event>(&encode(&counts)), Some(counts));
+    }
+
+    // HDR recordings (#88).
+    #[test]
+    fn hdr_is_named_only_when_it_is_asked_for_or_recorded() {
+        let attempt = |hdr| Attempt {
+            encoder: "obs_nvenc_hevc_tex".into(),
+            height: 1440,
+            frames_per_second: 60,
+            quality: 30,
+            top_kbps: 28_750,
+            b_frames: 2,
+            hdr,
+        };
+        let normal = "{\"encoder\":\"obs_nvenc_hevc_tex\",\"height\":1440,\
+                      \"frames_per_second\":60,\"quality\":30,\"top_kbps\":28750,\"b_frames\":2}";
+        assert_eq!(serde_json::to_string(&attempt(false)).unwrap(), normal);
+        assert_eq!(
+            serde_json::from_str::<Attempt>(normal).unwrap(),
+            attempt(false)
+        );
+        let json = serde_json::to_string(&attempt(true)).unwrap();
+        assert!(json.ends_with(",\"hdr\":true}"), "{json}");
+        assert_eq!(
+            serde_json::from_str::<Attempt>(&json).unwrap(),
+            attempt(true)
+        );
+
+        let started = |hdr| Event::Started {
+            file: "a.mp4".into(),
+            encoder: "obs_nvenc_hevc_tex".into(),
+            hardware: true,
+            hdr,
+        };
+        let normal = "{\"event\":\"started\",\"file\":\"a.mp4\",\
+                      \"encoder\":\"obs_nvenc_hevc_tex\",\"hardware\":true}";
+        assert_eq!(encode(&started(false)).trim_end(), normal);
+        assert_eq!(decode::<Event>(normal), Some(started(false)));
+        assert_eq!(
+            decode::<Event>(&encode(&started(true))),
+            Some(started(true))
         );
     }
 }

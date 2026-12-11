@@ -59,6 +59,10 @@ pub struct PlayerOptions {
     pub max_width: u32,
     /// Whether to try decoding on the graphics card.
     pub hardware: bool,
+    /// Whether an HDR video's pictures keep their HDR signal, as
+    /// [`DecodeOptions::keep_hdr`] says. For a player whose pictures go
+    /// through the renderer.
+    pub keep_hdr: bool,
     /// Which of the file's sound tracks is heard, counting from zero. A
     /// track the file does not have plays as silence.
     pub sound_track: usize,
@@ -70,10 +74,17 @@ impl Default for PlayerOptions {
             sound: None,
             max_width: MAX_PICTURE_WIDTH,
             hardware: true,
+            keep_hdr: false,
             sound_track: 0,
         }
     }
 }
+
+/// What a player does to each decoded picture before the picture waits its
+/// turn: the renderer's place in playback. It runs on the decoder thread,
+/// so the window never waits for it. The picture it returns keeps the times
+/// of the one it was given.
+pub type PictureFinish = Box<dyn FnMut(Picture) -> Picture + Send>;
 
 /// Which way [`Player::step`] moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +210,16 @@ impl Clock {
 impl Player {
     /// Opens a video, paused on its first picture.
     pub fn open(path: &Path, options: PlayerOptions) -> Result<Self, Error> {
+        Self::open_through(path, options, Box::new(|picture| picture))
+    }
+
+    /// Opens a video as [`open`](Self::open) does, with every picture
+    /// passed through `finish` on its way to the queue.
+    pub fn open_through(
+        path: &Path,
+        options: PlayerOptions,
+        finish: PictureFinish,
+    ) -> Result<Self, Error> {
         let media = crate::open(path)?;
         let facts = media.facts().clone();
         // Sound is the clock only when there is sound to hear.
@@ -208,6 +229,7 @@ impl Player {
             sound,
             sound_track: options.sound_track,
             hardware: options.hardware,
+            keep_hdr: options.keep_hdr,
         })?;
         let has_picture = facts.picture.is_some();
         let shared = Arc::new(Shared {
@@ -249,7 +271,7 @@ impl Player {
             .name("video decoder".into())
             .spawn({
                 let shared = shared.clone();
-                move || shared.decode(decoder)
+                move || shared.decode(decoder, finish)
             })
             .map_err(|e| Error::new("could not start the decoder thread", e))?;
         Ok(Self {
@@ -692,7 +714,7 @@ impl Shared {
 
     /// The decoder thread: keeps the queues topped up until the player is
     /// dropped.
-    fn decode(&self, mut decoder: Decoder) {
+    fn decode(&self, mut decoder: Decoder, mut finish: PictureFinish) {
         let mut generation = 0;
         // Where the last seek went, until a picture comes from there.
         let mut sought: Option<Duration> = None;
@@ -723,7 +745,15 @@ impl Shared {
                     continue;
                 }
             }
-            let decoded = decoder.next();
+            let decoded = match decoder.next() {
+                Ok(Some(Decoded::Picture(picture))) => {
+                    let (at, starts) = (picture.at, picture.starts);
+                    let mut finished = finish(picture);
+                    (finished.at, finished.starts) = (at, starts);
+                    Ok(Some(Decoded::Picture(finished)))
+                }
+                other => other,
+            };
             let mut state = self.lock();
             if state.generation != generation {
                 // A seek came while this was being decoded.

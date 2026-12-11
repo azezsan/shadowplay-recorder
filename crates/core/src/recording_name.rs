@@ -128,6 +128,32 @@ pub(crate) fn move_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Where a screenshot taken at `taken` goes: in the game's folder inside
+/// `root`, named as that game's recordings are, with `extension`. The
+/// folder is made; the file is not. A taken name gets a number, and `None`
+/// means the folder could not be made or every name is taken.
+pub fn screenshot(
+    root: &Path,
+    game: &str,
+    taken: SystemTime,
+    zone: &TimeZone,
+    extension: &str,
+) -> Option<PathBuf> {
+    let folder = root.join(game_folder(game));
+    if let Err(e) = fs::create_dir_all(&folder) {
+        log::warn!("could not make the folder {folder:?}: {e}");
+        return None;
+    }
+    let stem = stem(game, taken, zone, None);
+    (1..=MOST_PARTS)
+        .map(|part| match part {
+            1 => format!("{stem}.{extension}"),
+            _ => format!("{stem} ({part}).{extension}"),
+        })
+        .map(|name| folder.join(name))
+        .find(|file| fs::symlink_metadata(file).is_err())
+}
+
 /// What a recording's name says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {

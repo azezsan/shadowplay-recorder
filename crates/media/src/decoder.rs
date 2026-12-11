@@ -46,6 +46,11 @@ pub struct DecodeOptions {
     pub sound_track: usize,
     /// Whether to try the graphics card first.
     pub hardware: bool,
+    /// Whether an HDR video's pictures keep their HDR signal
+    /// ([`Picture::hdr`]), for the renderer to bring down to normal
+    /// brightness. Without it they come out as eight-bit colour that looks
+    /// washed out.
+    pub keep_hdr: bool,
 }
 
 impl Default for DecodeOptions {
@@ -55,6 +60,7 @@ impl Default for DecodeOptions {
             sound: None,
             sound_track: 0,
             hardware: true,
+            keep_hdr: false,
         }
     }
 }
@@ -84,7 +90,25 @@ pub struct Picture {
     pub height: u32,
     /// `width * height` pixels, four bytes each: blue, green, red, alpha.
     /// Rows run top to bottom with no padding.
+    ///
+    /// A picture that kept its HDR signal ([`hdr`](Self::hdr)) holds
+    /// something else in the same room: each pixel is one 32-bit number,
+    /// low byte first, with red in its lowest ten bits, then green, then
+    /// blue. Only the renderer can show that.
     pub bgra: Vec<u8>,
+    /// The HDR signal the pixels are still in, for a picture decoded with
+    /// [`DecodeOptions::keep_hdr`] from an HDR video. `None` is a picture
+    /// at normal brightness, ready for the window.
+    pub hdr: Option<HdrSignal>,
+}
+
+/// How an HDR video writes brightness down. Its colours are BT.2020's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HdrSignal {
+    /// PQ (SMPTE ST 2084): what HDR10 and game recordings use.
+    Pq,
+    /// HLG (ARIB STD-B67): what cameras and broadcasts use.
+    Hlg,
 }
 
 impl std::fmt::Debug for Picture {
@@ -354,6 +378,7 @@ struct PictureDecoder {
     time_base: ffmpeg::Rational,
     frame_time: Duration,
     max_width: u32,
+    keep_hdr: bool,
     /// Whether a graphics-card decoder was attached when this was opened.
     hardware: bool,
     /// The pixel format of pictures still on the graphics card, and the
@@ -365,10 +390,12 @@ struct PictureDecoder {
     scaler: Option<Scaler>,
 }
 
-/// A converter to BGRA, kept for as long as pictures keep the same shape.
+/// A converter to the picture's pixels, kept for as long as pictures keep
+/// the same shape.
 struct Scaler {
     from: (Pixel, u32, u32),
     to: (u32, u32),
+    hdr: Option<HdrSignal>,
     context: scaling::Context,
 }
 
@@ -377,18 +404,30 @@ impl PictureDecoder {
         let failed = |e| Error::new("could not decode the video's picture", e);
         let parameters = stream.parameters();
         let id = parameters.id();
-        let mut context = codec::Context::from_parameters(parameters).map_err(failed)?;
+        let mut context = codec::Context::from_parameters(parameters.clone()).map_err(failed)?;
+        let usual = codec::decoder::find(id);
         // FFmpeg prefers dav1d for AV1, which is processor only. Its own
         // AV1 decoder is the one that can use a graphics card.
-        let codec = (options.hardware && id == codec::Id::AV1)
+        let for_a_card = (options.hardware && id == codec::Id::AV1)
             .then(|| codec::decoder::find_by_name("av1"))
-            .flatten()
-            .or_else(|| codec::decoder::find(id))
+            .flatten();
+        let mut codec = for_a_card
+            .or(usual)
             .ok_or_else(|| failed(ffmpeg::Error::DecoderNotFound))?;
+        let keep_hdr = options.keep_hdr;
         let hardware_format = options
             .hardware
             .then(|| attach_accelerator(&mut context, &codec))
             .flatten();
+        // FFmpeg's own AV1 decoder makes no picture and reports no error
+        // without a graphics card, so with no device it is not used.
+        if hardware_format.is_none()
+            && for_a_card.is_some()
+            && let Some(usual) = usual
+        {
+            codec = usual;
+            context = codec::Context::from_parameters(parameters).map_err(failed)?;
+        }
         if hardware_format.is_none() {
             context.set_threading(codec::threading::Config::kind(
                 codec::threading::Type::Frame,
@@ -415,6 +454,7 @@ impl PictureDecoder {
             time_base: stream.time_base(),
             frame_time,
             max_width: options.max_width.max(2),
+            keep_hdr,
             hardware: hardware_format.is_some(),
             hardware_format,
             accelerated: None,
@@ -429,7 +469,7 @@ impl PictureDecoder {
     }
 
     /// Brings a decoded picture into memory as BGRA at the size the window
-    /// gets.
+    /// gets, or in its HDR signal when that is kept.
     fn convert(
         &mut self,
         decoded: &frame::Video,
@@ -459,26 +499,34 @@ impl PictureDecoder {
         };
         self.decoded += 1;
 
+        // What the picture says about itself is on the decoder's frame; a
+        // copy brought down from the graphics card does not carry it.
+        let hdr = self.keep_hdr.then(|| hdr_signal(decoded)).flatten();
         let from = (source.format(), source.width(), source.height());
         let to = scaled_size(from.1, from.2, self.max_width);
-        if !matches!(&self.scaler, Some(s) if s.from == from && s.to == to) {
+        if !matches!(&self.scaler, Some(s) if s.from == from && s.to == to && s.hdr == hdr) {
             let flags = if to == (from.1, from.2) {
                 scaling::Flags::POINT
             } else {
                 scaling::Flags::BILINEAR
             };
+            // Ten bits a colour for a kept HDR signal: eight would band
+            // once the renderer stretches its dark end.
+            let pixel = if hdr.is_some() {
+                Pixel::X2BGR10LE
+            } else {
+                Pixel::BGRA
+            };
+            let mut context =
+                scaling::Context::get(from.0, from.1, from.2, pixel, to.0, to.1, flags)?;
+            if hdr.is_some() {
+                use_hdr_colours(&mut context, decoded);
+            }
             self.scaler = Some(Scaler {
                 from,
                 to,
-                context: scaling::Context::get(
-                    from.0,
-                    from.1,
-                    from.2,
-                    Pixel::BGRA,
-                    to.0,
-                    to.1,
-                    flags,
-                )?,
+                hdr,
+                context,
             });
         }
         let scaler = self.scaler.as_mut().expect("just set");
@@ -518,7 +566,46 @@ impl PictureDecoder {
             width: to.0,
             height: to.1,
             bgra,
+            hdr,
         })
+    }
+}
+
+/// The HDR signal a decoded picture says it is in, if any.
+fn hdr_signal(decoded: &frame::Video) -> Option<HdrSignal> {
+    use ffmpeg::color::TransferCharacteristic;
+    match decoded.color_transfer_characteristic() {
+        TransferCharacteristic::SMPTE2084 => Some(HdrSignal::Pq),
+        TransferCharacteristic::ARIB_STD_B67 => Some(HdrSignal::Hlg),
+        _ => None,
+    }
+}
+
+/// Makes `context` turn an HDR picture's brightness-and-colour planes into
+/// red, green and blue with BT.2020's weights (BT.709's if the video asks
+/// for them). Left alone, the scaler uses BT.601's, which tints every
+/// colour.
+fn use_hdr_colours(context: &mut scaling::Context, decoded: &frame::Video) {
+    let weights = match decoded.color_space() {
+        ffmpeg::color::Space::BT709 => ffi::SWS_CS_ITU709,
+        _ => ffi::SWS_CS_BT2020,
+    };
+    let full_range = decoded.color_range() == ffmpeg::color::Range::JPEG;
+    // SAFETY: the context was just made. The table FFmpeg returns is
+    // static, and the call copies it. Brightness 0, contrast and
+    // saturation 1 (in 16.16 fixed point) change nothing else.
+    unsafe {
+        let table = ffi::sws_getCoefficients(weights as c_int);
+        ffi::sws_setColorspaceDetails(
+            context.as_mut_ptr(),
+            table,
+            c_int::from(full_range),
+            table,
+            1,
+            0,
+            1 << 16,
+            1 << 16,
+        );
     }
 }
 

@@ -1,6 +1,6 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, and above both the player while a video is open, or the picture
-//! viewer while a screenshot is.
+//! shown, above both the player while a video is open or the picture
+//! viewer while a screenshot is, and above those the share panel.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -27,6 +27,7 @@ use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
 use crate::viewer::PictureView;
+use crate::share::{ShareEvent, ShareView};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
 /// The element id of the sidebar that lists the pages.
@@ -60,6 +61,7 @@ pub struct MainWindow {
     /// The position in `pages` of the page shown.
     shown: usize,
     library: Entity<LibraryPage>,
+    settings: Entity<SettingsPage>,
     /// Drawn over the sidebar and the page while a video is open.
     player: Entity<PlayerView>,
     _asked_in_the_player: Subscription,
@@ -67,6 +69,9 @@ pub struct MainWindow {
     /// (#41).
     viewer: Entity<PictureView>,
     _asked_in_the_viewer: Subscription,
+    /// Drawn over everything while a video is being shared.
+    share: Entity<ShareView>,
+    _share_closed: Subscription,
 }
 
 impl MainWindow {
@@ -83,7 +88,18 @@ impl MainWindow {
     ) -> Entity<Self> {
         let games_page = cx.new(|cx| GamesPage::new(settings.clone(), cx));
         let capture_settings = settings.clone();
+        let settings_page = cx.new(|cx| {
+            SettingsPage::new(
+                settings.clone(),
+                status.clone(),
+                library_files.clone(),
+                window,
+                cx,
+            )
+        });
+        let share_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
+        let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
         // here.
         let pages = vec![
@@ -91,7 +107,7 @@ impl MainWindow {
             Page::new(
                 status::PAGE,
                 IconName::Gauge,
-                cx.new(|cx| StatusPage::new(status.clone(), cx)),
+                cx.new(|cx| StatusPage::new(status.clone(), status_settings, cx)),
             ),
             Page::new(
                 setup::PAGE,
@@ -103,11 +119,7 @@ impl MainWindow {
                 IconName::ScrollText,
                 cx.new(|cx| ActivityPage::new(activity, report, cx)),
             ),
-            Page::new(
-                settings::PAGE,
-                IconName::Settings,
-                cx.new(|cx| SettingsPage::new(settings.clone(), status, window, cx)),
-            ),
+            Page::new(settings::PAGE, IconName::Settings, settings_page.clone()),
             Page::new(games::PAGE, IconName::Gamepad2, games_page),
             Page::new(
                 capture::PAGE,
@@ -134,6 +146,10 @@ impl MainWindow {
         let asked_in_the_player = cx.subscribe(&player, {
             let library = library.clone();
             move |_, event: &PlayerEvent, cx| {
+                // Sharing is the share panel's.
+                if event.request == crate::player::ItemRequest::Share {
+                    return crate::share::open(event.path.clone(), cx);
+                }
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
@@ -145,14 +161,26 @@ impl MainWindow {
                 library.update(cx, |library, cx| library.asked_in_the_player(event, cx));
             }
         });
+        // The share panel, and the player under it getting the keyboard
+        // and the sound back when the panel closes.
+        let share = cx.new(|cx| ShareView::new(share_settings, cx));
+        let share_closed = cx.subscribe(&share, {
+            let player = player.clone();
+            move |_, event: &ShareEvent, cx| match event {
+                ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
         cx.new(|_| Self {
             pages,
             shown: 0,
             library,
+            settings: settings_page,
             player,
             _asked_in_the_player: asked_in_the_player,
             viewer,
             _asked_in_the_viewer: asked_in_the_viewer,
+            share,
+            _share_closed: share_closed,
         })
     }
 
@@ -161,6 +189,9 @@ impl MainWindow {
         self.shown = place;
         if self.pages[place].name == library::PAGE {
             self.library.update(cx, LibraryPage::opened);
+        }
+        if self.pages[place].name == settings::PAGE {
+            self.settings.update(cx, SettingsPage::opened);
         }
         cx.notify();
     }
@@ -199,6 +230,7 @@ impl Render for MainWindow {
             .child(pages)
             .child(self.player.clone())
             .child(self.viewer.clone())
+            .child(self.share.clone())
     }
 }
 

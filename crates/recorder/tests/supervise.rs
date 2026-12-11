@@ -56,6 +56,7 @@ fn the_stand_in_answers_a_start_and_a_stop_and_records_nothing() {
             file: file.clone(),
             encoder: "none".into(),
             hardware: false,
+            hdr: false,
         }
     );
     process.send(&Command::Stop).unwrap();
@@ -232,6 +233,34 @@ fn the_sound_rows_are_taken_without_an_answer_and_the_process_goes_on() {
     );
 }
 
+// Recording lighter (#85).
+#[test]
+fn the_stand_in_takes_a_lighter_start_and_keeps_no_frame_counters() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("lighter.mp4");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Start {
+            file: file.clone(),
+            video: VideoSettings {
+                attempts: Vec::new(),
+                lighter: true,
+            },
+        })
+        .unwrap();
+    assert!(matches!(next_event(&mut process), Event::Started { .. }));
+    process.send(&Command::Progress).unwrap();
+    process.send(&Command::Stop).unwrap();
+
+    // Progress is followed by the stop's answer, with no counters between.
+    assert_eq!(
+        next_event(&mut process),
+        Event::Progress { frames: Some(0) }
+    );
+    assert_eq!(next_event(&mut process), Event::Stopped { file });
+}
+
 fn kill(id: u32) {
     let id = id.to_string();
     let status = if cfg!(windows) {
@@ -244,4 +273,106 @@ fn kill(id: u32) {
             .status()
     };
     assert!(status.unwrap().success());
+}
+
+// Screenshots (#83).
+
+#[test]
+fn the_stand_in_takes_a_screenshot_of_a_made_up_picture_with_nothing_recording() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("Deadlock 2026-12-10 14.03.22.png");
+    let mut process = started_and_ready();
+
+    process
+        .send(&Command::Screenshot { file: file.clone() })
+        .unwrap();
+
+    assert_eq!(
+        next_event(&mut process),
+        Event::Screenshot {
+            file: file.clone(),
+            silent: false
+        }
+    );
+    let picture = recorder_process::screenshot::read(&file).unwrap();
+    assert_eq!((picture.width, picture.height), (320, 180));
+    // White on the left, black on the right.
+    assert_eq!(picture.rgb[..3], [255, 255, 255]);
+    assert_eq!(picture.rgb[319 * 3..320 * 3], [0, 0, 0]);
+    // Only the screenshot is in the folder: its temporary name is gone.
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn the_built_in_recorder_gets_a_screenshot_from_the_real_process() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("shot.png");
+    let mut recorder = BuiltInRecorder::new(stand_in(), ThisPc::default());
+    recorder.set_recordings_folder(folder.path());
+    let began = Instant::now();
+    while recorder.take_screenshot(&file).is_err() {
+        assert!(began.elapsed() < WAIT, "the recorder process never came up");
+        std::thread::sleep(Duration::from_millis(20));
+        recorder.tick(began.elapsed());
+    }
+
+    let shot = loop {
+        assert!(began.elapsed() < WAIT, "no screenshot came");
+        recorder.tick(began.elapsed());
+        if let Some(shot) = recorder.shots().pop() {
+            break shot;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    assert_eq!(
+        shot,
+        recorder_core::recorder::Shot::Taken {
+            file: file.clone(),
+            silent: false
+        }
+    );
+    assert!(file.exists());
+}
+
+// HDR recordings (#88).
+#[test]
+fn an_hdr_start_reaches_the_process_and_its_answer_says_hdr() {
+    use recorder_core::recorder_process::protocol::Attempt;
+    let folder = tempfile::tempdir().unwrap();
+    let mut process = started_and_ready();
+    let attempt = |hdr| Attempt {
+        encoder: "obs_nvenc_hevc_tex".into(),
+        height: 1440,
+        frames_per_second: 60,
+        quality: 30,
+        top_kbps: 28_750,
+        b_frames: 2,
+        hdr,
+    };
+
+    for (name, hdr) in [("hdr.mp4", true), ("normal.mp4", false)] {
+        let file = folder.path().join(name);
+        process
+            .send(&Command::Start {
+                file: file.clone(),
+                video: VideoSettings {
+                    attempts: vec![attempt(hdr)],
+                    ..VideoSettings::default()
+                },
+            })
+            .unwrap();
+        // The stand-in takes the first way at its word.
+        assert_eq!(
+            next_event(&mut process),
+            Event::Started {
+                file: file.clone(),
+                encoder: "none".into(),
+                hardware: false,
+                hdr,
+            }
+        );
+        process.send(&Command::Stop).unwrap();
+        assert_eq!(next_event(&mut process), Event::Stopped { file });
+    }
 }
