@@ -440,7 +440,16 @@ impl Posting {
         };
         let files = vec![(file, listed.name.to_string())];
         self.everywhere = false;
-        self.begin_sites(&[listed], files, &video, source, &caption, game.as_deref(), link, cx);
+        self.begin_sites(
+            &[listed],
+            files,
+            &video,
+            source,
+            &caption,
+            game.as_deref(),
+            link,
+            cx,
+        );
     }
 
     /// #57: starts a post to every site of "everywhere". Does nothing
@@ -467,7 +476,16 @@ impl Posting {
             })
             .collect();
         self.everywhere = true;
-        self.begin_sites(&sites, files, &video, source, &caption, game.as_deref(), None, cx);
+        self.begin_sites(
+            &sites,
+            files,
+            &video,
+            source,
+            &caption,
+            game.as_deref(),
+            None,
+            cx,
+        );
     }
 
     /// Starts a post to each of `sites`. `files` are the files to post,
@@ -1105,9 +1123,10 @@ impl Post {
         match &self.link {
             // #58.
             Some(upload) => upload.text(&self.stage, held_back),
-            None => self
-                .stage
-                .text_with(self.listed.label, sites::last_step(self.listed), held_back),
+            None => {
+                self.stage
+                    .text_with(self.listed.label, sites::last_step(self.listed), held_back)
+            }
         }
     }
 

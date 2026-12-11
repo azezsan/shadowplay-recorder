@@ -157,14 +157,12 @@ impl PostLine {
                         .text_sm()
                         .text_color(colour(&row.stage)),
                 )
-                .child(
-                    div().flex_1().min_w_0().children(row.detail.map(|detail| {
-                        Label::new(detail)
-                            .id(row_id(self.prefix, row.name, ROW_DETAIL))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                    })),
-                )
+                .child(div().flex_1().min_w_0().children(row.detail.map(|detail| {
+                    Label::new(detail)
+                        .id(row_id(self.prefix, row.name, ROW_DETAIL))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                })))
                 .children(action)
         });
         v_flex()

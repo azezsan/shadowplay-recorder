@@ -26,7 +26,11 @@ pub const NAME: &str = "everywhere";
 
 /// The sites a post everywhere goes to, in the order of their rows.
 pub fn sites() -> Vec<&'static Listed> {
-    vec![&sites::x::X, &sites::tiktok::TIKTOK, &sites::instagram::INSTAGRAM]
+    vec![
+        &sites::x::X,
+        &sites::tiktok::TIKTOK,
+        &sites::instagram::INSTAGRAM,
+    ]
 }
 
 /// The longest part that every site takes: the strictest of their limits.
