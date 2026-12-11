@@ -103,7 +103,10 @@ fn the_player_says_which_picture_is_on_show() {
     });
     // At 30 pictures a second the one on show at 1.51 s started at 1.5 s.
     let at = player.shown_at().unwrap();
-    assert!(at.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(2), "{at:?}");
+    assert!(
+        at.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(2),
+        "{at:?}"
+    );
 
     // That time finds the same picture again, at the video's own size.
     let media = recorder_media::open(file.path()).unwrap();

@@ -71,8 +71,8 @@ use recorder_core::library::{
 use crate::library::{LibraryFiles, Made, thumbnail};
 use crate::player::{self, ItemRequest, PlayerEvent};
 use crate::settings::SettingsStore;
-use crate::window::SIDEBAR_WIDTH;
 use crate::viewer;
+use crate::window::SIDEBAR_WIDTH;
 
 /// The page's name in the sidebar.
 pub const PAGE: &str = "Library";
@@ -2759,9 +2759,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn previous_and_next_move_through_the_items_shown_whatever_their_kind(
-        cx: &mut TestAppContext,
-    ) {
+    fn previous_and_next_move_through_the_items_shown_whatever_their_kind(cx: &mut TestAppContext) {
         let f = Fixture::new();
         // Videos that play: the player's buttons are on its floating bar.
         f.put_video("Deadlock/newest.mp4", HOUR);
@@ -2828,9 +2826,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_screenshot_opens_in_the_viewer_as_its_thumbnail_and_then_itself(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_screenshot_opens_in_the_viewer_as_its_thumbnail_and_then_itself(cx: &mut TestAppContext) {
         let f = Fixture::new();
         let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
         f.start(cx);
@@ -2913,9 +2909,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn copy_in_the_viewer_puts_the_picture_and_its_file_on_the_clipboard(
-        cx: &mut TestAppContext,
-    ) {
+    fn copy_in_the_viewer_puts_the_picture_and_its_file_on_the_clipboard(cx: &mut TestAppContext) {
         let f = Fixture::new();
         let shot = f.put_screenshot("Deadlock/shot.png", HOUR);
         f.start(cx);
@@ -2991,9 +2985,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_bin_in_the_player_recycles_the_video_and_plays_what_comes_next(
-        cx: &mut TestAppContext,
-    ) {
+    fn the_bin_in_the_player_recycles_the_video_and_plays_what_comes_next(cx: &mut TestAppContext) {
         let f = Fixture::new();
         four_items(&f);
         f.start(cx);

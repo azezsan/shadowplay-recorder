@@ -75,6 +75,16 @@ What the player (`crates/app/src/player/mod.rs`) leans on:
 - **`App::reveal_path(path)`** shows a file in the file manager, selected.
 - **`Context::on_release`** runs when a view is dropped, with the app at hand. The player uses it to stop the sound when the window is closed on a playing video.
 
+## The player's extras and the picture viewer
+
+- **Where an element was drawn** is not something a view can ask for. The player's seek bar holds a `canvas` that fills it, whose prepaint closure writes its `Bounds` into a cell the view keeps; a mouse move is then turned into a place on the bar. An absolutely placed child with no `top`/`left` is laid out after its siblings, not over them, so the canvas is pinned with `.top_0().left_0()`.
+- **`relative(fraction)`** as a `left` places a child at that share of its parent's width: the seek bar's ticks.
+- **`RenderImage::size(0)`** is a picture's size in pixels.
+- **The clipboard** is `App::write_to_clipboard(ClipboardItem { entries })`. An entry is text, a picture (`Image::from_bytes(ImageFormat::Png, bytes)`) or files (`ExternalPaths`). On Windows the files entry is skipped, which is why the picture viewer's Copy goes through the core there (`docs/apis/windows-clipboard.md`). On macOS an item with two entries has not been tried on the real pasteboard.
+- **The test platform's clipboard** keeps the item as written: `TestAppContext::read_from_clipboard` gives every entry back.
+- **Work started with `background_spawn` or `spawn` does not run in a test until the executor is driven** (`run_until_parked`). A test can look at the window between a click and that, which is how the viewer's thumbnail-then-picture order is tested.
+- **`Window::blur`** gives up the keyboard, so the library page takes it again when the viewer closes.
+
 ## Testing
 
 `gpui-kit`'s `test-support` feature, enabled for tests only, gives:

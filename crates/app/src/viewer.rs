@@ -542,14 +542,20 @@ impl Render for PictureView {
             .filter(|_| open.said.is_none())
             .map(|error| over_the_picture(ERROR, error));
         let beside = |id: &'static str, icon: IconName, name: &'static str, request| {
-            div().absolute().top_0().bottom_0().flex().items_center().child(
-                Button::new(id)
-                    .ghost()
-                    .icon(icon)
-                    .tooltip(name)
-                    .accessibility_label(name)
-                    .on_click(ask(request)),
-            )
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .flex()
+                .items_center()
+                .child(
+                    Button::new(id)
+                        .ghost()
+                        .icon(icon)
+                        .tooltip(name)
+                        .accessibility_label(name)
+                        .on_click(ask(request)),
+                )
         };
         let screen = div()
             .relative()

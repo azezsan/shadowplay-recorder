@@ -14,7 +14,10 @@ use super::*;
 use crate::app::AppEvent;
 use crate::app::tests::{click, send, shown, start_app, try_shown};
 
-pub(super) fn in_window<R>(cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+pub(super) fn in_window<R>(
+    cx: &mut TestAppContext,
+    act: impl FnOnce(&mut Window, &mut App) -> R,
+) -> R {
     let window = cx.windows()[0];
     let result = cx
         .update_window(window, |_, window, cx| {
@@ -53,7 +56,11 @@ fn is_full_screen(cx: &mut TestAppContext) -> bool {
 
 /// Draws the window until `done`. The decoder works on its own thread in
 /// real time, which the test clock knows nothing about.
-pub(super) fn until(what: &str, cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
+pub(super) fn until(
+    what: &str,
+    cx: &mut TestAppContext,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
     let started = Instant::now();
     while !done(cx) {
         assert!(started.elapsed() < Duration::from_secs(10), "never {what}");

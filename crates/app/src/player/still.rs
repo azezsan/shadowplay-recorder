@@ -81,11 +81,17 @@ mod tests {
 
         assert_eq!(file.parent(), Some(game.as_path()));
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with("Deadlock 20") && name.ends_with(".png"), "{name}");
+        assert!(
+            name.starts_with("Deadlock 20") && name.ends_with(".png"),
+            "{name}"
+        );
         let picture = image::open(&file).unwrap().to_rgb8();
         assert_eq!(picture.dimensions(), (2560, 1440));
         let middle = picture.get_pixel(1280, 720).0;
-        assert!(middle[1] > 200 && middle[0] < 60 && middle[2] < 60, "{middle:?}");
+        assert!(
+            middle[1] > 200 && middle[0] < 60 && middle[2] < 60,
+            "{middle:?}"
+        );
         // The video and the picture, and no working file.
         assert_eq!(std::fs::read_dir(&game).unwrap().count(), 2);
     }

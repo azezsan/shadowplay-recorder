@@ -253,8 +253,16 @@ The view that plays one video over the whole window, opened from a card of the l
 _Avoid_: Viewer, lightbox, player page
 
 **Floating bar**:
-The player's controls over the bottom of the picture: play, time, seek, mute, volume, speed and full screen. It hides while a video plays and the mouse rests.
+The player's controls over the bottom of the picture: previous, play, next, time, seek, mute, volume, speed, the sound menu, save this picture and full screen. It hides while a video plays and the mouse rests.
 _Avoid_: Toolbar, control strip
+
+**Sound menu**:
+The player's choice of which sound track is heard: all sounds, or one named track. It is there only for a video with several sound tracks.
+_Avoid_: Audio menu, track picker
+
+**Picture viewer**:
+The view that shows one screenshot over the whole window, opened from a card of the library and closed back to it. Videos open in the player instead.
+_Avoid_: Image viewer, lightbox, gallery
 
 **Speed**:
 How many times as fast as it was recorded a video plays. 1 is as recorded.

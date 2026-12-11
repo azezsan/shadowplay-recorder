@@ -45,9 +45,7 @@ fn a_video_with_one_sound_track_has_no_sound_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_video_with_several_sound_tracks_offers_all_sounds_or_one_named_track(
-    cx: &mut TestAppContext,
-) {
+fn a_video_with_several_sound_tracks_offers_all_sounds_or_one_named_track(cx: &mut TestAppContext) {
     let events = start_app(false, cx);
     let file = TestVideo {
         seconds: 12,
@@ -84,9 +82,7 @@ fn a_video_with_several_sound_tracks_offers_all_sounds_or_one_named_track(
 }
 
 #[gpui_kit::test]
-fn the_pointer_over_the_seek_bar_shows_the_time_and_a_picture_from_there(
-    cx: &mut TestAppContext,
-) {
+fn the_pointer_over_the_seek_bar_shows_the_time_and_a_picture_from_there(cx: &mut TestAppContext) {
     let _file = paused_on_a_long_video(cx);
     assert!(!is_shown(SEEK_PREVIEW, cx));
 
@@ -134,14 +130,18 @@ fn marked_moments_are_ticks_on_the_seek_bar(cx: &mut TestAppContext) {
     });
     assert!((places[0] - 0.25).abs() < 0.01, "{places:?}");
     assert!((places[1] - 0.75).abs() < 0.01, "{places:?}");
-    assert!(in_window(cx, |window, _| window.try_find(mark_id(2)).is_none()));
+    assert!(in_window(cx, |window, _| window
+        .try_find(mark_id(2))
+        .is_none()));
 }
 
 #[gpui_kit::test]
 fn a_video_without_marks_has_no_ticks(cx: &mut TestAppContext) {
     let _file = paused_on_a_long_video(cx);
 
-    assert!(in_window(cx, |window, _| window.try_find(mark_id(0)).is_none()));
+    assert!(in_window(cx, |window, _| window
+        .try_find(mark_id(0))
+        .is_none()));
 }
 
 /// The pictures in `folder`.
@@ -179,7 +179,11 @@ fn save_this_picture_writes_the_picture_on_show_beside_the_video(cx: &mut TestAp
     until("said it was saved", cx, |cx| try_shown(SAID, cx).is_some());
     let pictures = pictures_in(&game);
     assert_eq!(pictures.len(), 1, "{pictures:?}");
-    let file_name = pictures[0].file_name().unwrap().to_string_lossy().into_owned();
+    let file_name = pictures[0]
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(shown(SAID, cx), format!("Saved as {file_name}"));
     // Named like a screenshot: the game, then the date and time.
     let stem = file_name.strip_suffix(".png").unwrap();
@@ -189,10 +193,14 @@ fn save_this_picture_writes_the_picture_on_show_beside_the_video(cx: &mut TestAp
     let picture = image::open(&pictures[0]).unwrap().to_rgb8();
     assert_eq!(picture.dimensions(), (320, 240));
     let middle = picture.get_pixel(160, 120).0;
-    assert!(middle[1] > 200 && middle[0] < 60 && middle[2] < 60, "{middle:?}");
+    assert!(
+        middle[1] > 200 && middle[0] < 60 && middle[2] < 60,
+        "{middle:?}"
+    );
 
     // What was said goes away by itself.
-    cx.executor().advance_clock(SAID_FOR + Duration::from_millis(100));
+    cx.executor()
+        .advance_clock(SAID_FOR + Duration::from_millis(100));
     cx.run_until_parked();
     assert!(try_shown(SAID, cx).is_none());
 }
