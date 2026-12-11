@@ -468,3 +468,37 @@ impl crate::controller::Pads for Controllers {
         ))
     }
 }
+
+// Look back (#89).
+
+/// A window on the screen, as Windows names it (its `HWND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenWindow(pub isize);
+
+/// Whether the app in front fills the screen in exclusive full screen,
+/// where no other window can show over it. Windows says so itself
+/// (`SHQueryUserNotificationState`). Never off Windows.
+pub fn exclusive_full_screen() -> bool {
+    imp::exclusive_full_screen()
+}
+
+/// Keeps `window` out of every screen capture and recording: it stays on
+/// the screen and is left out of what a capture sees
+/// (`WDA_EXCLUDEFROMCAPTURE`, Windows 10 2004 and later). An error means
+/// it could still be recorded. Off Windows nothing is captured, so there
+/// is nothing to keep out of.
+pub fn hide_from_capture(window: ScreenWindow) -> io::Result<()> {
+    imp::hide_from_capture(window)
+}
+
+/// The window that has the keyboard now. `None` when none has, and off
+/// Windows.
+pub fn window_in_front() -> Option<ScreenWindow> {
+    imp::window_in_front()
+}
+
+/// Hands the keyboard and mouse to `window` and brings it to the front.
+/// Returns whether it is in front afterwards.
+pub fn bring_to_front(window: ScreenWindow) -> bool {
+    imp::bring_to_front(window)
+}

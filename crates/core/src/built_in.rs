@@ -4963,7 +4963,7 @@ mod tests {
         f.record();
 
         let file = f.recorder.recording_file().expect("a recording runs");
-        assert_eq!(f.files(), [file.clone()]);
+        assert_eq!(f.files(), std::slice::from_ref(&file));
         assert!(mp4::facts(&file).unwrap().fragmented, "written in pieces");
 
         f.recorder.stop();
