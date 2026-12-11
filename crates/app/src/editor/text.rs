@@ -237,6 +237,8 @@ impl EditorView {
                 if let Some(open) = &mut self.open {
                     open.choose_text(added);
                 }
+                // One panel beside the picture: the colours' (#68) shuts.
+                self.colours.open &= added.is_none();
                 // Ready to type.
                 self.texts.wants_words = added.is_some();
             }
@@ -248,8 +250,9 @@ impl EditorView {
                 self.let_go_of_text();
             }
             (Request::StepBack, Some(_)) => self.let_go_of_text(),
-            // The zoom sheet takes the text panel's place.
-            (Request::ZoomSheet, Some(_)) => {
+            // The zoom sheet and the colours panel (#68) take the text
+            // panel's place.
+            (Request::ZoomSheet | Request::Colours, Some(_)) => {
                 self.let_go_of_text();
                 return false;
             }
@@ -339,6 +342,8 @@ impl EditorView {
             self.wants_focus = true;
         }
         open.choose_text(Some(place));
+        // One panel beside the picture: the colours' (#68) shuts.
+        self.colours.open = false;
         open.texting.drag = Some(Drag {
             place,
             grab,

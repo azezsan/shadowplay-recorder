@@ -5,12 +5,14 @@
 //! and the preview gets them from its player, but both hand each picture
 //! to an [`EditCanvas`], so neither can draw an edit its own way. What an
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
-//! area, eased in and out, what is under a blur's box is hidden, and the
-//! texts on show are laid over it.
+//! area, eased in and out, what is under a blur's box is hidden, every
+//! picture is drawn in the colours the edit has where it starts (#68), and
+//! the texts on show are laid over it (#65).
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use recorder_core::edit::colours::Colours;
 use recorder_core::edit::{Area, Edit};
 use recorder_media::Picture;
 
@@ -39,6 +41,14 @@ impl ShownEdit {
         let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let at = at.as_secs_f64();
         (edit.shown_area(at), edit.blurs_at(at))
+    }
+
+    // Colours (#68).
+    /// The colours a picture that starts at the edit time `at` is drawn
+    /// in.
+    fn colours(&self, at: Duration) -> Colours {
+        let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        edit.colours_at(at.as_secs_f64())
     }
 
     /// The edit as it is now (#65). A copy, so that nothing waits on a
@@ -71,13 +81,12 @@ impl EditCanvas {
     /// have it: that time is what places the picture in the edit.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
         let (area, blurs) = self.edit.shown(picture.starts);
+        // Colours (#68).
+        let colours = self.edit.colours(picture.starts);
         // Text (#65): the texts on show at that time, laid over it.
         let edit = self.edit.now();
-        if edit.texts.is_empty() {
-            return self.canvas.draw_blurred(picture, area, &blurs, size);
-        }
         let texts = edit.texts_at(picture.starts.as_secs_f64());
         self.canvas
-            .draw_dressed(picture, area, &blurs, size, &texts)
+            .draw_dressed(picture, area, &blurs, &colours, size, &texts)
     }
 }

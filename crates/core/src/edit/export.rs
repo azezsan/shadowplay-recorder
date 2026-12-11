@@ -63,6 +63,10 @@ pub fn plan(
         (start <= KEY_FRAME_SLACK || on_key_frame(start))
             && (end >= source_length - KEY_FRAME_SLACK || on_key_frame(end))
     });
+    // Colours (#68): a picture that is changed must be drawn.
+    if edit.changes_colours() {
+        return Plan::Encode;
+    }
     // A text is drawn by the renderer, so its edit is encoded (#65).
     if copied && !edit.draws_text() {
         Plan::Copy
@@ -197,6 +201,18 @@ mod tests {
         edit.delete(&[0]);
 
         assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+    }
+
+    // Colours (#68).
+    #[test]
+    fn an_edit_that_changes_colours_is_encoded() {
+        use crate::edit::colours::{Colours, Look};
+        let mut edit = ten_seconds();
+        let vivid = Colours::default().with_look(Some(Look::Vivid));
+        edit.set_colours(&[], vivid.with_strength(0.0));
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
+        edit.set_colours(&[], vivid);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
     }
 
     #[test]

@@ -290,6 +290,33 @@ fn the_text_panel_and_the_zoom_sheet_take_each_other_s_place(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+fn the_text_panel_and_the_colours_panel_take_each_other_s_place(cx: &mut TestAppContext) {
+    use crate::editor::colours;
+
+    let mut f = Fixture::new();
+    with_a_text(&mut f, cx);
+    assert!(is_shown(PANEL, cx));
+
+    click(colours::COLOURS, cx);
+
+    assert!(is_shown(colours::PANEL, cx));
+    assert!(!is_shown(PANEL, cx));
+
+    click(chip_id(0), cx);
+
+    assert!(is_shown(PANEL, cx));
+    assert!(!is_shown(colours::PANEL, cx));
+
+    // And a new text shuts the colours panel too.
+    click(colours::COLOURS, cx);
+    assert!(!is_shown(PANEL, cx));
+    press("end", cx);
+    click(TEXT, cx);
+    assert!(is_shown(PANEL, cx));
+    assert!(!is_shown(colours::PANEL, cx));
+}
+
+#[gpui_kit::test]
 fn a_text_s_chip_and_a_blur_s_share_the_rows_and_one_is_chosen_at_a_time(cx: &mut TestAppContext) {
     use crate::editor::blur;
 

@@ -17,6 +17,8 @@
 //! - `text` is the texts laid over the video and their rules.
 //! - `drafts` keeps the edit of each video that was not exported, to be
 //!   offered again when the video is reopened.
+//! - `colours` is how the video or a part is made to look: a look at a
+//!   strength and the manual sliders, and the numbers the renderer applies.
 //! - `zoom` is a part's zoom: the area it shows, and how the frame eases
 //!   to it and back.
 //! - `blur` is the boxes that hide what is under them, each for a while.
@@ -35,6 +37,8 @@ pub mod drafts;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 // Text over the video (#65).
 pub mod text;
 // The chips of blurs and texts, in shared rows (#65).
@@ -70,6 +74,10 @@ pub struct Edit {
     /// The boxes that hide what is under them. See `blur`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub blurs: Vec<blur::Blur>,
+    // Colours (#68).
+    /// How the whole video is made to look.
+    #[serde(default, skip_serializing_if = "colours::unset")]
+    pub colours: colours::Colours,
     // ---- Text (#65) ----
     /// The texts laid over the video, the one drawn last on top.
     #[serde(default)]
@@ -90,6 +98,10 @@ pub struct Part {
     /// shows all of it. Set with [`Edit::zoom`]; see `zoom`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<Area>,
+    // Colours (#68).
+    /// How this part is made to look, when not as the whole video is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colours: Option<colours::Colours>,
 }
 
 impl Part {
@@ -117,8 +129,10 @@ impl Edit {
                 start: 0.0,
                 end: length.as_secs_f64(),
                 zoom: None,
+                colours: None,
             }],
             blurs: Vec::new(),
+            colours: colours::Colours::default(),
             texts: Vec::new(),
         }
     }

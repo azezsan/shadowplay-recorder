@@ -387,3 +387,42 @@ fn a_text_shows_only_while_its_time_lasts_and_moves_in() {
     let (from_gone, from_there) = (apart(&arriving, &gone), apart(&arriving, &there));
     assert!(from_gone > whole / 8 && from_there > whole / 8);
 }
+
+/// A text keeps the colour it was given over a picture in a look (#68):
+/// the look changes the picture under it, not the letters.
+#[test]
+fn a_text_keeps_its_colour_over_a_picture_in_a_look() {
+    use recorder_core::edit::Area;
+    use recorder_core::edit::colours::{Colours, Look};
+
+    let text = Text {
+        colour: Colour([255, 214, 10]),
+        ..gg()
+    };
+    let picture = flat(WIDTH, HEIGHT, BEHIND);
+    let noir = Colours::default()
+        .with_look(Some(Look::Noir))
+        .with_strength(1.0);
+    let frame = renderer()
+        .canvas()
+        .draw_dressed(
+            &picture,
+            Area::WHOLE,
+            &[],
+            &noir,
+            Size::new(WIDTH, HEIGHT),
+            &[still(&text)],
+        )
+        .unwrap();
+
+    // The picture went grey; the middle of a letter is still yellow.
+    let corner = colour_at(&frame, 2, 2);
+    assert!(corner[0].abs_diff(corner[2]) <= 3, "{corner:?}");
+    let (left, top, right, bottom) = ink_over(&frame, corner);
+    let yellow = (left..right)
+        .flat_map(|x| (top..bottom).map(move |y| (x, y)))
+        .map(|(x, y)| colour_at(&frame, x, y))
+        .filter(|c| c[0] > 240 && c[1] > 200 && c[2] < 30)
+        .count();
+    assert!(yellow > 100, "{yellow} yellow pixels");
+}

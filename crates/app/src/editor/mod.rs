@@ -34,6 +34,8 @@ pub mod export_panel;
 pub mod zoom;
 // Blur (#69).
 pub mod blur;
+// Colours (#68).
+pub mod colours;
 // Text (#65).
 pub mod text;
 
@@ -151,6 +153,8 @@ pub struct EditorView {
     /// The seek bar is being dragged, so it must not follow the clock.
     seeking: bool,
     _subscriptions: [Subscription; 3],
+    // Colours (#68).
+    colours: colours::Panel,
     // Text (#65).
     texts: text::Controls,
 }
@@ -270,6 +274,7 @@ impl EditorView {
             seek,
             seeking: false,
             _subscriptions: subscriptions,
+            colours: colours::Panel::new(cx),
             texts: text::Controls::new(cx),
         };
         #[cfg(test)]
@@ -367,6 +372,10 @@ impl EditorView {
         self.blur_yields_to(request);
         // Text (#65).
         if self.ask_of_text(request, cx) {
+            return;
+        }
+        // Colours (#68).
+        if self.asked_of_colours(request, cx) {
             return;
         }
         let Some(open) = &mut self.open else {
@@ -468,6 +477,11 @@ impl EditorView {
             | Request::BlurBox(_)
             | Request::MoveBlur(..)
             | Request::TrimBlur(..) => {}
+            // Colours (#68): carried out by `asked_of_colours`.
+            Request::Colours
+            | Request::SetColours(_)
+            | Request::DragColours(_)
+            | Request::ResetColours => {}
         }
     }
 
@@ -725,6 +739,8 @@ fn read_length(video: &Path) -> Result<Duration, String> {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_the_clock(window, cx);
+        // Colours (#68).
+        self.follow_the_colours(window, cx);
         if self.open.is_none() {
             return div().into_any_element();
         }
@@ -841,6 +857,8 @@ impl Render for EditorView {
             .gap_3()
             .child(preview.min_w_0())
             .children(self.zoom_sheet_shown(open, cx))
+            // Colours (#68).
+            .children(self.colours_panel(cx))
             // Text (#65): the panel of the chosen text.
             .children(self.text_panel(open, cx));
 
@@ -903,6 +921,8 @@ impl Render for EditorView {
             // Blur (#69).
             .child(self.blur_tile(open, cx))
             .children(self.blur_hint(open, cx))
+            // Colours (#68).
+            .child(self.colours_tile(editable, cx))
             // Text (#65).
             .child(self.text_tile(editable, cx));
         let timeline = editable.then(|| self.parts(open, cx));

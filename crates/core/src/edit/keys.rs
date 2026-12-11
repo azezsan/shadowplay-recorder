@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use super::Area;
 use super::blur::Edge as BlurEdge;
+use super::colours::Colours;
 
 /// How far the arrow keys move the playhead.
 pub const JUMP: Duration = Duration::from_secs(1);
@@ -63,6 +64,17 @@ pub enum Request {
     /// Move one edge of the blur at this place to this time in the edit,
     /// in seconds.
     TrimBlur(usize, BlurEdge, f64),
+    // Colours (#68).
+    /// Open the colours panel, or shut it.
+    Colours,
+    /// Give the chosen parts, or with none chosen the whole video, these
+    /// colours.
+    SetColours(Colours),
+    /// The same while a slider is being dragged: the whole drag is one
+    /// undo step.
+    DragColours(Colours),
+    /// Take the colours of the chosen parts, or of the whole video, back.
+    ResetColours,
 
     // ---- Text (#65) ----
     /// Add a text at the playhead.
@@ -96,6 +108,8 @@ pub fn key_request(key: &str, control: bool, shift: bool) -> Option<Request> {
         "s" => Split,
         "delete" | "backspace" => Delete,
         "escape" => StepBack,
+        // Colours (#68).
+        "c" => Colours,
         // Text (#65).
         "t" => Text,
         _ => return None,
@@ -122,6 +136,8 @@ mod tests {
             ("delete", Request::Delete),
             ("backspace", Request::Delete),
             ("escape", Request::StepBack),
+            // Colours (#68).
+            ("c", Request::Colours),
         ];
         for (key, request) in plain {
             assert_eq!(key_request(key, false, false), Some(request), "{key}");
