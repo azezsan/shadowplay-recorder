@@ -18,7 +18,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -73,7 +73,12 @@ impl Decoding for Decoder {
 
 /// Stretches of one video file decoded one after another.
 pub struct PartsDecoder {
-    media: Media,
+    /// The files the stretches are of (#70: an edit can join videos).
+    medias: Vec<Media>,
+    /// Which of them each stretch is of.
+    files: Vec<usize>,
+    /// Which of them `decoder` has open.
+    decoding: usize,
     options: DecodeOptions,
     /// The stretches of the file, in the order they come out. Stretches
     /// that follow each other in the file are one.
@@ -95,8 +100,9 @@ pub struct PartsDecoder {
     ended: bool,
     /// A second decoder on its way to the start of a later stretch.
     ahead: Option<Ahead>,
-    /// A decoder with nothing to do, for the next one sent ahead.
-    spare: Option<Decoder>,
+    /// A decoder with nothing to do, for the next one sent ahead, and
+    /// the file it has open.
+    spare: Option<(usize, Decoder)>,
 }
 
 struct Ahead {
@@ -115,12 +121,34 @@ impl PartsDecoder {
         options: DecodeOptions,
         parts: Vec<Range<Duration>>,
     ) -> Result<Self, Error> {
-        let media = crate::open(video)?;
+        let parts = parts.into_iter().map(|part| (video.to_path_buf(), part));
+        Self::open_files(parts.collect(), options)
+    }
+
+    /// Opens stretches of more than one video file to decode as one video
+    /// (#70): each part is a file and a stretch of time in it, in the
+    /// order given. [`facts`](Self::facts) are the first file's.
+    pub fn open_files(
+        parts: Vec<(PathBuf, Range<Duration>)>,
+        options: DecodeOptions,
+    ) -> Result<Self, Error> {
+        let mut paths: Vec<PathBuf> = Vec::new();
         let mut joined: Vec<Range<Duration>> = Vec::new();
-        for part in parts.into_iter().filter(|part| part.start < part.end) {
+        let mut files: Vec<usize> = Vec::new();
+        for (path, part) in parts.into_iter().filter(|(_, part)| part.start < part.end) {
+            let file = paths.iter().position(|known| *known == path);
+            let file = file.unwrap_or_else(|| {
+                paths.push(path);
+                paths.len() - 1
+            });
             match joined.last_mut() {
-                Some(last) if last.end == part.start => last.end = part.end,
-                _ => joined.push(part),
+                Some(last) if last.end == part.start && files.last() == Some(&file) => {
+                    last.end = part.end;
+                }
+                _ => {
+                    joined.push(part);
+                    files.push(file);
+                }
             }
         }
         if joined.is_empty() {
@@ -138,6 +166,11 @@ impl PartsDecoder {
                 start
             })
             .collect();
+        let medias = paths
+            .iter()
+            .map(|path| crate::open(path))
+            .collect::<Result<Vec<Media>, Error>>()?;
+        let media = &medias[files[0]];
         let facts = media.facts();
         let has_pictures = facts.picture.is_some();
         let has_sound = options.sound.is_some() && facts.sound_tracks.len() > options.sound_track;
@@ -146,7 +179,9 @@ impl PartsDecoder {
             decoder.seek(joined[0].start)?;
         }
         let mut parts = Self {
-            media,
+            decoding: files[0],
+            medias,
+            files,
             options,
             parts: joined,
             starts,
@@ -171,7 +206,7 @@ impl PartsDecoder {
     pub fn facts(&self) -> Facts {
         Facts {
             length: self.length,
-            ..self.media.facts().clone()
+            ..self.medias[0].facts().clone()
         }
     }
 
@@ -240,6 +275,7 @@ impl PartsDecoder {
             .iter()
             .rposition(|start| *start <= to)
             .unwrap_or(0);
+        self.take_up(place)?;
         self.decoder
             .seek(self.parts[place].start + (to - self.starts[place]))?;
         self.start_part(place);
@@ -272,14 +308,28 @@ impl PartsDecoder {
         };
         match ready {
             Some((decoder, waiting)) => {
-                self.spare = Some(std::mem::replace(&mut self.decoder, decoder));
+                let spare = std::mem::replace(&mut self.decoder, decoder);
+                self.spare = Some((self.decoding, spare));
+                self.decoding = self.files[next];
                 self.start_part(next);
                 self.waiting = waiting;
             }
             None => {
+                self.take_up(next)?;
                 self.decoder.seek(self.parts[next].start)?;
                 self.start_part(next);
             }
+        }
+        Ok(())
+    }
+
+    /// Makes `decoder` one of the file the stretch at `place` is of.
+    fn take_up(&mut self, place: usize) -> Result<(), Error> {
+        let file = self.files[place];
+        if file != self.decoding {
+            let decoder = self.medias[file].decoder(self.options)?;
+            self.spare = Some((self.decoding, std::mem::replace(&mut self.decoder, decoder)));
+            self.decoding = file;
         }
         Ok(())
     }
@@ -307,12 +357,14 @@ impl PartsDecoder {
         let Some(part) = self.parts.get(next).cloned() else {
             return;
         };
-        let (media, options) = (self.media.clone(), self.options);
-        let spare = self.spare.take();
+        let file = self.files[next];
+        let (media, options) = (self.medias[file].clone(), self.options);
+        // A spare of another file is of no use here.
+        let spare = self.spare.take().filter(|(of, _)| *of == file);
         let has_pictures = self.has_pictures;
         let arrive = move || -> Result<Ready, Error> {
             let mut decoder = match spare {
-                Some(spare) => spare,
+                Some((_, spare)) => spare,
                 None => media.decoder(options)?,
             };
             decoder.seek(part.start)?;

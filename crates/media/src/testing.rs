@@ -55,6 +55,10 @@ pub struct TestVideo {
     /// Written the way a recording in progress is: in pieces, one per
     /// second, each whole by itself, with no index at the end to wait for.
     pub in_pieces: bool,
+    // The sound of an edit (#70).
+    /// The pitch of the first sound track's tone, in hertz. The second
+    /// track's is twice that, the third's three times, and so on.
+    pub tone: u32,
 }
 
 /// What a test video's pictures show.
@@ -87,6 +91,7 @@ impl TestVideo {
             sound_track_titles: Vec::new(),
             key_frame_every: None,
             in_pieces: false,
+            tone: 440,
         }
     }
 
@@ -151,7 +156,7 @@ impl TestVideo {
         for track in 0..self.sound_tracks {
             filter += &format!(
                 ";sine=frequency={}:sample_rate=48000:duration={}[sound{track}]",
-                440 * (track + 1),
+                self.tone * (track + 1),
                 self.seconds
             );
         }
@@ -336,5 +341,49 @@ impl BeingWritten {
 impl Drop for BeingWritten {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+// The sound of an edit (#70).
+/// A sound file for a test: a steady tone, as loud as a test video's, in
+/// a WAV file.
+#[derive(Clone, Copy, Debug)]
+pub struct TestSound {
+    pub hertz: u32,
+    pub seconds: u32,
+}
+
+impl TestSound {
+    /// Makes the file. It is deleted when the returned value is dropped.
+    ///
+    /// # Panics
+    /// If `ffmpeg` cannot be run or fails: a test cannot go on without it.
+    pub fn make(&self) -> TestFile {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join("recorder-media-tests");
+        std::fs::create_dir_all(&folder).expect("the temp folder can be written");
+        let name = format!(
+            "{}-sound-{}.wav",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let path = folder.join(name);
+        let tone = format!(
+            "sine=frequency={}:sample_rate=48000:duration={}",
+            self.hertz, self.seconds
+        );
+        let output = Command::new(ffmpeg_program())
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", &tone, "-c:a", "pcm_s16le"])
+            .arg(&path)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap_or_else(|e| panic!("could not run {:?}: {e}", ffmpeg_program()));
+        assert!(
+            output.status.success(),
+            "ffmpeg could not make the test sound: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        TestFile { path }
     }
 }
