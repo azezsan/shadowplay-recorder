@@ -29,6 +29,9 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 # system, and the QR code that shows the address.
 getrandom = "0.4"
 qrcode = { version = "0.15", default-features = false }
+# Drafts (#62): says which item of a stored edit could not be read, so that
+# it alone is left out.
+serde_path_to_error = "0.1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
