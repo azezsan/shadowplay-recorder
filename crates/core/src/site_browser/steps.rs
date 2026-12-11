@@ -20,6 +20,12 @@ pub enum Wait {
     Upload,
     /// Something the user does, such as pressing the final button.
     User,
+
+    // Added by TikTok (#54).
+    /// A prompt the site may or may not put in the way. It is there at
+    /// once or not at all, so a step that dismisses one is optional and
+    /// short.
+    Prompt,
 }
 
 impl Wait {
@@ -29,6 +35,7 @@ impl Wait {
             Wait::PageLoad => Duration::from_secs(60),
             Wait::Upload => Duration::from_secs(15 * 60),
             Wait::User => Duration::from_secs(30 * 60),
+            Wait::Prompt => Duration::from_secs(5),
         }
     }
 }

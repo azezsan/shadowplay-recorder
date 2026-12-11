@@ -71,11 +71,15 @@ pub fn steps_at(base: &str, post: &Post) -> Vec<Step> {
         Step::click("create", Target::css(CREATE)),
         // Create opens a menu with Post in it. Where it opens the dialog
         // itself, there is nothing to press.
-        Step::click("choose Post", Target::css(CREATE_POST)).optional(),
+        Step::click("choose Post", Target::css(CREATE_POST))
+            .within(Wait::Prompt)
+            .optional(),
         Step::attach("attach the video", Target::css(FILE_INPUT), post.file),
         Step::wait_for("crop screen", Target::css(SELECT_CROP)),
         // An account's first video brings up a notice over the dialog.
-        Step::click("reels notice", button("OK")).optional(),
+        Step::click("reels notice", button("OK"))
+            .within(Wait::Prompt)
+            .optional(),
         // A video starts as a square.
         Step::click("open the crops", Target::css(SELECT_CROP)),
         Step::click("keep the original crop", button("Original")),
@@ -481,8 +485,8 @@ mod tests {
         let mut host = RealHost::default();
         let site = Site::new("instagram", &server.host());
         let steps = steps_at(&server.address(""), &post(&video, "gg wp"));
-        // The 20 seconds a step that is not there is waited for pass in a
-        // few polls.
+        // The seconds a step that is not there is waited for pass in a few
+        // polls.
         host.hurry = Duration::from_secs(5);
 
         let outcome = run(&site, &steps, &mut page, &mut host);

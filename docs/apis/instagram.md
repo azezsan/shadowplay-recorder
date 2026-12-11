@@ -55,7 +55,7 @@ Every label is the English one; the driver asks the site for en-US.
 - **Only the first word is looked for**, because a field shows spaces and line ends in its own way and the whole caption might not compare equal.
 - **"shared" alone is not a sign of success.** The reels notice says "shared" too. The signs are the longer words and the tick.
 - **A second Next waits for its screen.** A Next pressed while the screen changes may be lost. The wait is optional, so words that changed cost 20 seconds, not the post.
-- **An optional step that is not there costs 20 seconds.** The reels notice is shown once per account, so most posts wait those 20 seconds for nothing. If #59 finds the notice gone for good, or finds the menu gone, the step can be deleted.
+- **A step for something that may not be there is short.** The Post entry of Create's menu and the reels notice are there at once or not at all, so their steps wait 5 seconds (`Wait::Prompt`) and are then skipped. The reels notice is shown once per account, so most posts wait those 5 seconds for nothing. If #59 finds the notice gone for good, or finds the menu gone, the step can be deleted.
 - **The original crop is required.** If the crop button is not found, the post is handed over, not shared as a square.
 - **No link is captured.** Instagram does not show the new post's address. The status line says "Posted" without Open.
 - **A hashtag being typed opens Instagram's list of suggestions.** The caption ends with a hashtag, so the list may be open when the field is left. Leaving the field is expected to close it. Never verified.

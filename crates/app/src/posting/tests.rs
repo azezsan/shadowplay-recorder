@@ -1054,6 +1054,9 @@ fn the_accounts_page_is_reached_in_the_smallest_window(cx: &mut TestAppContext) 
     assert_eq!(text(accounts::state_id("x"), cx), "Not connected");
 }
 
+// TikTok (#54).
+mod tiktok;
+
 // #55: Instagram. Its tile and its row come from its entry in the core's
 // list of sites; the posting itself is the same code as X's.
 
@@ -1071,6 +1074,10 @@ fn instagram_has_a_tile_that_holds_the_cut_and_names_the_main_button(cx: &mut Te
 
     assert_eq!(text(share::CUT, cx), "0:02.0 to 0:04.0 (2.0 s)");
     assert_eq!(text(POST, cx), "Post to Instagram");
+    assert_eq!(
+        text(crate::share::site::NOTE, cx),
+        "The video is posted from Instagram's own page. There is nothing for you to press."
+    );
 }
 
 #[gpui_kit::test]
