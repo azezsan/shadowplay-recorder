@@ -299,12 +299,8 @@ fn only_the_places_that_are_built_are_offered(cx: &mut TestAppContext) {
     assert_eq!(label(COPY, cx), "Copy");
     // Send to phone (#51).
     assert_eq!(label(phone::TILE, cx), "Send to phone");
-    // The tiles of what is not built yet are not drawn.
-    let unbuilt = ["Temporary link"];
-    for tile in unbuilt {
-        let there = in_window(cx, |window, _| window.try_find_by_label(tile).is_some());
-        assert!(!there, "{tile} is offered");
-    }
+    // The temporary link is built (#58).
+    assert!(is_shown(crate::share::link::TILE, cx));
     // X is built (#53). Until a tile is chosen the main button says so.
     assert!(is_shown(site::site_id("x"), cx));
     // So is TikTok (#54).

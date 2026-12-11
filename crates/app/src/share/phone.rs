@@ -21,6 +21,9 @@
 #[cfg(test)]
 mod tests;
 
+// #58: a temporary link when the phone's page did not open.
+pub mod link;
+
 use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -189,7 +192,7 @@ pub struct PhoneView {
     begun: u64,
     /// The window is left out of screen captures right now.
     hidden: bool,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 struct Card {
@@ -215,12 +218,27 @@ enum Stage {
     },
     /// Nothing is sent, and this is why.
     Failed(String),
+    // #58: a temporary link to this part of the video, in place of
+    // sending.
+    Link {
+        video: PathBuf,
+        cut: Cut,
+        shown: link::Shown,
+    },
 }
 
 impl Stage {
     /// The code is of use: it shows.
     fn shows_code(&self) -> bool {
         matches!(self, Stage::Serving { state, .. } if !state.over())
+            // #58: a link's code is kept out of captures too.
+            || matches!(
+                self,
+                Stage::Link {
+                    shown: link::Shown::Ready { .. },
+                    ..
+                }
+            )
     }
 }
 
@@ -233,6 +251,11 @@ impl PhoneView {
             cx.observe(&asked, |this, asked, cx| this.take_asked(&asked, cx)),
             // A window closed on an open card must leave nothing behind.
             cx.on_release(|this, cx| this.shut(cx)),
+            // #58: the upload for a link is posting's.
+            {
+                let posting = crate::posting::posting(cx);
+                cx.observe(&posting, |this, _, cx| this.look_at_the_link(cx))
+            },
         ];
         let mut view = Self {
             focus: cx.focus_handle(),
@@ -295,6 +318,15 @@ impl PhoneView {
                 }
             }
             Stage::Failed(_) => {}
+            // #58: the upload goes on; only the code's picture is let go.
+            Stage::Link { shown, .. } => {
+                if let link::Shown::Ready {
+                    qr: Some(picture), ..
+                } = shown
+                {
+                    cx.drop_image(picture, None);
+                }
+            }
         }
     }
 
@@ -341,6 +373,8 @@ impl PhoneView {
         };
         match &mut card.stage {
             Stage::Failed(_) => false,
+            // #58: posting says when the link is there.
+            Stage::Link { .. } => false,
             Stage::Serving { server, state, qr } => {
                 let now = server.state();
                 if now != *state {
@@ -552,8 +586,39 @@ impl Render for PhoneView {
                 },
             ),
             Stage::Failed(why) => (why.clone(), cx.theme().danger),
+            // #58
+            Stage::Link { video, cut, shown } => Self::link_said(video, *cut, shown, cx),
         };
         let code = match &card.stage {
+            // #58: the link's code.
+            Stage::Link {
+                shown:
+                    link::Shown::Ready {
+                        address,
+                        qr: Some(picture),
+                    },
+                ..
+            } => Some(
+                v_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div().rounded_md().overflow_hidden().child(
+                            img(picture.clone())
+                                .id(link::LINK_QR)
+                                .w(px(QR_SIZE))
+                                .h(px(QR_SIZE))
+                                .object_fit(ObjectFit::Contain)
+                                .test_support(),
+                        ),
+                    )
+                    .child(
+                        Label::new(address.clone())
+                            .id(link::LINK_ADDRESS)
+                            .text_xs()
+                            .text_color(muted),
+                    ),
+            ),
             Stage::Serving {
                 server,
                 qr: Some(picture),
@@ -594,7 +659,10 @@ impl Render for PhoneView {
                 .label("New code")
                 .on_click(cx.listener(|this, _, _, cx| this.new_code(cx)))
         });
-        let help = code.is_some().then(|| {
+        // #58: the way out when the phone's page did not open.
+        let link_offer = self.link_offer(card, cx);
+        let for_phone = matches!(card.stage, Stage::Serving { .. });
+        let help = (code.is_some() && for_phone).then(|| {
             Label::new(format!(
                 "Your phone must be on the same network as this PC. {} \
                  The code works for 10 minutes, for the first phone that opens it.",
@@ -641,7 +709,8 @@ impl Render for PhoneView {
                     .children(code)
                     .child(Label::new(said).id(STATE).text_sm().text_color(colour))
                     .children(new_code)
-                    .children(help),
+                    .children(help)
+                    .children(link_offer),
             )
             .into_any_element()
     }

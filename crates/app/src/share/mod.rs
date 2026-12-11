@@ -27,6 +27,9 @@ pub mod phone;
 #[cfg(test)]
 mod tests;
 
+// #58: the Temporary link tile.
+pub mod link;
+
 // The sites' tiles (#53).
 pub(crate) mod site;
 
@@ -346,6 +349,8 @@ impl ShareView {
         self.drag = None;
         self.wants_focus = true;
         self.site.opened();
+        // #58: a link is copied by itself only while the panel is open.
+        link::panel_is_open(true, cx);
         cx.notify();
     }
 
@@ -381,6 +386,8 @@ impl ShareView {
         let Some(open) = self.open.take() else {
             return;
         };
+        // #58
+        link::panel_is_open(false, cx);
         // Dropping the job cancels it.
         drop(open.job);
         if let Some(playback) = open.playback {

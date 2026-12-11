@@ -78,6 +78,23 @@ pub(super) struct Choice {
     /// AAC sound or none, at normal brightness.
     plays_everywhere: Option<bool>,
     line: Option<Entity<PostLine>>,
+    // #58: the temporary link of the open video.
+    pub(super) link: super::link::Held,
+}
+
+// #58: what the Temporary link tile reads of the choice.
+impl Choice {
+    pub(super) fn chosen(&self) -> Option<&'static Listed> {
+        // #57: Everywhere is no one site.
+        match self.chosen? {
+            Chosen::Site(listed) => Some(listed),
+            Chosen::Everywhere => None,
+        }
+    }
+
+    pub(super) fn plays_everywhere(&self) -> bool {
+        self.plays_everywhere.unwrap_or(false)
+    }
 }
 
 impl Choice {
@@ -123,7 +140,7 @@ impl ShareView {
     }
 
     /// A site's tile was pressed: it is chosen, or let go of.
-    fn choose_site(&mut self, listed: &'static Listed, cx: &mut Context<Self>) {
+    pub(super) fn choose_site(&mut self, listed: &'static Listed, cx: &mut Context<Self>) {
         self.choose_tile(Chosen::Site(listed), cx);
     }
 
@@ -157,6 +174,10 @@ impl ShareView {
 
     /// The main button was pressed with a site chosen.
     fn post(&mut self, cx: &mut Context<Self>) {
+        // #58: the Temporary link tile is chosen.
+        if self.site.chosen().is_some_and(super::link::is_link) {
+            return self.link_pressed(cx);
+        }
         let (Some(chosen), Some(open)) = (self.site.chosen, &self.open) else {
             return;
         };
@@ -223,6 +244,10 @@ impl ShareView {
         if self.site.line.is_none() {
             self.site.line = Some(cx.new(|cx| PostLine::new(line::IN_PANEL, cx)));
         }
+        // #58: a temporary link has no caption, and a part that has a live
+        // link is offered it.
+        let for_link = self.site.chosen().is_some_and(super::link::is_link);
+        let live = self.live_link(cx);
         // A post changes what the main button offers.
         let busy = posting.read(cx).busy();
         let can_post = self.open.as_ref().is_some_and(|open| open.source.is_some());
@@ -268,7 +293,9 @@ impl ShareView {
                         ),
                 )
         };
-        let caption = chosen.and(self.site.caption.as_ref()).map(|caption| {
+        // #58: a temporary link has no caption.
+        let caption_for = chosen.filter(|_| !for_link);
+        let caption = caption_for.and(self.site.caption.as_ref()).map(|caption| {
             v_flex()
                 .gap_1()
                 .child(
@@ -279,6 +306,9 @@ impl ShareView {
                 .child(Input::new(caption).id(CAPTION).small())
         });
         let note = chosen.map(|chosen| {
+            if for_link {
+                return self.link_note(live.as_ref(), cx);
+            }
             Label::new(match chosen {
                 Chosen::Everywhere => everywhere::note(&everywhere::sites()),
                 Chosen::Site(listed) if listed.posts_by_itself() => format!(
@@ -291,8 +321,10 @@ impl ShareView {
             .id(NOTE)
             .text_xs()
             .text_color(cx.theme().muted_foreground)
+            .into_any_element()
         });
         let label = match chosen {
+            Some(_) if for_link => Self::link_label(live.as_ref()).to_string(),
             Some(Chosen::Site(listed)) => format!("Post to {}", listed.label),
             Some(Chosen::Everywhere) => "Post everywhere".to_string(),
             None => CHOOSE_WHERE.to_string(),
@@ -303,13 +335,24 @@ impl ShareView {
             .rounded_md()
             .border_1()
             .border_color(cx.theme().border)
-            .child(h_flex().gap_1().flex_wrap().children(tiles).child(everywhere))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .children(tiles)
+                    // #57: Everywhere, after the sites it stands for.
+                    .child(everywhere)
+                    // #58: the Temporary link tile.
+                    .child(self.link_tile(cx)),
+            )
+            // #58: shown until something is chosen, then the note says more.
+            .children(chosen.is_none().then(|| self.link_says(cx)))
             .children(caption)
             .child(
                 Button::new(POST)
                     .primary()
                     .label(label)
-                    .disabled(chosen.is_none() || busy || !can_post)
+                    .disabled(chosen.is_none() || (busy && live.is_none()) || !can_post)
                     .on_click(cx.listener(|this, _, _, cx| this.post(cx))),
             )
             .children(note)
@@ -324,7 +367,7 @@ impl ShareView {
 }
 
 /// Whether `video` is already what every site plays.
-fn plays_everywhere(video: &std::path::Path) -> bool {
+pub(super) fn plays_everywhere(video: &std::path::Path) -> bool {
     let Ok(media) = recorder_media::open(video) else {
         return false;
     };

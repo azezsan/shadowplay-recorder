@@ -18,6 +18,9 @@ pub mod instagram;
 // #56.
 pub mod youtube;
 
+// #58: not a site an account posts to, so it is not in `ALL`.
+pub mod streamable;
+
 use std::path::Path;
 use std::time::Duration;
 
