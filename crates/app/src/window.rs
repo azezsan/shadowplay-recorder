@@ -1,6 +1,6 @@
 //! The app's one window: a sidebar that names every page, beside the page
-//! shown, above both the player while a video is open, and above that
-//! the share panel.
+//! shown, above both the player while a video is open, above that the
+//! share panel, and above everything the card that sends to a phone.
 //!
 //! The library is the first page and the one the window opens on. The
 //! sidebar keeps its width, so every page is one click away at any window
@@ -26,6 +26,7 @@ use crate::pages::setup::{self, Checklist, SetupPage};
 use crate::pages::status::{self, StatusPage};
 use crate::player::{PlayerEvent, PlayerView};
 use crate::settings::SettingsStore;
+use crate::share::phone::{PhoneEvent, PhoneView};
 use crate::share::{ShareEvent, ShareView};
 
 pub const TITLE: &str = "ShadowPlay Recorder";
@@ -67,6 +68,11 @@ pub struct MainWindow {
     /// Drawn over everything while a video is being shared.
     share: Entity<ShareView>,
     _share_closed: Subscription,
+    // Send to phone (#51).
+    /// The card with the QR code, drawn over everything, the share panel
+    /// too.
+    phone: Entity<PhoneView>,
+    _phone_closed: Subscription,
 }
 
 impl MainWindow {
@@ -93,6 +99,7 @@ impl MainWindow {
             )
         });
         let share_settings = settings.clone();
+        let phone_settings = settings.clone();
         let library = cx.new(|cx| LibraryPage::new(settings.clone(), library_files, cx));
         let status_settings = settings.clone();
         // Every page, in the order of the sidebar. A new page is one line
@@ -157,6 +164,18 @@ impl MainWindow {
                 ShareEvent::Closed => player.update(cx, PlayerView::uncovered),
             }
         });
+        // Send to phone (#51). What was under the card gets the keyboard
+        // back when it closes: the share panel, or else the player.
+        let phone = cx.new(|cx| PhoneView::new(phone_settings, cx));
+        let phone_closed = cx.subscribe(&phone, {
+            let (share, player) = (share.clone(), player.clone());
+            move |_, event: &PhoneEvent, cx| match event {
+                PhoneEvent::Closed if share.read(cx).is_open() => {
+                    share.update(cx, ShareView::uncovered);
+                }
+                PhoneEvent::Closed => player.update(cx, PlayerView::uncovered),
+            }
+        });
         cx.new(|_| Self {
             pages,
             shown: 0,
@@ -166,6 +185,8 @@ impl MainWindow {
             _asked_in_the_player: asked_in_the_player,
             share,
             _share_closed: share_closed,
+            phone,
+            _phone_closed: phone_closed,
         })
     }
 
@@ -215,6 +236,7 @@ impl Render for MainWindow {
             .child(pages)
             .child(self.player.clone())
             .child(self.share.clone())
+            .child(self.phone.clone())
     }
 }
 

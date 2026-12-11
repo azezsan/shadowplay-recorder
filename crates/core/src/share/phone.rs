@@ -303,6 +303,12 @@ pub(crate) fn content_type(file: &Path) -> &'static str {
     }
 }
 
+/// Whether `file` is a video by its name: one is looked into before it
+/// is sent, a picture goes as it is.
+pub fn is_video(file: &Path) -> bool {
+    kind(file) == Kind::Video
+}
+
 pub(crate) fn kind(file: &Path) -> Kind {
     let content = content_type(file);
     if content.starts_with("video/") {

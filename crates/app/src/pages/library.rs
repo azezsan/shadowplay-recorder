@@ -154,6 +154,8 @@ pub const BAR_TEXT: &str = "library-bar-text";
 pub const BAR_RECYCLE: &str = "library-bar-recycle";
 pub const BAR_DELETE: &str = "library-bar-delete";
 pub const BAR_CLEAR: &str = "library-bar-clear";
+/// Send to phone (#51): sends the selection to a phone.
+pub const BAR_PHONE: &str = "library-bar-phone";
 /// The answers to the bar's question about deleting for good.
 pub const DELETE_YES: &str = "library-delete-yes";
 pub const DELETE_NO: &str = "library-delete-no";
@@ -1369,6 +1371,21 @@ impl LibraryPage {
                         .small()
                         .outline()
                         .on_click(cx.listener(|page, _, _, cx| page.ask_to_delete_selection(cx))),
+                )
+                // Send to phone (#51).
+                .child(
+                    Button::new(BAR_PHONE)
+                        .label("Send to phone")
+                        .small()
+                        .outline()
+                        .on_click(cx.listener(|page, _, _, cx| {
+                            let (files, _) = page.selection();
+                            let files = files
+                                .iter()
+                                .map(|file| crate::share::phone::Sending::whole(file))
+                                .collect();
+                            crate::share::phone::open(files, cx);
+                        })),
                 )
                 .child(
                     Button::new(BAR_CLEAR)

@@ -11,11 +11,13 @@
 //!   estimate beside the strip, and the note when only the end fits.
 //! - `copy` makes the copy on a thread of its own and puts it on the
 //!   clipboard.
-//! - The one place a video can go today is Copy. The tiles for sites, the
-//!   temporary link and the phone come with their own tickets, and are
-//!   not drawn until then.
+//! - The places a video can go today are Copy and the phone (`phone`).
+//!   The tiles for sites and the temporary link come with their own
+//!   tickets, and are not drawn until then.
 
 mod copy;
+// Send to phone (#51).
+pub mod phone;
 #[cfg(test)]
 mod tests;
 
@@ -981,7 +983,9 @@ impl Render for ShareView {
             .flex_shrink_0()
             .gap_2()
             .child(Label::new("Where to?").id(WHERE_TO).font_semibold())
-            .child(copy_tile);
+            .child(copy_tile)
+            // Send to phone (#51).
+            .child(self.phone_tile(cx));
 
         let left = v_flex()
             .flex_1()
