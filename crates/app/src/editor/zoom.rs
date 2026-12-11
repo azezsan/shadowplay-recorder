@@ -68,7 +68,7 @@ pub(super) fn card_note(part: &Part) -> String {
 
 /// Where a picture of `shape` (its width over its height) is shown in
 /// the preview's `area`: as large as fits, in the middle.
-fn picture_in(area: Bounds<Pixels>, shape: f32) -> Bounds<Pixels> {
+pub(super) fn picture_in(area: Bounds<Pixels>, shape: f32) -> Bounds<Pixels> {
     let (width, height) = (area.size.width.as_f32(), area.size.height.as_f32());
     let shown_width = width.min(height * shape);
     let shown_height = shown_width / shape;
@@ -103,7 +103,7 @@ impl Open {
         }
     }
 
-    fn drawing(&self) -> bool {
+    pub(super) fn drawing(&self) -> bool {
         self.zoom.as_ref().is_some_and(|sheet| sheet.drawing)
     }
 
@@ -111,7 +111,8 @@ impl Open {
     /// zooms while an area is being drawn.
     pub(super) fn edit_to_show(&self) -> Edit {
         let mut edit = self.history.edit().clone();
-        if self.drawing() {
+        // Blur (#69): nor while a box to blur is.
+        if self.drawing() || self.blur.drawing() {
             for part in &mut edit.parts {
                 part.zoom = None;
             }
@@ -134,7 +135,7 @@ impl Open {
     }
 
     /// The width over the height of the video's picture.
-    fn picture_shape(&self) -> Option<f32> {
+    pub(super) fn picture_shape(&self) -> Option<f32> {
         let facts = self.playback.as_ref()?.player().facts();
         let picture = facts.picture.as_ref()?;
         (picture.width > 0 && picture.height > 0)

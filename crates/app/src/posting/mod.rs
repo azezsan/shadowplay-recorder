@@ -30,6 +30,8 @@
 
 pub mod browser;
 pub mod line;
+// #58: the temporary link, an upload to Streamable as a guest.
+pub mod link;
 #[cfg(test)]
 mod tests;
 
@@ -141,6 +143,8 @@ pub struct Posting {
     /// Why the last sign-out or sign-in did not work.
     error: Option<String>,
     following: bool,
+    // #58: counts the links made, for whoever shows a part's live link.
+    links_made: u64,
 }
 
 struct Post {
@@ -160,6 +164,8 @@ struct Post {
     asked_to_sign_in: bool,
     /// The last line logged, so that a stage is logged once.
     logged: Option<String>,
+    // #58: the post is an upload for a temporary link.
+    link: Option<link::Upload>,
 }
 
 /// The driver's thread, as the main thread holds it.
@@ -227,6 +233,8 @@ pub struct Line {
     pub stage: Stage,
     /// The site's window is wanted and kept away for a game.
     pub held_back: bool,
+    // #58: what the button that copies the finished link says.
+    pub copy_label: &'static str,
 }
 
 impl Posting {
@@ -240,6 +248,7 @@ impl Posting {
             signing_out: Vec::new(),
             error: None,
             following: false,
+            links_made: 0,
         }
     }
 
@@ -253,11 +262,20 @@ impl Posting {
         let post = self.post.as_ref()?;
         let held_back = post.stage.needs_you() && !post.on_screen && crate::app::game_running(cx);
         Some(Line {
-            text: post
-                .stage
-                .text_with(post.listed.label, sites::last_step(post.listed), held_back),
+            text: match &post.link {
+                Some(upload) => upload.text(&post.stage, held_back),
+                None => post.stage.text_with(
+                    post.listed.label,
+                    sites::last_step(post.listed),
+                    held_back,
+                ),
+            },
             stage: post.stage.clone(),
             held_back,
+            copy_label: match post.link {
+                Some(_) => recorder_core::share::link::COPY,
+                None => "Copy link",
+            },
         })
     }
 
@@ -287,6 +305,23 @@ impl Posting {
             caption,
             game,
         } = order;
+        self.begin(listed, video, source, plan, caption, game, None, cx);
+    }
+
+    /// Starts the one post there is: makes the copy for `listed`, or
+    /// drives its page at once when the video's own file is what goes up.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        &mut self,
+        listed: &'static Listed,
+        video: PathBuf,
+        source: Source,
+        plan: Plan,
+        caption: String,
+        game: Option<String>,
+        link: Option<link::Upload>,
+        cx: &mut Context<Self>,
+    ) {
         let to = copy::copy_file(&self.copies, &video, &plan, listed.name);
         let mut post = Post {
             listed,
@@ -300,6 +335,7 @@ impl Posting {
             shown_by_hand: false,
             asked_to_sign_in: false,
             logged: None,
+            link,
         };
         match to {
             Some(to) => {
@@ -372,9 +408,11 @@ impl Posting {
     }
 
     /// Puts the finished post's link on the clipboard.
-    pub fn copy_link(&self, cx: &mut App) {
+    pub fn copy_link(&mut self, cx: &mut Context<Self>) {
         if let Some(link) = self.link() {
             cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
+            // #58: the line of a temporary link says it was copied.
+            self.link_was_copied(cx);
         }
     }
 
@@ -537,6 +575,8 @@ impl Posting {
         for listed in sites::ALL {
             self.sign_out(listed, cx);
         }
+        // #58: what Streamable kept of its guest goes too.
+        self.sign_out(&sites::streamable::STREAMABLE, cx);
     }
 
     fn signed_out(&mut self, listed: &Listed) {
@@ -602,9 +642,15 @@ impl Posting {
         };
         if !post.stage.over() {
             let stage = post.next_stage(cx);
+            // #58: an upload for a link ends well only with a link.
+            let stage = match &post.link {
+                Some(_) => link::checked(stage),
+                None => stage,
+            };
 
-            // What the post tells of the account.
+            // What the post tells of the account. A link has none (#58).
             match &stage {
+                _ if post.link.is_some() => {}
                 Stage::Wants(Shown::SignIn) if !post.asked_to_sign_in => {
                     post.asked_to_sign_in = true;
                     if self.remembered.accounts.get(post.listed.name) == Some(&Kept::Connected) {
@@ -656,6 +702,11 @@ impl Posting {
         post.copy = None;
         post.drive = None;
         match &post.stage {
+            // #58: a link is remembered, and copied if it was asked for.
+            Stage::Posted { link } if post.link.is_some() => {
+                let link = link.clone().unwrap_or_default();
+                self.link_made(post, link, cx);
+            }
             Stage::Posted { .. } => {
                 let own = caption::own_hashtags(&post.caption, post.game.as_deref());
                 if self.remembered.hashtags != own {

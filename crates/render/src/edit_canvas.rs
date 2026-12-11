@@ -5,7 +5,7 @@
 //! and the preview gets them from its player, but both hand each picture
 //! to an [`EditCanvas`], so neither can draw an edit its own way. What an
 //! edit holds beyond its parts is drawn here: a zoomed part shows its
-//! area, eased in and out.
+//! area, eased in and out, and what is under a blur's box is hidden.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -32,10 +32,12 @@ impl ShownEdit {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = edit;
     }
 
-    /// The area of the picture a frame shows at the edit time `at`.
-    fn area(&self, at: Duration) -> Area {
+    /// The area of the picture a frame shows at the edit time `at`, and
+    /// the boxes blurred in it (#69).
+    fn shown(&self, at: Duration) -> (Area, Vec<Area>) {
         let edit = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        edit.shown_area(at.as_secs_f64())
+        let at = at.as_secs_f64();
+        (edit.shown_area(at), edit.blurs_at(at))
     }
 }
 
@@ -58,7 +60,7 @@ impl EditCanvas {
     /// shows, as the pictures of the edit's parts decoded as one video
     /// have it: that time is what places the picture in the edit.
     pub fn draw(&mut self, picture: &Picture, size: Size) -> Result<Picture, Error> {
-        let area = self.edit.area(picture.starts);
-        self.canvas.draw_area(picture, area, size)
+        let (area, blurs) = self.edit.shown(picture.starts);
+        self.canvas.draw_blurred(picture, area, &blurs, size)
     }
 }

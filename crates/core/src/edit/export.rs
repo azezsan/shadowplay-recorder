@@ -50,6 +50,10 @@ pub fn plan(
     if edit.is_zoomed() {
         return Plan::Encode;
     }
+    // Blur (#69): a blurred frame is drawn too.
+    if edit.draws_blur() {
+        return Plan::Encode;
+    }
     // Sound and joined clips (#70): a changed sound is mixed, a joined
     // clip is another file, and a cut is faded so that it does not click.
     if edit.changes_sound() || edit.footage().len() > 1 {
@@ -222,5 +226,19 @@ mod tests {
         assert_eq!(fs::read_to_string(&first).unwrap(), "first");
         assert_eq!(fs::read_to_string(&second).unwrap(), "second");
         assert!(!temporary(&source).exists());
+    }
+
+    // ---- Blur (#69) ----
+
+    #[test]
+    fn an_edit_with_a_blur_to_draw_is_encoded() {
+        let mut edit = ten_seconds();
+        let name = crate::edit::Area::times(4.0);
+        edit.add_blur(1.0, name);
+
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Encode);
+
+        edit.delete_blur(0);
+        assert_eq!(plan(&edit, 10.0, key_frame_before), Plan::Copy);
     }
 }

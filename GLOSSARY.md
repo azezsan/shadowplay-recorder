@@ -337,6 +337,10 @@ _Avoid_: Export, drop
 Handing videos and screenshots to a phone over the home network: the phone scans a QR code and opens a page served by the app, with no account.
 _Avoid_: Phone transfer, AirDrop, cast
 
+**Temporary link**:
+A link to a part of a video uploaded to Streamable as a guest, for pasting where the file itself is too big to send. Anyone who has it can watch, and it stops working after two days. The library's index remembers it until then.
+_Avoid_: Share link, upload link, cloud link
+
 **Phone card**:
 What opens over the window while files are sent to a phone: the QR code and what the phone is doing with it.
 _Avoid_: QR dialog, phone panel
@@ -462,6 +466,18 @@ _Avoid_: Crop, magnify, punch-in
 **Area**:
 The piece of the picture a zoom shows, in shares of the picture's width and height. It has the picture's shape.
 _Avoid_: Region, rectangle, viewport
+
+**Blur**:
+What hides a piece of the picture for a while, so that nothing under it can be read. It stays on its footage: cutting footage away before it does not move it off what it hides.
+_Avoid_: Censor, mosaic, pixelate, redaction
+
+**Box**:
+The piece of the picture a blur hides, in shares of the picture's width and height. Unlike a zoom's area it has whatever shape was dragged.
+_Avoid_: Mask, region, rectangle
+
+**Chip**:
+What shows a blur on the timeline, under the parts: as wide as the time the blur hides for. It is dragged to move the blur, dragged by an edge to trim it, and clicked to choose it.
+_Avoid_: Bar, clip, block
 
 **Export**:
 The video file written from an edit.
