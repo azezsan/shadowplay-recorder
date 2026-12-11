@@ -11,8 +11,8 @@ use std::borrow::Cow;
 
 use recorder_core::edit::Area;
 use recorder_core::edit::picture::PictureEdit;
-use recorder_core::edit::vertical::Framed;
 use recorder_core::edit::text::Shown;
+use recorder_core::edit::vertical::Framed;
 use recorder_media::Picture;
 
 use crate::{Canvas, Error, Renderer, Size};

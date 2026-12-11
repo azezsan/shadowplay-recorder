@@ -35,7 +35,10 @@ pub(crate) fn draw(marks: &[Mark], size: Size) -> Option<Drawn> {
                 let points: Vec<_> = points.iter().copied().map(pixel).collect();
                 match points.as_slice() {
                     [only] => vec![Line::Segment(*only, *only)],
-                    _ => points.windows(2).map(|w| Line::Segment(w[0], w[1])).collect(),
+                    _ => points
+                        .windows(2)
+                        .map(|w| Line::Segment(w[0], w[1]))
+                        .collect(),
                 }
             }
             Stroke::Arrow { from, to } => {
@@ -110,8 +113,14 @@ pub(crate) fn draw(marks: &[Mark], size: Size) -> Option<Drawn> {
 /// The middle of a part of a mark's line, in pixels.
 enum Line {
     Segment((f64, f64), (f64, f64)),
-    Ellipse { middle: (f64, f64), radii: (f64, f64) },
-    Box { middle: (f64, f64), halves: (f64, f64) },
+    Ellipse {
+        middle: (f64, f64),
+        radii: (f64, f64),
+    },
+    Box {
+        middle: (f64, f64),
+        halves: (f64, f64),
+    },
 }
 
 impl Line {
