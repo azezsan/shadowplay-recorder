@@ -559,6 +559,19 @@ pub fn copy_picture(
 // Export options (#63).
 
 #[cfg(windows)]
+mod windows_media_foundation;
+
+/// Starts Windows's Media Foundation once more, never to be shut down by
+/// the app. Run before each of FFmpeg's Media Foundation encoders opens
+/// (`recorder_media::encoders::before_media_foundation`), it keeps Media
+/// Foundation from shutting down while another encoder opens or runs: that
+/// shutdown deadlocks. Off Windows nothing happens.
+pub fn hold_media_foundation() {
+    #[cfg(windows)]
+    windows_media_foundation::hold();
+}
+
+#[cfg(windows)]
 mod windows_priority;
 
 /// Work that gives way to everything else on the PC, a game above all: it
