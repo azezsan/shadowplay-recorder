@@ -44,6 +44,14 @@ fn next_picture(player: &Player) -> Picture {
 /// Lets the sound device play `time` of sound, ten milliseconds at a go,
 /// with the window taking the picture to show after each.
 fn hear(player: &Player, time: Duration, mut each: impl FnMut(Option<Picture>)) {
+    hear_timed(player, time, |_, picture| each(picture));
+}
+
+/// As [`hear`], and hands `each` the clock as it was just before the
+/// picture was taken too. The clock moves on with the time that passes
+/// after the sound handed out, so one read after the picture is taken is
+/// later by however long a busy test machine paused the test.
+fn hear_timed(player: &Player, time: Duration, mut each: impl FnMut(Duration, Option<Picture>)) {
     let feed = player.sound_feed();
     let mut chunk = [0f32; 480 * 2];
     for _ in 0..time.as_millis() / 10 {
@@ -54,7 +62,8 @@ fn hear(player: &Player, time: Duration, mut each: impl FnMut(Option<Picture>)) 
             player.readout().pictures_waiting >= 2 || player.decoded_to_the_end()
         });
         feed.fill(&mut chunk, Duration::ZERO);
-        each(player.take_picture());
+        let clock = player.position();
+        each(clock, player.take_picture());
     }
 }
 
@@ -88,12 +97,14 @@ fn the_picture_stays_within_one_frame_of_the_sound_clock() {
     player.play();
 
     let mut checked = 0;
-    hear(&player, Duration::from_millis(1500), |picture| {
+    hear_timed(&player, Duration::from_millis(1500), |clock, picture| {
         shown = picture.unwrap_or_else(|| shown.clone());
-        let clock = player.position();
-        assert!(shown.at <= clock, "{:?} shown at {clock:?}", shown.at);
+        // The picture is the newest the clock had reached when it was
+        // taken, which was at `clock` or a little after.
+        let after = player.position();
+        assert!(shown.at <= after, "{:?} shown at {after:?}", shown.at);
         assert!(
-            clock - shown.at <= FRAME,
+            clock.saturating_sub(shown.at) <= FRAME,
             "{:?} shown at {clock:?}",
             shown.at
         );
