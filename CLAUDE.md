@@ -47,7 +47,7 @@ Rules for rewrite code:
 - **Quality**: rustfmt, Clippy with warnings as errors, cargo-deny, Rust tests, Prettier, ESLint, svelte-check, `pnpm audit`, gitleaks.
 - **CI**: GitHub Actions runs `pnpm check` on a Windows runner for every PR and for `main`.
 
-Nothing is hosted. The repo is `azezsan/shadowplay-recorder` on GitHub, owned by the `azezsan` account.
+Nothing is hosted. The repo is `azezsan/valet` on GitHub, owned by the `azezsan` account. It was `azezsan/shadowplay-recorder` until 2026-12-12. GitHub redirects the old name, and installed copies of the Tauri app still fetch their updates through it, so never make a new repo with that name in the account: it would take over the redirect.
 
 ## Commands
 
@@ -139,10 +139,10 @@ gh release edit v0.2.0 --prerelease
 Already done; kept for a new repo or a lost key. The steps run in this order, because branch protection needs the repo public on a free plan.
 
 1. Scan the full history for secrets: `gitleaks git . --no-banner --redact`. It must report no leaks.
-2. Make the repo public: `gh repo edit azezsan/shadowplay-recorder --visibility public --accept-visibility-change-consequences`.
+2. Make the repo public: `gh repo edit azezsan/valet --visibility public --accept-visibility-change-consequences`.
 3. Protect `main`, requiring the CI job `check` on an up-to-date branch:
    ```sh
-   gh api -X PUT repos/azezsan/shadowplay-recorder/branches/main/protection --input - <<'EOF'
+   gh api -X PUT repos/azezsan/valet/branches/main/protection --input - <<'EOF'
    {"required_status_checks": {"strict": true, "contexts": ["check"]},
     "enforce_admins": false, "required_pull_request_reviews": null, "restrictions": null}
    EOF
@@ -153,8 +153,8 @@ Already done; kept for a new repo or a lost key. The steps run in this order, be
    pnpm tauri signer generate --ci -p "$pass" -w "$dir/updater.key"
    security add-generic-password -U -a azezsan -s shadowplay-recorder-updater-private-key -w "$(cat "$dir/updater.key")"
    security add-generic-password -U -a azezsan -s shadowplay-recorder-updater-key-password -w "$pass"
-   gh secret set TAURI_SIGNING_PRIVATE_KEY --repo azezsan/shadowplay-recorder < "$dir/updater.key"
-   printf %s "$pass" | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo azezsan/shadowplay-recorder
+   gh secret set TAURI_SIGNING_PRIVATE_KEY --repo azezsan/valet < "$dir/updater.key"
+   printf %s "$pass" | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo azezsan/valet
    cat "$dir/updater.key.pub"   # goes into plugins.updater.pubkey, via a PR
    rm -rf "$dir"; unset pass
    ```
@@ -187,7 +187,7 @@ When a task's changes are done, call the Skill tool with `land` and follow it: b
 
 ### Issue tracker
 
-Issues and specs live in GitHub Issues on `azezsan/shadowplay-recorder`. See `docs/agents/issue-tracker.md`.
+Issues and specs live in GitHub Issues on `azezsan/valet`. See `docs/agents/issue-tracker.md`.
 
 ### Domain docs
 
