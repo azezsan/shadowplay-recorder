@@ -50,7 +50,7 @@ jobs:
           done
           echo "cdb: ${cdb:-none}"
           hangs=0
-          for i in $(seq 1 25); do
+          for i in $(seq 1 40); do
             log="$RUNNER_TEMP/run-$i.log"
             node scripts/ffmpeg.ts run cargo test -p ${{ matrix.crate }} --test export_options -- ${{ matrix.threads }} > "$log" 2>&1 &
             started=$SECONDS
