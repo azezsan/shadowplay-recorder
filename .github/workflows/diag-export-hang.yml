@@ -1,0 +1,79 @@
+# Throwaway: reproduces the intermittent hang of recorder-render's
+# export_options tests on Windows and dumps the hung process's threads.
+name: Diagnose the export hang
+
+on:
+  push:
+    branches: ["diag/**"]
+
+permissions:
+  contents: read
+
+jobs:
+  loop:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: render-parallel, crate: recorder-render, threads: "" }
+          - { name: render-one-at-a-time, crate: recorder-render, threads: "--test-threads=1" }
+          - { name: media-parallel, crate: recorder-media, threads: "" }
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v5
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
+      - run: pnpm ffmpeg
+      - name: Build the test
+        run: node scripts/ffmpeg.ts run cargo test -p ${{ matrix.crate }} --test export_options --no-run
+      - name: Loop until it hangs, then dump its threads
+        run: |
+          cdb=""
+          for c in "/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe" "/c/Program Files/Windows Kits/10/Debuggers/x64/cdb.exe"; do
+            [ -f "$c" ] && cdb="$c" && break
+          done
+          echo "cdb: ${cdb:-none}"
+          hangs=0
+          for i in $(seq 1 25); do
+            log="$RUNNER_TEMP/run-$i.log"
+            node scripts/ffmpeg.ts run cargo test -p ${{ matrix.crate }} --test export_options -- ${{ matrix.threads }} > "$log" 2>&1 &
+            started=$SECONDS
+            while kill -0 $! 2>/dev/null && [ $((SECONDS - started)) -lt 150 ]; do sleep 2; done
+            if kill -0 $! 2>/dev/null; then
+              hangs=$((hangs + 1))
+              echo "::warning::run $i hung after $((SECONDS - started)) s"
+              cat "$log"
+              pid=$(powershell -NoProfile -Command "(Get-Process | Where-Object { \$_.Name -like 'export_options*' } | Select-Object -First 1).Id")
+              echo "test process: $pid"
+              powershell -NoProfile -Command "Get-Process -Id $pid | Select-Object Id,CPU,Threads | Format-List; (Get-Process -Id $pid).Threads | Select-Object Id,ThreadState,WaitReason,TotalProcessorTime | Format-Table -AutoSize"
+              if [ -n "$cdb" ] && [ -n "$pid" ]; then
+                "$cdb" -pv -p "$pid" -lines -c ".reload /f; ~*kn 60; qd" 2>&1 | tail -n 2500
+              fi
+              taskkill //F //T //PID "$pid" || true
+              wait $! || true
+              [ $hangs -ge 2 ] && break
+            else
+              wait $!; code=$?
+              echo "run $i: exit $code in $((SECONDS - started)) s"
+              [ $code -ne 0 ] && cat "$log"
+            fi
+          done
+          echo "hangs: $hangs"
