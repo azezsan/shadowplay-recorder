@@ -105,6 +105,12 @@ pub(super) fn paused_on_a_long_video(cx: &mut TestAppContext) -> TestFile {
     file
 }
 
+/// The seconds in a time as the player shows it, `m:ss`.
+fn seconds(time: &str) -> u64 {
+    let (minutes, seconds) = time.split_once(':').unwrap();
+    minutes.parse::<u64>().unwrap() * 60 + seconds.parse::<u64>().unwrap()
+}
+
 pub(super) fn time(cx: &mut TestAppContext) -> String {
     let time = shown(TIME, cx);
     time.split(" / ").next().unwrap().to_string()
@@ -450,10 +456,17 @@ fn a_chosen_speed_is_how_fast_the_video_plays(cx: &mut TestAppContext) {
     choose_speed("2×", cx);
     assert_eq!(name(SPEED, cx), "Speed 2×");
     press("space", cx);
-    std::thread::sleep(Duration::from_millis(1200));
+    // Timed from when the video is moving: starting again after Home can
+    // take a busy machine longer than the time this measures.
+    until("started to move", cx, |cx| time(cx) != "0:00");
+    let from = seconds(&time(cx));
+    std::thread::sleep(Duration::from_millis(2500));
     press("space", cx);
-    let at = time(cx);
-    assert!(at == "0:02" || at == "0:03", "at {at}");
+    // Two and a half seconds at 2× is five seconds of video: at least
+    // four whole ones on, as the time shows whole seconds. At 1× it would
+    // be three at most. A sleep that overshoots only goes further.
+    let on = seconds(&time(cx)) - from;
+    assert!((4..=8).contains(&on), "{on} seconds on from {from}");
 }
 
 #[gpui_kit::test]
