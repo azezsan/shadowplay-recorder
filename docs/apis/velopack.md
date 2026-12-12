@@ -29,7 +29,7 @@ The packer and the crate must be the same version: the packer puts its own `Upda
 
 The installed layout is `%LocalAppData%\<id>\current\` (the staged folder: the app, FFmpeg's libraries, `LICENSE`, `THIRD-PARTY-NOTICES.md`), `Update.exe`, and a stub exe the shortcuts point at. An update replaces `current` whole, so nothing the app writes may live there. The app's data is in `%LocalAppData%\Valet`, a different folder from the pack id's on purpose: uninstalling removes the pack id's folder entirely.
 
-**The pack id never changes** once a release is out (`PACKAGE.id` in `scripts/app-package.ts`). A copy installed under another id is another app. It is a placeholder until the app has a name (#23), which must be settled before the first tag.
+**The pack id never changes** once a release is out (`PACKAGE.id` in `scripts/app-package.ts`). A copy installed under another id is another app. It is `azezsan.valet`, after the app's name (#23); confirm the name before the first tag, because after it the id is fixed for good.
 
 Packages are not code-signed. Windows SmartScreen warns on the Setup, as it does on today's installer. An update is checked against the feed's SHA-256; the feed itself is trusted because it comes from GitHub over HTTPS. There is no separate signing key, unlike Tauri's updater.
 
