@@ -422,8 +422,10 @@ fn one_file_is_made_for_each_picture_size_and_a_site_starts_when_its_file_is_the
 
     click(POST, cx);
 
-    // The files are made in turn, X's first.
-    assert_eq!(row(IN_PANEL, "x", cx), "Preparing 0%");
+    // The files are made in turn, X's first. How far it has got depends on
+    // the machine.
+    let x = row(IN_PANEL, "x", cx);
+    assert!(x.starts_with("Preparing "), "{x}");
     assert_eq!(row(IN_PANEL, "tiktok", cx), "Waiting");
     assert_eq!(row(IN_PANEL, "instagram", cx), "Waiting");
     until_all_are_at_their_last_step(IN_PANEL, cx);

@@ -27,7 +27,7 @@ use crate::app::AppEvent;
 use crate::engine::EngineRequest;
 
 /// The repository whose GitHub Releases carry the app's packages.
-const RELEASES_REPOSITORY: &str = "https://github.com/azezsan/shadowplay-recorder";
+const RELEASES_REPOSITORY: &str = "https://github.com/azezsan/valet";
 
 /// The file in the app's data folder that marks a restart into an update,
 /// so that it starts in the tray.

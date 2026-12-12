@@ -271,7 +271,10 @@ fn a_video_that_is_not_h264_is_prepared_first(cx: &mut TestAppContext) {
 
     f.send(&[&video], cx);
 
-    assert_eq!(shown(STATE, cx), "Preparing 0%");
+    // How far it has got depends on the machine: a short video can be half
+    // done before the card is first read.
+    let state = shown(STATE, cx);
+    assert!(state.starts_with("Preparing "), "{state}");
     assert!(!is_shown(QR, cx));
     until("showed the code", cx, |cx| is_shown(QR, cx));
     let (at, path) = address(cx);
