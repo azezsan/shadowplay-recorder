@@ -17,9 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: render-parallel, crate: recorder-render, threads: "" }
-          - { name: render-one-at-a-time, crate: recorder-render, threads: "--test-threads=1" }
-          - { name: media-parallel, crate: recorder-media, threads: "" }
+          - { name: render-parallel-with-fix, crate: recorder-render, threads: "" }
     name: ${{ matrix.name }}
     defaults:
       run:
