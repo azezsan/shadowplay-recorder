@@ -462,10 +462,9 @@ fn a_chosen_speed_is_how_fast_the_video_plays(cx: &mut TestAppContext) {
     let from = seconds(&time(cx));
     std::thread::sleep(Duration::from_millis(2500));
     press("space", cx);
-    // Two and a half seconds at 2× is five seconds of video: at least
-    // four whole ones on, as the time shows whole seconds. At 1× it would
-    // be three at most. A sleep that overshoots only goes further.
-    let on = seconds(&time(cx)) - from;
+    // Two and a half seconds at 2× is five seconds of video, so five whole
+    // seconds on; four leaves room. At 1× it would be two, and 4× ten.
+    let on = seconds(&time(cx)).saturating_sub(from);
     assert!((4..=8).contains(&on), "{on} seconds on from {from}");
 }
 
