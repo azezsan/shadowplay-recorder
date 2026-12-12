@@ -1,6 +1,10 @@
-//! The setup checklist's test recording: proves the whole chain by sending
-//! the start command, waiting a few seconds, sending the stop and checking
-//! that a recording appeared in the recordings folder.
+//! The setup checklist's test recording: proves the whole chain by
+//! recording for a few seconds. `Engine::test_recording` decides whether one
+//! may run and the recorder runs it (`Recorder::test_recording`).
+//!
+//! `run` is ShadowPlay's: it sends the start command, waits a few seconds,
+//! sends the stop and checks that a recording appeared in the recordings
+//! folder.
 //!
 //! As in a match, the file is the proof and a command sent without a reply
 //! counts as sent. The stop is only sent once the file exists, because a stop
@@ -21,8 +25,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::Serialize;
 
 use crate::overlay::{OverlayError, RecordChannel, RecordCommand};
-use crate::recorder::{newest_recording_since, send};
 use crate::session::Phase;
+use crate::shadowplay::{newest_recording_since, send};
 
 /// How long the test records and waits for its file.
 #[derive(Debug, Clone, Copy)]
@@ -63,6 +67,9 @@ pub enum TestRecordingError {
     NoRecordingAppeared { folder: String },
     /// A recording started but the stop failed, so it may still be running.
     StopFailed { recording: String, detail: String },
+    /// The built-in recorder could not make the recording. `detail` is a
+    /// sentence saying why.
+    RecorderFailed { detail: String },
 }
 
 /// The phases in which a test recording may run.
@@ -70,12 +77,12 @@ pub fn allowed_in(phase: Phase) -> bool {
     matches!(phase, Phase::Idle | Phase::GameRunning)
 }
 
-/// Runs the test against `folder` and returns the recording's path.
+/// Runs ShadowPlay's test against `folder` and returns the recording's path.
 pub(crate) fn run(
     channel: &mut impl RecordChannel,
     folder: &Path,
     timing: TestRecordingTiming,
-) -> Result<String, TestRecordingError> {
+) -> Result<PathBuf, TestRecordingError> {
     log::info!("test recording: starting");
     let since = SystemTime::now();
     send(channel, RecordCommand::Start).map_err(|e| match e {
@@ -92,12 +99,14 @@ pub(crate) fn run(
             folder: folder.to_string_lossy().into_owned(),
         });
     };
-    let recording = recording.to_string_lossy().into_owned();
     send(channel, RecordCommand::Stop).map_err(|e| TestRecordingError::StopFailed {
-        recording: recording.clone(),
+        recording: recording.to_string_lossy().into_owned(),
         detail: e.to_string(),
     })?;
-    log::info!("test recording: passed, recorded {recording}");
+    log::info!(
+        "test recording: passed, recorded {}",
+        recording.to_string_lossy()
+    );
     Ok(recording)
 }
 

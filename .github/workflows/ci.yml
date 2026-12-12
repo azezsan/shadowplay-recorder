@@ -17,14 +17,23 @@ jobs:
     # The app only runs on Windows, and its platform layer only compiles for
     # real there.
     runs-on: windows-latest
+    # A green run takes under 45 minutes; a test that hangs fails the job
+    # instead of holding the runner for GitHub's six hours.
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
     env:
       GITLEAKS_VERSION: 8.30.1
       GH_TOKEN: ${{ github.token }}
+      # The FFmpeg bindings are generated with libclang, which the runner
+      # has as part of LLVM.
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v5
         with:
@@ -36,10 +45,146 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
       - name: Install gitleaks
         run: |
           gh release download "v$GITLEAKS_VERSION" --repo gitleaks/gitleaks \
             --pattern "gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" --dir "$RUNNER_TEMP"
-          unzip -q "$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" -d "$RUNNER_TEMP/gitleaks"
+          # Not unzip: some Windows runner images ship without it.
+          7z x -y -bso0 "$RUNNER_TEMP/gitleaks_${GITLEAKS_VERSION}_windows_x64.zip" "-o$RUNNER_TEMP/gitleaks"
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+      # `pnpm check` fetches the pinned FFmpeg into this folder if it is
+      # not there. The script holds the pin, so its hash is the key.
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
       - run: pnpm check
+
+  app:
+    # The new GPUI app, built and packed for the one platform it ships on,
+    # as the release workflow does it but without publishing. The owner
+    # downloads the artifact to try a change on a real PC. Not a required
+    # check: `check` already builds, lints and tests the crate.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: package.json
+          # pnpm is not installed in this job, and setup-node would look for
+          # it to cache its store.
+          package-manager-cache: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: app-release
+      - uses: actions/cache@v5
+        with:
+          path: ~\AppData\Local\shadowplay-recorder\ffmpeg
+          key: ffmpeg-${{ hashFiles('scripts/ffmpeg.ts') }}
+      # The pack step below takes FFmpeg's libraries from `$FFMPEG_DIR/bin`.
+      - name: Fetch the pinned FFmpeg
+        run: |
+          node scripts/ffmpeg.ts
+          echo "FFMPEG_DIR=$GITHUB_WORKSPACE/.ffmpeg" >> "$GITHUB_ENV"
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
+      - run: cargo build --release --locked -p recorder-app -p recorder-process
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - name: Install Velopack's packer
+        run: dotnet tool install --global vpk --version "$(node scripts/app-package.ts vpk-version)"
+      # No earlier release is fetched, so no small update package is made.
+      - name: Pack the Setup
+        run: node scripts/app-package.ts pack --no-previous
+      # The files the Setup installs, as they were staged for it: the app,
+      # FFmpeg's libraries, the recorder process and the OBS runtime, so
+      # the unpacked app can record too.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: valet-windows
+          path: target/app-package/files/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: valet-setup
+          path: target/app-package/releases/*-Setup.exe
+          if-no-files-found: error
+
+  recorder:
+    # The recorder process with OBS's real engine, on the runner's own
+    # desktop. `check` already proves the exe links against OBS and loads
+    # its runtime (it runs the stand-in through the real exe); this job is
+    # the only place OBS's engine itself runs before a real PC does.
+    #
+    # A runner has no graphics card, no sound device and maybe no screen to
+    # record, so no step may fail the job until a run has shown which of
+    # them a runner can do. Each step's outcome is in the job summary. Drop
+    # `continue-on-error` from a step once it has passed here.
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      RECORD: cargo test --locked -p recorder-process --test record
+    steps:
+      - uses: actions/checkout@v5
+      # Where the recorder process's build script keeps the OBS runtime it
+      # downloads. Set here because a job's `env` cannot read `runner.temp`.
+      - run: echo "OBS_RUNTIME_CACHE=$RUNNER_TEMP/obs-runtime" >> "$GITHUB_ENV"
+      - run: rustup show
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: recorder
+      # The OBS runtime the recorder process's build script downloads. See
+      # crates/recorder/build.rs.
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-runtime
+          key: obs-runtime-${{ hashFiles('crates/recorder/src/obs_runtime.rs') }}
+      - run: $RECORD --no-run
+      - name: OBS's engine comes up
+        id: engine
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture obs_s_engine_comes_up
+      - name: Three seconds of the screen become a normal MP4
+        id: record
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture three_seconds
+      - name: A recording cut short is still readable
+        id: crash
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture killed_while_recording
+      - name: A followed game that is not in front is recorded from the screen
+        id: follow
+        continue-on-error: true
+        run: $RECORD -- --ignored --nocapture a_followed_game
+      - name: Summary
+        run: |
+          {
+            echo "| Step | Outcome |"
+            echo "| --- | --- |"
+            echo "| OBS's engine comes up | ${{ steps.engine.outcome }} |"
+            echo "| Three seconds become a normal MP4 | ${{ steps.record.outcome }} |"
+            echo "| A recording cut short is readable | ${{ steps.crash.outcome }} |"
+            echo "| A followed game not in front gets the screen | ${{ steps.follow.outcome }} |"
+          } >> "$GITHUB_STEP_SUMMARY"

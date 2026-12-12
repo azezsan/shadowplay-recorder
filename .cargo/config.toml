@@ -1,0 +1,12 @@
+# Where the Rust build finds FFmpeg: a link that `pnpm ffmpeg` makes. Tests
+# read the same variable to find the `ffmpeg` program. See docs/apis/ffmpeg.md.
+[env]
+FFMPEG_DIR = { value = ".ffmpeg", relative = true }
+
+# On Windows `ffmpeg-sys-next`'s build script overflows the 1 MB stack a
+# program's main thread gets there, while it generates the bindings
+# (STATUS_STACK_OVERFLOW on the CI runner). With no `--target`, these flags
+# also reach build scripts, which is the point; the apps get the same 8 MB
+# main-thread stack macOS gives them.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]

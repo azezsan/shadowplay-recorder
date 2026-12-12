@@ -12,13 +12,16 @@
   },
   "scripts": {
     "dev": "tauri dev",
+    "app:dev": "cargo build -p recorder-process && node scripts/ffmpeg.ts run cargo run -p recorder-app --",
+    "ffmpeg": "node scripts/ffmpeg.ts",
     "ui:dev": "vite",
     "ui:build": "vite build",
     "tauri": "tauri",
     "format": "prettier --write . && cargo fmt --all",
     "check": "node scripts/check.ts",
     "merge": "node scripts/merge.ts",
-    "release": "node scripts/release.ts"
+    "release": "node scripts/release.ts",
+    "app:release": "node scripts/app-release.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

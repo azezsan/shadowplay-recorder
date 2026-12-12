@@ -1,0 +1,51 @@
+[package]
+name = "recorder-app"
+description = "The GPUI window and tray around recorder-core"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The installed program is named after the app (#23). The package keeps the
+# workspace's recorder-* name, so `cargo run -p recorder-app` still runs it.
+[[bin]]
+name = "valet"
+path = "src/main.rs"
+
+[dependencies]
+async-channel = "2"
+# The local time of day in the activity list.
+jiff = "1"
+dirs = "6"
+# GPUI Kit pins the GPUI it is built on to an exact version, so pinning the
+# Kit pins GPUI. See docs/apis/gpui.md before raising it.
+gpui-kit = "=0.13.0"
+# The tray icon, and the library's thumbnails: screenshots are read with it
+# and every thumbnail is cached as a JPEG.
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
+log = "0.4"
+# The window's handle, for hiding it from screen capture while a code
+# for a phone shows. The version GPUI and the site window use.
+raw-window-handle = "0.6"
+recorder-core = { path = "../core" }
+recorder-media = { path = "../media" }
+# The renderer every picture from a video is drawn with.
+recorder-render = { path = "../render" }
+# The readout's processor and memory use of this process.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+recorder-site-window = { path = "../site-window" }
+# The version Tauri locks. A newer one needs a newer GTK on Linux, and since
+# only one GTK may be linked, Cargo would raise Tauri to match. Raise this
+# when the Tauri app is gone.
+tray-icon = "0.25"
+# The installer and the update of the app itself. The packer (`vpk`) in
+# scripts/app-package.ts must be the same version. See docs/apis/velopack.md.
+velopack = "=1.2.161"
+
+[dev-dependencies]
+gpui-kit = { version = "=0.13.0", features = ["test-support"] }
+recorder-media = { path = "../media", features = ["test-support"] }
+tempfile = "3"

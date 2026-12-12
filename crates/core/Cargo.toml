@@ -1,32 +1,90 @@
 [package]
 name = "recorder-core"
-description = "Match detection and ShadowPlay control, independent of the desktop shell"
+description = "The app's logic: match detection, the recorder interface, the library, the edit, sharing and posting, independent of any window, media or graphics"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
+# Local dates for the library's day headings.
+jiff = "1"
 log = "0.4"
+# Tells the library that its folder changed.
+notify = "9"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
+# The library's index. SQLite is compiled in, so nothing is installed.
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ureq = { version = "3", default-features = false }
+# Writes the report. Only the one compression a report uses.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# Send to phone (#51): the one-time address's random bytes, from the
+# system, and the QR code that shows the address.
+getrandom = "0.4"
+qrcode = { version = "0.15", default-features = false }
+# Drafts (#62): says which item of a stored edit could not be read, so that
+# it alone is left out.
+serde_path_to_error = "0.1"
+
+# Instant replay's ring file (#82): AES-256-GCM for its blocks, and the
+# wiping of its key from memory. See docs/apis/replay-ring.md.
+aes-gcm = { version = "0.10.3", features = ["zeroize"] }
+zeroize = "1"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Graphics_Dwm",
   "Win32_Storage_FileSystem",
+  # The Recycle Bin is reached through the shell's COM file operation.
+  "Win32_System_Com",
   "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_Power",
   "Win32_System_Registry",
+  "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  # Controller buttons (`docs/apis/windows-controllers.md`).
+  "Win32_UI_Input_XboxController",
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
+  # Sound devices and the apps playing sound (`platform/windows_sound.rs`).
+  "Win32_Devices_FunctionDiscovery",
+  "Win32_Media_Audio",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Variant",
+  "Win32_UI_Shell_PropertiesSystem",
+  # Whether the screen is in Windows HDR (`platform::main_screen_hdr`).
+  "Win32_Devices_Display",
+  # A file on the clipboard, for sharing.
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  # A file dragged into another app (`docs/apis/drag-out.md`).
+  "Win32_System_Ole",
+  # Send to phone (#51): the PC's network adapters.
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  # Instant replay's ring file (#82): the key wrapped for the Windows
+  # account, and whether a disk is an SSD.
+  "Win32_Security_Cryptography",
+  "Win32_System_IO",
+  "Win32_System_Ioctl",
 ] }
+# Named by the code `windows::core::implement` writes, for the watch the
+# Recycle Bin call hands the shell. The version `windows` 0.62 is built on.
+windows-core = "0.62"
+# The safe registry API, for the login entry. The version Tauri's autostart
+# plugin already locks.
+windows-registry = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

@@ -23,10 +23,11 @@ pub fn starts_hidden<I: IntoIterator<Item = S>, S: AsRef<str>>(
                 .any(|arg| arg.as_ref() == LAUNCHED_AT_LOGIN_FLAG))
 }
 
-/// The tray icon's tooltip for a status. The wording is the status's own
-/// label, which the window's status line shows too.
-pub fn tooltip(status: &Status) -> String {
-    format!("ShadowPlay Recorder: {}", status.label)
+/// The tray icon's tooltip for a status: the app's name, then the status's
+/// own label, which the window's status line shows too. Each app passes its
+/// own name: today's app is "ShadowPlay Recorder" and the new app "Valet".
+pub fn tooltip(app: &str, status: &Status) -> String {
+    format!("{app}: {}", status.label)
 }
 
 #[cfg(test)]
@@ -36,17 +37,17 @@ mod tests {
     use crate::session::Phase;
 
     fn status(phase: Phase, match_id: Option<&str>) -> Status {
-        Status::new(&DEADLOCK, phase, match_id.map(str::to_string), false)
+        Status::new(&DEADLOCK.name, phase, match_id.map(str::to_string), false)
     }
 
     #[test]
     fn tooltip_names_the_app_and_the_phase() {
         assert_eq!(
-            tooltip(&status(Phase::Idle, None)),
-            "ShadowPlay Recorder: Waiting for Deadlock"
+            tooltip("ShadowPlay Recorder", &Status::idle()),
+            "ShadowPlay Recorder: Waiting for a game"
         );
         assert_eq!(
-            tooltip(&status(Phase::GameRunning, None)),
+            tooltip("ShadowPlay Recorder", &status(Phase::GameRunning, None)),
             "ShadowPlay Recorder: Deadlock is running"
         );
     }
@@ -54,12 +55,12 @@ mod tests {
     #[test]
     fn tooltip_names_the_match_being_recorded() {
         assert_eq!(
-            tooltip(&status(Phase::Recording, Some("81038409"))),
-            "ShadowPlay Recorder: Recording match 81038409"
+            tooltip("Valet", &status(Phase::Recording, Some("81038409"))),
+            "Valet: Recording match 81038409"
         );
         assert_eq!(
-            tooltip(&status(Phase::Finishing, Some("81038409"))),
-            "ShadowPlay Recorder: Saving the recording of match 81038409"
+            tooltip("Valet", &status(Phase::Finishing, Some("81038409"))),
+            "Valet: Saving the recording of match 81038409"
         );
     }
 

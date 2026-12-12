@@ -93,6 +93,13 @@ export type ActivityEntry = {
 	message: string,
 };
 
+/**  What a recording is a picture of, for the built-in recorder. */
+export type CaptureMode = 
+/**  The game in front, or the main screen. */
+"fullScreen" | 
+/**  The chosen apps' windows. With none chosen it is the full screen. */
+"apps";
+
 export type ConsoleLogState = "ready" | 
 /**  The game was not found in any Steam library. */
 "gameNotFound" | 
@@ -102,6 +109,18 @@ export type ConsoleLogState = "ready" |
 export type FolderState = "ready" | "notSet" | 
 /**  A folder is set but does not exist. */
 "missing";
+
+/**  A game the app has seen, and whether it is recorded automatically. */
+export type GameChoice = {
+	name: string,
+	/**
+	 *  The game's executable name, which is what tells it from the others.
+	 *  Compared case-insensitively.
+	 */
+	process: string,
+	/**  Its matches or play sessions are recorded without being asked for. */
+	record: boolean,
+};
 
 export type Level = "info" | "warning" | "error";
 
@@ -149,9 +168,9 @@ export type Phase =
  *  recording never started).
  */
 "inMatch" | 
-/**  Start commands are being sent; no recording file yet. */
+/**  A recording was asked for and has not started yet. */
 "starting" | 
-/**  A recording file exists for the current match. */
+/**  A recording is running for the current match or play session. */
 "recording" | 
 /**  The match ended and the recording is kept running for the stop delay. */
 "finishing";
@@ -164,7 +183,12 @@ export type RetentionRule =
 "fillDisk";
 
 export type Settings = {
-	/**  Where ShadowPlay saves recordings. Nothing is recorded while unset. */
+	/**
+	 *  Where recordings are saved. Nothing is recorded while unset. For
+	 *  today's app it is the one folder ShadowPlay saves a game's
+	 *  recordings in; for the new app it holds one folder per game (see
+	 *  `holds_game_folders`).
+	 */
 	recordingsFolder?: string | null,
 	retentionRule?: RetentionRule,
 	/**
@@ -187,13 +211,84 @@ export type Settings = {
 	 *  Steam.
 	 */
 	consoleLog?: string | null,
+	/**
+	 *  Games without a detector are recorded, one recording per play
+	 *  session. Off keeps automatic recording to matches.
+	 */
+	recordPlaySessions?: boolean,
+	/**
+	 *  The games seen so far, in the order they were first seen. A game not
+	 *  listed yet is recorded automatically.
+	 */
+	games?: GameChoice[],
+	captureMode?: CaptureMode,
+	/**
+	 *  The chosen apps, by executable name, at most [`MOST_APPS`]. Kept
+	 *  while the full screen is recorded, for switching back.
+	 */
+	chosenApps?: string[],
+	/**  The sound rows the built-in recorder records, and their switches. */
+	sound?: SoundSettings,
+	/**
+	 *  The recordings folder is the one that holds the games' folders, as
+	 *  the new app means it. False in a file today's app wrote, where it is
+	 *  the one folder ShadowPlay saves a game's recordings in; the new app
+	 *  sets it the first time it runs (`take_library_root`).
+	 */
+	holdsGameFolders?: boolean,
 };
 
 export type SetupReport = {
-	overlay: OverlayState,
+	/**  Null when the recorder in use does not need the overlay. */
+	overlay: OverlayState | null,
 	consoleLog: ConsoleLogState,
 	recordingsFolder: FolderState,
 };
+
+/**  One thing to record, with how loud. */
+export type SoundRow = {
+	source: SoundSource,
+	/**
+	 *  Shown in the window, and written into the file as the name of the
+	 *  row's track.
+	 */
+	name: string,
+	/**  In percent, from 0 to [`MOST_LEVEL`]. */
+	level: number,
+	muted: boolean,
+};
+
+/**  The sound rows and the switches that go with them. */
+export type SoundSettings = {
+	/**
+	 *  In the order shown. The first [`OWN_TRACKS`] get a track of their
+	 *  own; the four standard rows are always among the rows.
+	 */
+	rows?: SoundRow[],
+	/**  Removes background noise from the microphone row. */
+	removeMicrophoneNoise?: boolean,
+};
+
+/**  What a sound row records. */
+export type SoundSource = 
+/**
+ *  The default microphone, or a real one in its place when the default
+ *  is a Bluetooth hands-free device.
+ */
+{ kind: "microphone" } | 
+/**  The game being recorded. */
+{ kind: "game" } | 
+/**  The voice chat apps the app knows, such as Discord. */
+{ kind: "voiceChat" } | 
+/**  Every app that plays sound and belongs to no other row. */
+{ kind: "other" } | 
+/**  One app, by its executable name. */
+{ kind: "app"; exe: string } | 
+/**
+ *  One recording device, such as a second microphone, by Windows's id
+ *  for it.
+ */
+{ kind: "device"; id: string };
 
 /**  What the app is doing right now, for the status line and the tray. */
 export type Status = {
@@ -250,7 +345,12 @@ export type TestRecordingError =
  */
 { kind: "noRecordingAppeared"; folder: string } | 
 /**  A recording started but the stop failed, so it may still be running. */
-{ kind: "stopFailed"; recording: string; detail: string };
+{ kind: "stopFailed"; recording: string; detail: string } | 
+/**
+ *  The built-in recorder could not make the recording. `detail` is a
+ *  sentence saying why.
+ */
+{ kind: "recorderFailed"; detail: string };
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;
