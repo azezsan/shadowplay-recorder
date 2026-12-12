@@ -47,6 +47,8 @@
         return `The start command was sent, but no recording appeared in ${error.folder}. ShadowPlay probably saves somewhere else: check its folder in the overlay's settings (Alt+Z, Settings, Recordings) and set the same one here. If ShadowPlay shows it is recording, press Alt+F9 to stop it.`;
       case "stopFailed":
         return `Recording started (${fileName(error.recording)}) but could not be stopped (${error.detail}). Press Alt+F9 to stop it.`;
+      case "recorderFailed":
+        return error.detail;
     }
   }
 

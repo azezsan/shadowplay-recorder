@@ -73,7 +73,7 @@
   const report = $derived(setup.report);
   const allReady = $derived(
     report !== null &&
-      report.overlay === "ready" &&
+      (report.overlay === null || report.overlay === "ready") &&
       report.consoleLog === "ready" &&
       report.recordingsFolder === "ready",
   );
@@ -125,16 +125,21 @@
   {:else}
     <Card.Header>
       <Card.Title>Setup</Card.Title>
-      <Card.Description>Matches are recorded once all three are ready.</Card.Description>
+      <Card.Description>
+        Matches are recorded once {report.overlay === null ? "both" : "all three"} are ready.
+      </Card.Description>
     </Card.Header>
     <Card.Content>
       <ul class="flex flex-col gap-4" aria-live="polite">
         <!-- Each check takes its fix button as an `action` snippet. -->
-        <SetupCheck
-          ready={report.overlay === "ready"}
-          {...overlay[report.overlay]}
-          action={report.overlay === "switchMissing" ? overlayFix : undefined}
-        />
+        <!-- The overlay is checked only for a recorder that needs it. -->
+        {#if report.overlay !== null}
+          <SetupCheck
+            ready={report.overlay === "ready"}
+            {...overlay[report.overlay]}
+            action={report.overlay === "switchMissing" ? overlayFix : undefined}
+          />
+        {/if}
         <SetupCheck ready={report.consoleLog === "ready"} {...consoleLog[report.consoleLog]} />
         <SetupCheck
           ready={report.recordingsFolder === "ready"}

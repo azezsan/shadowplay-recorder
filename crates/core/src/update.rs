@@ -1,8 +1,9 @@
 //! When and how the app checks for and installs an update of itself.
 //!
-//! `attempt` is one try: check, download, and install. The shell supplies
-//! the operations, through [`Updater`], with Tauri's updater; this module
-//! decides the order and when to hold back. Installing restarts the app, so it
+//! `attempt` is one try: check, download, and install. Each app supplies
+//! the operations, through [`Updater`]: the Tauri shell with Tauri's
+//! updater, the new app with Velopack. This module decides the order and
+//! when to hold back. Installing restarts the app, so it
 //! happens only while the phase is idle and no test recording runs: an
 //! update can never cut off a recording. The background loop and the
 //! window's "Check for updates" button both run `attempt`.
@@ -163,7 +164,7 @@ mod tests {
     use crate::game::DEADLOCK;
 
     fn status(phase: Phase, test_recording_running: bool) -> Status {
-        Status::new(&DEADLOCK, phase, None, test_recording_running)
+        Status::new(&DEADLOCK.name, phase, None, test_recording_running)
     }
 
     #[test]

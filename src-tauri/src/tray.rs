@@ -11,6 +11,8 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::{AppState, EngineRequest};
 
+/// The app's name in its tray tooltip.
+const APP_NAME: &str = "ShadowPlay Recorder";
 const TRAY_ID: &str = "main";
 const MAIN_WINDOW: &str = "main";
 
@@ -35,7 +37,7 @@ pub fn install(app: &AppHandle, status: &Status) -> tauri::Result<()> {
         ],
     )?;
     let mut tray = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip(recorder_core::tray::tooltip(status))
+        .tooltip(recorder_core::tray::tooltip(APP_NAME, status))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -64,7 +66,7 @@ pub fn install(app: &AppHandle, status: &Status) -> tauri::Result<()> {
 /// Makes the tooltip follow the status.
 pub fn show_status(app: &AppHandle, status: &Status) {
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let _ = tray.set_tooltip(Some(recorder_core::tray::tooltip(status)));
+        let _ = tray.set_tooltip(Some(recorder_core::tray::tooltip(APP_NAME, status)));
     }
 }
 

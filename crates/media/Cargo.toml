@@ -1,0 +1,31 @@
+[package]
+name = "recorder-media"
+description = "Reading, decoding and playing video files with FFmpeg"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `testing`: makes small videos with the `ffmpeg` program, for tests here
+# and in the crates built on this one.
+test-support = []
+
+[dependencies]
+# Sound out. Used directly, so the player knows which sample is being heard.
+cpal = "0.18"
+# Tracks FFmpeg's release line: 9.1 is for FFmpeg 9.1, the version
+# `scripts/ffmpeg.ts` pins. Only the libraries the app uses are linked.
+ffmpeg-next = { version = "=9.1.0", default-features = false, features = [
+  "codec",
+  "format",
+  "software-resampling",
+  "software-scaling",
+] }
+log = "0.4"
+
+[dev-dependencies]
+recorder-media = { path = ".", features = ["test-support"] }
