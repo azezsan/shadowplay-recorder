@@ -395,6 +395,7 @@ impl PictureOut {
             for (key, value) in options {
                 asked.set(key, value);
             }
+            crate::encoders::opening(name);
             let encoder = match encoder.open_as_with(codec, asked) {
                 Ok(encoder) => encoder,
                 Err(e) => {

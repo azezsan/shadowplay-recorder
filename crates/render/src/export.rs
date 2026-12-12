@@ -129,6 +129,11 @@ pub fn export_with(
     progress: &mut dyn FnMut(f32),
     cancel: &dyn Fn() -> bool,
 ) -> Result<Exported, Error> {
+    // Before any encoder opens: exports at once must not deadlock in
+    // Media Foundation's shutdown.
+    recorder_media::encoders::before_media_foundation(
+        recorder_core::platform::hold_media_foundation,
+    );
     let mut priority = BelowNormal::begin();
     let media = recorder_media::open(&edit.source)?;
     let source = source_of(&media)?;
