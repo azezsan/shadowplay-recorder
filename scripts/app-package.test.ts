@@ -25,7 +25,7 @@ function recorder(...runtime: string[]): string {
 function build() {
   return {
     repo: folder("THIRD-PARTY-NOTICES.md", "LICENSE"),
-    exe: join(folder("recorder-app.exe"), "recorder-app.exe"),
+    exe: join(folder("valet.exe"), "valet.exe"),
     recorder: recorder("obs.dll"),
     into: join(folder(), "files"),
   };
@@ -50,8 +50,8 @@ test("the package holds the app, the licence, the notices and FFmpeg's libraries
     "avcodec-62.dll",
     "avutil-60.dll",
     "obs.dll",
-    "recorder-app.exe",
     "recorder-process.exe",
+    "valet.exe",
   ]);
   assert.equal(readFileSync(join(paths.into, "avutil-60.dll"), "utf8"), "bin/avutil-60.dll");
   assert.equal(readFileSync(join(paths.into, "LICENSE-FFmpeg.txt"), "utf8"), "LICENSE.txt");
@@ -73,8 +73,8 @@ test("a package is rebuilt from nothing, so no file of an older build ships", ()
     "LICENSE",
     "THIRD-PARTY-NOTICES.md",
     "obs.dll",
-    "recorder-app.exe",
     "recorder-process.exe",
+    "valet.exe",
   ]);
 });
 
@@ -94,8 +94,8 @@ test("the package holds the recorder process and the OBS runtime in the layout i
     "data",
     "obs-plugins",
     "obs.dll",
-    "recorder-app.exe",
     "recorder-process.exe",
+    "valet.exe",
   ]);
 });
 
@@ -112,8 +112,8 @@ test("a folder with no FFmpeg library in it is refused", () => {
 });
 
 test("an app that was not built is refused", () => {
-  const paths = { ...build(), exe: join(folder(), "recorder-app.exe") };
-  assert.throws(() => stage({ ...paths, ffmpeg: undefined }), /recorder-app\.exe/);
+  const paths = { ...build(), exe: join(folder(), "valet.exe") };
+  assert.throws(() => stage({ ...paths, ffmpeg: undefined }), /valet\.exe/);
 });
 
 test("FFmpeg's libraries come from the bin folder of FFMPEG_DIR", () => {
@@ -133,7 +133,7 @@ test("the packer is told the version, the staged files and the main exe", () => 
   assert.equal(value("--packVersion"), "1.2.3");
   assert.equal(value("--packDir"), "out/files");
   assert.equal(value("--outputDir"), "out/releases");
-  assert.equal(value("--mainExe"), "recorder-app.exe");
+  assert.equal(value("--mainExe"), "valet.exe");
   assert.equal(value("--channel"), "win");
   assert.equal(value("--runtime"), "win-x64");
 });

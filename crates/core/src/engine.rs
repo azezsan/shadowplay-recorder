@@ -2034,8 +2034,8 @@ mod tests {
         assert_eq!(status.phase, Phase::GameRunning);
         assert_eq!(status.label, "Hollow Mole is running");
         assert_eq!(
-            crate::tray::tooltip(&status),
-            "ShadowPlay Recorder: Hollow Mole is running"
+            crate::tray::tooltip("Valet", &status),
+            "Valet: Hollow Mole is running"
         );
 
         f.running.set(false);

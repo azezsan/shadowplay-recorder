@@ -3,10 +3,10 @@ import { test } from "node:test";
 import { hiddenFromTheTauriApp, missingAppAssets } from "./app-release.ts";
 
 const complete = [
-  "azezsan.recorder-app-1.2.3-delta.nupkg",
-  "azezsan.recorder-app-1.2.3-full.nupkg",
-  "azezsan.recorder-app-win-Portable.zip",
-  "azezsan.recorder-app-win-Setup.exe",
+  "azezsan.valet-1.2.3-delta.nupkg",
+  "azezsan.valet-1.2.3-full.nupkg",
+  "azezsan.valet-win-Portable.zip",
+  "azezsan.valet-win-Setup.exe",
   "releases.win.json",
 ];
 

@@ -5,7 +5,7 @@ Recorded 2026-12-11, for ticket #82. Instant replay is kept in a ring file on di
 ## Where the ring is
 
 - One file of a fixed size, made at its whole size before anything is written: the highest bitrate of the chosen quality × the kept seconds × 1.25, plus 64 MB. It is only made where that much and 1 GB more is free.
-- In `%LocalAppData%\recorder-app\replay`, or on another fixed drive in `<drive>:\.recorder-app-replay\<account name>`, a hidden folder. An SSD is preferred; a folder inside the recordings folder or inside a cloud folder (OneDrive, Dropbox, Google Drive) is never used.
+- In `%LocalAppData%\Valet\replay`, or on another fixed drive in `<drive>:\.valet-replay\<account name>`, a hidden folder. An SSD is preferred; a folder inside the recordings folder or inside a cloud folder (OneDrive, Dropbox, Google Drive) is never used.
 - Named `replay-<time>.ring`, with its key beside it as `replay-<time>.ring.key`.
 - Removed with its key when instant replay stops, when the setting changes, when the ring fails, and when the app ends. A ring whose recorder process or app ended without a word stays: the next start reads it for "Clip recovered" and then removes it. A key without a ring is removed at the next start.
 

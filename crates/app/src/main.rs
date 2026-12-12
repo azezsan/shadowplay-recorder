@@ -11,7 +11,7 @@
 //!   main thread. The window is built from pages (`pages`).
 //!
 //! The settings in use live in `settings`. This app keeps its own settings
-//! file, `<config>/recorder-app/settings.json`; saving in the window writes
+//! file, `<config>/Valet/settings.json`; saving in the window writes
 //! it and hands the new settings to the engine thread.
 //!
 //! The activity's logger (`activity`) sends into the same channel.
@@ -86,9 +86,10 @@ use crate::pages::activity::Report;
 use crate::settings::SettingsStore;
 use crate::tray::TrayAction;
 
-/// The app's own folder name inside the OS data folders. The app's name is
-/// not chosen yet, so nothing else may depend on this.
-const DATA_FOLDER: &str = "recorder-app";
+/// The app's own folder name inside the OS data folders: its name (#23). It
+/// must differ from the installer's pack id (`PACKAGE.id` in
+/// scripts/app-package.ts), whose folder uninstalling removes.
+const DATA_FOLDER: &str = "Valet";
 /// How loud videos play, kept in the data folder between runs.
 const LOUDNESS_FILE: &str = "player.json";
 /// The size last chosen for a copy to share.

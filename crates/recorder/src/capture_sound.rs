@@ -28,7 +28,7 @@ const RECORDING_DEVICE: &str = "wasapi_input_capture";
 const LIMITER: &str = "limiter_filter";
 const NOISE_REMOVAL: [&str; 2] = ["noise_suppress_filter_v2", "noise_suppress_filter"];
 /// The app's own programs, whose sounds are not recorded.
-const OWN_PROGRAMS: [&str; 2] = ["recorder-app.exe", "recorder-process.exe"];
+const OWN_PROGRAMS: [&str; 2] = ["valet.exe", "recorder-process.exe"];
 
 pub struct SoundSources {
     mixer: Mixer,

@@ -121,12 +121,12 @@ jobs:
       # the unpacked app can record too.
       - uses: actions/upload-artifact@v7
         with:
-          name: recorder-app-windows
+          name: valet-windows
           path: target/app-package/files/
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          name: recorder-app-setup
+          name: valet-setup
           path: target/app-package/releases/*-Setup.exe
           if-no-files-found: error
 
