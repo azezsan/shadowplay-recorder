@@ -1425,7 +1425,7 @@ mod tests {
 
         f.click(use_provider(Provider::OneDrive), cx);
 
-        let folder = onedrive.join("ShadowPlay Recorder");
+        let folder = onedrive.join("Valet");
         assert_eq!(f.shown(FOLDER, cx).unwrap(), text(&folder));
         assert_eq!(f.file().recordings_folder, None, "not saved yet");
         f.save(cx);
@@ -1469,7 +1469,7 @@ mod tests {
         assert_eq!(f.shown(CLOUD_NOTE, cx).unwrap(), WHY);
 
         // Saved, the rule's own line says it too.
-        video(&disk.join("My Drive/ShadowPlay Recorder"), "a.mp4", 1);
+        video(&disk.join("My Drive/Valet"), "a.mp4", 1);
         f.save(cx);
         assert_eq!(f.shown(LIMIT, cx).unwrap(), WHY);
         assert_eq!(f.shown(CLOUD_WARNING, cx), None);

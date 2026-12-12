@@ -43,7 +43,8 @@ use crate::editor::picture::{PictureEditor, PictureEditorEvent};
 use crate::pages::accounts::{self, AccountsPage};
 use crate::posting::line::{self, PostLine};
 
-pub const TITLE: &str = "ShadowPlay Recorder";
+/// The app's name (#23), on its window, its site windows and its tray.
+pub const TITLE: &str = "Valet";
 /// The element id of the sidebar that lists the pages.
 pub const PAGES: &str = "pages";
 /// The sidebar's width. A page gets the rest of the window.

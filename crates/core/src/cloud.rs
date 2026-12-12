@@ -36,7 +36,7 @@ use crate::platform;
 
 /// The folder a provider's button suggests, inside the provider's folder:
 /// the app's name.
-pub const APP_FOLDER: &str = "ShadowPlay Recorder";
+pub const APP_FOLDER: &str = "Valet";
 
 /// A cloud storage program whose folder the app knows how to find.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -544,7 +544,7 @@ mod tests {
                 folders: vec![personal.clone(), work],
             }]
         );
-        assert_eq!(found[0].suggestion(), personal.join("ShadowPlay Recorder"));
+        assert_eq!(found[0].suggestion(), personal.join("Valet"));
     }
 
     #[test]
@@ -616,10 +616,7 @@ mod tests {
 
         let at = |folder: PathBuf| provider_at(&pc, &folder);
         assert_eq!(at(onedrive.clone()), Some(Provider::OneDrive));
-        assert_eq!(
-            at(onedrive.join("ShadowPlay Recorder")),
-            Some(Provider::OneDrive)
-        );
+        assert_eq!(at(onedrive.join("Valet")), Some(Provider::OneDrive));
         // Windows's names ignore case.
         let shouted = pc_folder.path().join("ONEDRIVE").join("Videos");
         assert_eq!(at(shouted), Some(Provider::OneDrive));

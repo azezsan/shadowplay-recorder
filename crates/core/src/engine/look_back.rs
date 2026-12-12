@@ -203,7 +203,7 @@ impl<R: Recorder, W: GameWindow, H: Host> Engine<R, W, H> {
 
     fn look_back_folder(&self) -> PathBuf {
         let folder = self.look_back.folder.clone();
-        folder.unwrap_or_else(|| std::env::temp_dir().join("recorder-app-look-back"))
+        folder.unwrap_or_else(|| std::env::temp_dir().join("valet-look-back"))
     }
 
     /// Called on every step: takes what instant replay held once it is

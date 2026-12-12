@@ -424,7 +424,7 @@ mod tests {
 
     /// A mixer for the default rows and the game, after one look at `pc`.
     fn mixer(pc: Pc) -> Mixer {
-        let mut mixer = Mixer::new(&["recorder-app.exe", "recorder-process.exe"]);
+        let mut mixer = Mixer::new(&["valet.exe", "recorder-process.exe"]);
         mixer.set(SoundSettings::default(), Some(GAME));
         mixer.look(pc, secs(0));
         mixer
@@ -657,7 +657,7 @@ mod tests {
 
     #[test]
     fn the_app_s_own_sounds_are_not_recorded() {
-        let mixer = mixer(pc(&["Recorder-App.exe", "recorder-process.exe", CHROME]));
+        let mixer = mixer(pc(&["Valet.exe", "recorder-process.exe", CHROME]));
 
         let plan = mixer.plan();
 

@@ -25,13 +25,13 @@ import { workspaceVersion } from "./release-tag.ts";
  * installed under another id is a different app and gets no update. It must
  * also differ from the app's data folder (`DATA_FOLDER` in
  * crates/app/src/main.rs), which uninstalling must not remove. Both the id
- * and the title are placeholders until the app has a name (#23).
+ * and the title are the app's name, Valet (#23).
  */
 export const PACKAGE = {
-  id: "azezsan.recorder-app",
-  title: "Recorder (new app)",
+  id: "azezsan.valet",
+  title: "Valet",
   authors: "azezsan",
-  mainExe: "recorder-app.exe",
+  mainExe: "valet.exe",
   // Velopack's default for Windows. The installed app looks for
   // `releases.<channel>.json`, so this never changes either.
   channel: "win",
