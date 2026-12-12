@@ -79,7 +79,7 @@ windows = { version = "0.62", features = [
   "Win32_System_IO",
   "Win32_System_Ioctl",
   # FFmpeg's Media Foundation encoders, kept from shutting it down
-  # (`platform::keep_media_foundation_started`).
+  # (`platform::hold_media_foundation`).
   "Win32_Media_MediaFoundation",
 ] }
 # Named by the code `windows::core::implement` writes, for the watch the

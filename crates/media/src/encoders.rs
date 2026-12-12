@@ -14,8 +14,31 @@
 //! options of the others are from FFmpeg's documentation
 //! (`docs/apis/ffmpeg.md`).
 
+use std::sync::OnceLock;
+
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
+
+/// What runs just before one of Windows's Media Foundation encoders opens.
+static BEFORE_MEDIA_FOUNDATION: OnceLock<fn()> = OnceLock::new();
+
+/// Sets what runs just before FFmpeg opens a Media Foundation encoder
+/// (`h264_mf`, `hevc_mf`, `av1_mf`): the app's platform layer starts Media
+/// Foundation once more with it, so it never shuts down while another
+/// encoder opens or runs, which deadlocks (`docs/apis/ffmpeg.md`). The
+/// first call counts; later ones are ignored.
+pub fn before_media_foundation(hook: fn()) {
+    let _ = BEFORE_MEDIA_FOUNDATION.set(hook);
+}
+
+/// Called with an encoder's name just before it is opened.
+pub(crate) fn opening(name: &str) {
+    if name.ends_with("_mf")
+        && let Some(hook) = BEFORE_MEDIA_FOUNDATION.get()
+    {
+        hook();
+    }
+}
 
 /// What the picture of an export is encoded as.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -128,5 +151,30 @@ pub(crate) fn set_up(name: &str, to_a_bitrate: bool) -> SetUp {
         "libx265" => processor(&[("preset", "fast"), ("crf", "20")], false),
         "libsvtav1" => processor(&[("preset", "8"), ("crf", "26")], false),
         _ => processor(&[], false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    static RAN: AtomicUsize = AtomicUsize::new(0);
+
+    fn count() {
+        RAN.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn only_a_media_foundation_encoder_runs_the_hook_before_it_opens() {
+        before_media_foundation(count);
+
+        opening("h264_mf");
+        opening("hevc_mf");
+        opening("libx264");
+        opening("h264_nvenc");
+
+        assert_eq!(RAN.load(Ordering::SeqCst), 2);
     }
 }
