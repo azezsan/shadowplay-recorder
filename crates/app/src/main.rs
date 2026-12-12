@@ -157,6 +157,9 @@ impl AppFiles {
 fn main() -> ExitCode {
     // First: the Setup and the updater start the app only to have it exit.
     update::startup();
+    // Exports and copies for sharing open FFmpeg's Media Foundation
+    // encoders at once; it must never shut down between them.
+    platform::keep_media_foundation_started();
     let files = AppFiles::of_this_pc();
     let (events, received) = async_channel::unbounded();
     let activity = activity::install(events.clone());
