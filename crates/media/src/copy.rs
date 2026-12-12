@@ -676,6 +676,7 @@ impl PictureEncoder {
             if candidate.ffmpeg_name == "libx264" {
                 options.set("preset", "veryfast");
             }
+            crate::encoders::opening(candidate.ffmpeg_name);
             match encoder.open_as_with(codec, options) {
                 Ok(opened) => {
                     let mut stream = output.add_stream(codec).map_err(written)?;
