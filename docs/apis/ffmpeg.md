@@ -39,7 +39,7 @@ It makes `.ffmpeg` in the repo root a link to an FFmpeg folder with `include/`, 
 
 `pnpm check` and `pnpm app:dev` run the script themselves, so on Windows nothing needs doing by hand, and CI needs no extra step.
 
-**Finding the DLLs on Windows.** A Windows program loads FFmpeg's DLLs from its own folder or from the path. `pnpm check` and `pnpm app:dev` put `.ffmpeg\bin` on the path for what they run. A bare `cargo test` or `cargo run` on Windows needs the same: run it as `node scripts/ffmpeg.ts run cargo test -p recorder-media`. CI's `app` job copies the five DLLs next to `recorder-app.exe` in its artifact, and the installer must do the same. macOS needs none of this: Homebrew's libraries are found by their full path.
+**Finding the DLLs on Windows.** A Windows program loads FFmpeg's DLLs from its own folder or from the path. `pnpm check` and `pnpm app:dev` put `.ffmpeg\bin` on the path for what they run. A bare `cargo test` or `cargo run` on Windows needs the same: run it as `node scripts/ffmpeg.ts run cargo test -p recorder-media`. CI's `app` job copies the five DLLs next to `valet.exe` in its artifact, and the installer must do the same. macOS needs none of this: Homebrew's libraries are found by their full path.
 
 **To raise the version:** pick the newest release line that `ffmpeg-next` has a release for and that Homebrew ships. Change `FFMPEG_VERSION`, point `WINDOWS_BUILD` at the last build of a month for that line (`gh api repos/BtbN/FFmpeg-Builds/releases --jq '.[].tag_name'`, then the asset named `ffmpeg-n<line>-…-win64-gpl-shared-<line>.zip` and its `digest`), raise `ffmpeg-next` in `crates/media/Cargo.toml`, and run `pnpm check`. Update the table above and `THIRD-PARTY-NOTICES.md`.
 

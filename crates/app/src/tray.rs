@@ -13,6 +13,8 @@ use recorder_core::hotkeys::Action;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::window::TITLE;
+
 const OPEN: &str = "open";
 const OPEN_RECORDINGS: &str = "open-recordings";
 const QUIT: &str = "quit";
@@ -74,7 +76,7 @@ pub fn install(
         &MenuItem::with_id(QUIT, "Quit", true, None),
     ])?;
     let icon = TrayIconBuilder::new()
-        .with_tooltip(recorder_core::tray::tooltip(status))
+        .with_tooltip(recorder_core::tray::tooltip(TITLE, status))
         .with_icon(icon()?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
@@ -112,7 +114,7 @@ impl Tray {
     pub fn show_status(&self, status: &Status) {
         let _ = self
             .icon
-            .set_tooltip(Some(recorder_core::tray::tooltip(status)));
+            .set_tooltip(Some(recorder_core::tray::tooltip(TITLE, status)));
     }
 }
 

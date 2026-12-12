@@ -42,7 +42,7 @@ pub const RING_EXTENSION: &str = "ring";
 pub const RING_FOLDER: &str = "replay";
 /// The hidden folder rings are kept in on a disk without the app's data
 /// folder, at the disk's root. Each account has its own folder in it.
-pub const RING_FOLDER_ELSEWHERE: &str = ".recorder-app-replay";
+pub const RING_FOLDER_ELSEWHERE: &str = ".valet-replay";
 /// How often the journal is written while a game is in front, in seconds.
 pub const JOURNAL_EVERY: u64 = 5;
 
@@ -283,7 +283,7 @@ impl RingPc for ThisPc {
     fn prepare(&self, folder: &Path) -> io::Result<()> {
         fs::create_dir_all(folder)?;
         if !is_inside(folder, &self.local_data) {
-            // `<disk>\.recorder-app-replay`, which holds the account's.
+            // `<disk>\.valet-replay`, which holds the account's.
             if let Some(shared) = folder.parent() {
                 platform::hide(shared)?;
             }
@@ -373,13 +373,13 @@ mod tests {
                 ssd: Some(false),
                 ..place("C:/data/replay")
             },
-            place("D:/.recorder-app-replay/ann"),
-            place("E:/.recorder-app-replay/ann"),
+            place("D:/.valet-replay/ann"),
+            place("E:/.valet-replay/ann"),
         ];
 
         let chosen = choose(&places, GIB).unwrap();
 
-        assert_eq!(chosen.folder, Path::new("D:/.recorder-app-replay/ann"));
+        assert_eq!(chosen.folder, Path::new("D:/.valet-replay/ann"));
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
             },
             Place {
                 ssd: None,
-                ..place("D:/.recorder-app-replay/ann")
+                ..place("D:/.valet-replay/ann")
             },
         ];
 
@@ -410,7 +410,7 @@ mod tests {
         let enough = Place {
             free: Some(3 * GIB),
             ssd: Some(false),
-            ..place("D:/.recorder-app-replay/ann")
+            ..place("D:/.valet-replay/ann")
         };
 
         let both = [tight.clone(), enough.clone()];
@@ -427,7 +427,7 @@ mod tests {
         };
         let in_recordings = Place {
             in_recordings: true,
-            ..place("D:/Videos/.recorder-app-replay/ann")
+            ..place("D:/Videos/.valet-replay/ann")
         };
 
         assert_eq!(choose(&[in_cloud, in_recordings], GIB), None);
@@ -448,7 +448,7 @@ mod tests {
         let drives = ["C:/".into(), "D:/".into(), "E:/".into()];
 
         let folders = ring_folders(
-            Path::new("c:/Users/ann/AppData/Local/recorder-app"),
+            Path::new("c:/Users/ann/AppData/Local/Valet"),
             &drives,
             "ann",
         );
@@ -456,9 +456,9 @@ mod tests {
         assert_eq!(
             folders,
             [
-                PathBuf::from("c:/Users/ann/AppData/Local/recorder-app/replay"),
-                PathBuf::from("D:/.recorder-app-replay/ann"),
-                PathBuf::from("E:/.recorder-app-replay/ann"),
+                PathBuf::from("c:/Users/ann/AppData/Local/Valet/replay"),
+                PathBuf::from("D:/.valet-replay/ann"),
+                PathBuf::from("E:/.valet-replay/ann"),
             ]
         );
     }

@@ -9,6 +9,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+# The installed program is named after the app (#23). The package keeps the
+# workspace's recorder-* name, so `cargo run -p recorder-app` still runs it.
+[[bin]]
+name = "valet"
+path = "src/main.rs"
+
 [dependencies]
 async-channel = "2"
 # The local time of day in the activity list.
